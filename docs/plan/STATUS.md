@@ -18,22 +18,30 @@
   configuration/approval binding, resource limits, authorization decisions,
   Run lifecycle, and separate execution-outcome and observation values.
 - `FixtureKey::try_new` enforces ADR-008 ASCII syntax through request and
-  fixture-configuration constructors. The workspace has 35 passing tests.
-- `cargo fmt --all -- --check` passed for the domain slice.
-- `cargo clippy --all-targets --all-features -- -D warnings` passed.
-- `cargo test --workspace` passed (35 tests).
-- `git diff --check` passed for the current documentation changes. No
-  persistence, API, security, or operational verification was performed.
+  fixture-configuration constructors.
+
+Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
+
+- `cargo fmt --all -- --check`: passed (exit 0).
+- `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
+- `cargo test --workspace`: passed; 35 passed, 0 failed, 0 ignored.
+- No persistence, API, security, or operational verification was performed.
 
 ## Design and implementation state
 
-- ADR-001 through ADR-006 and ADR-008 through ADR-010 are accepted design
-  decisions; ADR-007 is deferred outside M1. See the [ADR decision
-  map](../adr/README.md).
+- ADR dispositions are design decisions; implementation state per ADR is in
+  the [ADR decision map](../adr/README.md):
+  - Accepted: ADR-001 through ADR-006, ADR-008 through ADR-011.
+  - Accepted — narrower scope: ADR-012, ADR-013, ADR-018, ADR-019.
+  - Deferred: ADR-007, ADR-014, ADR-016, ADR-020, and ADR-017 except
+    per-artifact digests.
+  - Merged: ADR-015 into ADR-002 as a future amendment.
+  - Proposed: none.
 - The M1 protocol and DBML schema are design proposals; DBML notes do not
-  enforce behavior. ADR-009 closes event append at the design level. ADR-011
-  remains Proposed; its admission/idempotency rules and required
-  concurrency/crash/replay cases are design proposals, not implemented tests.
+  enforce behavior. ADR-009 closes event append and ADR-011 closes admission
+  idempotency at the design level; their concurrency/crash/replay cases are
+  test specifications, not implemented tests. The schema and the pure-domain
+  `Run` do not yet carry the ADR-012 run ownership identifiers.
   Persistence, migrations, database enforcement, and operational verification
   remain unimplemented.
 - Exact request equality and outcome-event mapping are design-only. ADR-010
@@ -43,22 +51,29 @@
   broker/network controls, and frontend behavior remain design-only or
   incomplete.
 - Snapshots and recursive event-schema migration machinery are deferred.
+- M1 remains a single-operator, single-tenant, locally deployed workflow.
+  Multi-tenancy, row-level security, remote runners, declarative policy
+  engines, credentials, evidence signing, outbox/webhooks, and agents are
+  **not implemented** and not M1 scope.
 
 ## Open gates
 
 | Gate | State | Remaining work |
 |---|---|---|
-| M0 design baseline | In progress | Review the proposed ADR-011 contract; complete independent protocol/schema disposition and M0 exit review; resolve remaining authentication, database durability/roles, broker/recovery, deployment, budget, and frontend review. |
-| Domain/storage implementation | Partial; open | ADR-010 accepts artifact lifecycle/accounting design closure. ADR-011 proposes admission/idempotency rules and test specifications; review/acceptance, constraints/roles, and host durability assumptions remain. Persistence, migrations, database enforcement, tests, and operational verification remain unimplemented. Any implementation needs separate authorization. |
+| M0 design baseline | In progress | Revise the proposed schema and protocol so runs carry ADR-012 `tenant_id` and `engagement_id`; complete independent protocol/schema disposition and M0 exit review; resolve remaining authentication, database durability/roles, broker/recovery, deployment, budget, and frontend review. |
+| Domain/storage implementation | Partial; open | ADR-010 and ADR-011 close artifact accounting and admission idempotency at the design level; constraints/roles and host durability assumptions remain. Run ownership identifiers (ADR-012) are absent from the schema and domain value. Persistence, migrations, database enforcement, tests, and operational verification remain unimplemented. Any implementation needs separate authorization. |
 | Broker/network implementation | Blocked | Resolve broker ownership/reconciliation and service boundary; review host/kernel/Docker/firewall compatibility and concrete egress controls. |
 | Controlled fixture execution | Blocked | Requires implemented and inspected storage, broker, network, recovery, and cleanup safeguards plus controlled evidence. |
 | Full M1 acceptance | Blocked | Requires end-to-end backend, evidence, failure/recovery, network, and frontend acceptance evidence. |
 
 ## Next eligible task
 
-Complete independent protocol/schema disposition, including review of
-proposed ADR-011, then conduct the M0 exit review. Persistence, migrations,
-database enforcement, tests, and operational verification remain
-unimplemented; the domain/storage readiness gate remains open. M0 remains in
-progress. Do not start persistence, broker/network, fixture execution, or
-frontend implementation.
+Design: revise the proposed schema and protocol for ADR-012 run ownership,
+then complete independent protocol/schema disposition and the M0 exit review.
+Implementation, if separately authorized: add ADR-012 run ownership
+identifiers to the pure-domain `Run` value and its tests.
+
+Persistence, migrations, database enforcement, tests, and operational
+verification remain unimplemented; the domain/storage readiness gate remains
+open. M0 remains in progress. Do not start persistence, broker/network,
+fixture execution, or frontend implementation.

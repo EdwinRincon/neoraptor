@@ -8,6 +8,7 @@
 - Distinguish proposed, implemented, and tested behavior. Make claims only from repository evidence; never infer completion from conversation memory.
 - Validate only what can actually be validated, then update [status](docs/plan/STATUS.md) with evidence and unresolved blockers.
 - Recommend the next eligible task. Do not autonomously skip gates or begin the next milestone.
+- For docs under docs/, README.md, or ADRs, use the `project-docs` skill.
 
 <!-- lean-ctx -->
 ## lean-ctx

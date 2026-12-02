@@ -1,6 +1,6 @@
 # ADR-011: Admission Idempotency and Retry
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
@@ -13,7 +13,7 @@ retries. The proposed schema also needs to distinguish that rejection from
 `busy`.
 
 This ADR closes only the admission result, transaction, retry, and recovery
-contract. It records proposed behavior; it does not implement persistence or
+contract. It records a design decision; it does not implement persistence or
 authorize execution.
 
 ## Decision
@@ -48,8 +48,8 @@ implemented tests or passing evidence.
 
 ## Revision note
 
-This proposal addresses the admission/idempotency deferral recorded in
-ADR-010. If accepted, it supersedes that deferral only; it does not change
+This decision addresses the admission/idempotency deferral recorded in
+ADR-010. It supersedes that deferral only; it does not change
 ADR-010's artifact lifecycle or capture-accounting decisions.
 
 ## Non-goals and remaining blockers

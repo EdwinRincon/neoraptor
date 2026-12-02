@@ -88,6 +88,12 @@ content, and persisted schema versioning. The original decision date is
 preserved. Acceptance records a design decision, not an implemented
 capability.
 
+**Future amendment (Proposed, merged from ADR-015):**
+
+A later revision may extend structured requests with a contract version and a
+risk tier ordered by potential impact. Approval, cleanup, and evidence-plan
+requirements per action remain M2 design work. M1 adds neither field.
+
 **References:**
 
 - [Domain model](../domain-model.md) — proposed request and authorization

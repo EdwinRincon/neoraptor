@@ -39,6 +39,7 @@ $RECYCLE.BIN/
 
 # others
 useful_commands.txt
+docs/research/
 # Environment variables (use .env.example as template)
 .env
 .env.local

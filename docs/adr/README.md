@@ -17,8 +17,20 @@ evidence. See [project status](../plan/STATUS.md) for current gates.
 | [ADR-007: Macro Stability Testing](./ADR-007-macro-stability.md) | Deferred — outside M1 | No current milestone; reconsider only for an authorized need | Deferred; no custom procedural-macro implementation. | Revisit macro stability tests only if a future approved capability needs custom macros. |
 | [ADR-008: M1 Fixture Keys, Request Equality, and Outcome Mapping](./ADR-008-m1-fixture-keys-request-equality-and-outcome-mapping.md) | Accepted | M1 domain/storage | ASCII fixture-key validation is implemented and unit-tested; persistence, request identity enforcement, and outcome events are design only. | Specify the fixture-key rule, exact normalized-request equality, and authoritative outcome mapping. |
 | [ADR-009: Concurrent Per-Run Event Append](./ADR-009-concurrent-per-run-event-append.md) | Accepted | M1 persistence/events | Design only; no persistence or concurrency tests. | Define per-run serialization, expected-revision conflicts, stable event identity, and safe retry after commit uncertainty. |
+| [ADR-010: Artifact Lifecycle and Capture Accounting](./ADR-010-artifact-lifecycle-and-capture-accounting.md) | Accepted | M1 evidence/storage | Design only; no persistence or accounting implementation. | Size capture reservations, reject exhausted capture budgets before admission, and fail closed on accounting mismatch. |
+| [ADR-011: Admission Idempotency and Retry](./ADR-011-admission-idempotency-and-retry.md) | Accepted | M1 admission/storage | Design only; no persistence or tests. | Return one durable result per start idempotency key across retries and recovery. |
+| [ADR-012: Tenant Hierarchy](./ADR-012-tenant-hierarchy.md) | Accepted — narrower scope | M1 domain/storage | Not implemented; schema and run value lack ownership identifiers. | Every run carries `tenant_id` and `engagement_id`; M1 uses one fixed value of each. |
+| [ADR-013: Control Plane and Execution Plane Separation](./ADR-013-control-and-execution-plane-separation.md) | Accepted — narrower scope | M1 broker | Design only; no broker. | The local broker is the first runner; Unix socket remains the M1 transport. |
+| [ADR-014: Declarative, Versioned Policy](./ADR-014-declarative-versioned-policy.md) | Deferred | After M1; M1 keeps `ScopePolicy` | Not implemented; engine not selected. | Declarative policy data; compare Cedar with alternatives before committing. |
+| [ADR-015: Typed Action Contracts](./ADR-015-typed-action-contracts.md) | Merged into ADR-002 | M2 design | Not implemented. | Risk tier and contract version recorded as a future ADR-002 amendment. |
+| [ADR-016: Credential Custody](./ADR-016-credential-custody.md) | Deferred | Authenticated web/API actions | Not implemented. | Runner-injected credentials; agents never receive them. |
+| [ADR-017: Evidence Format](./ADR-017-evidence-format.md) | Deferred (per-artifact digests retained) | Evidence export | Not implemented beyond the ADR-010 digest design. | Export-time hash chain, signing, bundle, offline verifier. |
+| [ADR-018: Principal Model](./ADR-018-principal-model.md) | Accepted — narrower scope | Identity and approval | No change required in M1. | Agents and service accounts can never approve; `actor_kind` unchanged. |
+| [ADR-019: API-First Integration Surface](./ADR-019-api-first-integration-surface.md) | Accepted — narrower scope | M1 frontend/API | Design only; no API. | The UI uses the authenticated API; no outbox or webhooks in M1. |
+| [ADR-020: Untrusted, Pluggable Agent Runtime](./ADR-020-untrusted-pluggable-agent-runtime.md) | Deferred | M3 planning | Not implemented. | Run agents behind an adapter as untrusted proposal sources. |
 
 Statuses mean: **Accepted** records an agreed decision, not implementation;
+**Accepted — narrower scope** accepts only the scope stated in the ADR;
 **Proposed** awaits disposition; **Deferred** is intentionally outside current
-scope; **Superseded** is replaced by another decision. No ADR in this index is
-currently marked Proposed or Superseded.
+scope, with its stated rules retained; **Merged** is folded into another ADR;
+**Superseded** is replaced by another decision.

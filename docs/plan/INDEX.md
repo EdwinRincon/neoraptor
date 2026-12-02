@@ -14,6 +14,23 @@ M0 -> M1 -> M2 -> M3 -> M4 -> M5 -> Later capabilities
 
 Finishing a design milestone does not mean its implementation or safeguards are ready. Keep design readiness, domain/storage implementation readiness, broker/network implementation readiness, controlled fixture execution readiness, and full acceptance as separate gates. Passing one gate does not grant permissions at another. No milestone grants permissions beyond its explicit scope below. Do not autonomously skip gates or start the next milestone.
 
+## Proposed 90-day plan
+
+**Status:** Proposed. Week ranges are targets, not commitments. A deliverable starts only when its gate is met and the task is separately authorized. If a gate is not met, the deliverable moves; the gate does not. Web/API workflow implementation is not scheduled in this window; it requires M1 exit and M2 entry criteria.
+
+| Weeks | Deliverable | Gate |
+|---|---|---|
+| 1–3 | 10–15 customer interviews; recruit 1–2 design partners; record each partner's baseline using the [measurable customer outcomes](../product.md#measurable-customer-outcomes). | M0: non-executing research permitted by M0 exclusions |
+| 1–4 | Revise the proposed schema and protocol for ADR-012 run ownership; independent protocol/schema review; M0 exit review. | M0 exit |
+| 3–6 | Pure-domain slices, then migrations, event append, admission, and capture accounting with isolated PostgreSQL tests. | M1 gate A |
+| 6–9 | Broker and network enforcement with non-targeting tests. | M1 gate B |
+| 9–12 | Dedicated fixture tests on the selected host; authenticated UI over the API. | M1 gates C and D |
+| 12–13 | Design-partner review of M1 evidence output; go/no-go. After a go decision only, draft M2 entry inputs: curated lab inventory, check catalog, and finding criteria. | M1 exit; M2 entry criteria |
+
+**Go:** at least one design partner commits in writing to an M2 lab pilot, at least one partner baseline is recorded, and evidence for each completed M1 gate, including negative authorization and network tests, is recorded in [STATUS.md](STATUS.md).
+
+**No-go:** no committed design partner after 15 interviews, or partners report that existing tools are sufficient.
+
 ## M0 — Reconciled design baseline
 
 **Purpose:** Agree on product destination, milestone boundaries, and a coherent design baseline before building the first workflow.

@@ -4,9 +4,23 @@
 
 NEORAPTOR is a Rust scaffold, not a working assessment platform. This document records product direction and hypotheses; it does not grant execution permissions or claim implemented capabilities. The milestone-specific permission boundary is defined in [the plan](plan/INDEX.md), and verified repository state is recorded in [STATUS.md](plan/STATUS.md).
 
+## Strategy
+
+**Vision:** the most trusted platform for AI-driven offensive security, starting with a governed web/API pentest workflow and expanding toward enterprise-scale continuous validation.
+
+**Initial wedge:** a self-hosted workspace that turns an authorized web/API assessment into a reviewer-acceptable evidence pack and report draft, while keeping every action, including later AI-proposed actions, within approved scope.
+
+**Beachhead:** security consultancies and selected design partners. Small and medium-sized consultancies are a beachhead, not the market ceiling.
+
+**Expansion path:** design partners -> consultancies/MSSPs -> mid-market -> enterprise.
+
+**Long-term ambition:** serve enterprises, regulated industries, global consultancies, and MSSPs, and lead the category. This is an objective, not a claim of current position. The architecture decisions that keep this expansion from requiring a rewrite, and their dispositions, are recorded in [ADR-012 through ADR-020](adr/README.md).
+
+**Not built yet:** multi-tenant SaaS, cloud/AD/Kubernetes testing, a marketplace, custom models, a full UI, and continuous production testing.
+
 ## Customer and problem
 
-The initial customer hypothesis is small security consultancies and internal application-security teams performing supervised web/API assessments. This is a hypothesis, not validated market research.
+Target users in the beachhead are security consultancies and internal application-security teams performing supervised web/API assessments. This is a hypothesis, not validated market research.
 
 These teams need to conduct authorized assessments while keeping humans responsible for scope, execution supervision, finding acceptance, and delivery. The product problem to validate is whether the work of authorizing actions, supervising execution, validating evidence, and producing reviewable results can be reduced without weakening control or evidence quality.
 
@@ -48,8 +62,6 @@ each track or expand current execution scope in anticipation of them.
 
 The differentiation hypothesis is that NEORAPTOR can reduce human effort to authorize, supervise, validate, and deliver assessments while preserving execution control and evidence quality.
 
-The competitive ambition is to become a trusted, useful option for these
-teams; it is an objective, not a claim of market leadership or superiority.
 Validate differentiation through customer interviews and supervised pilots,
 comparing measured outcomes with each team's existing workflow and preserving
 the limitations of those comparisons.
