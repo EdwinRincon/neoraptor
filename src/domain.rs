@@ -813,6 +813,47 @@ impl Run {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExecutionSlotState {
+    Free,
+    Occupied,
+    RecoveryDisabled,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaptureBudget {
+    Available,
+    Exhausted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdmissionRejection {
+    CaptureBudgetExhausted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdmissionOutcome {
+    Accepted,
+    Busy,
+    Rejected(AdmissionRejection),
+}
+
+/// Admission pre-check only. Accepted means admission may proceed to
+/// authorization, policy evaluation, request/approval validation, idempotency
+/// handling, and the broker's final permission check. It is not permission to
+/// execute.
+pub const fn decide_admission(slot: ExecutionSlotState, budget: CaptureBudget) -> AdmissionOutcome {
+    match (slot, budget) {
+        (ExecutionSlotState::Occupied | ExecutionSlotState::RecoveryDisabled, _) => {
+            AdmissionOutcome::Busy
+        }
+        (ExecutionSlotState::Free, CaptureBudget::Exhausted) => {
+            AdmissionOutcome::Rejected(AdmissionRejection::CaptureBudgetExhausted)
+        }
+        (ExecutionSlotState::Free, CaptureBudget::Available) => AdmissionOutcome::Accepted,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NotStartedReason {
     Denied,
     Cancelled,

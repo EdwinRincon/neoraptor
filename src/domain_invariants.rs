@@ -902,6 +902,49 @@ fn attempt_outcome_and_observation_are_independent_for_every_combination() {
 }
 
 #[test]
+fn admission_accepts_when_slot_free_and_budget_available() {
+    assert_eq!(
+        decide_admission(ExecutionSlotState::Free, CaptureBudget::Available),
+        AdmissionOutcome::Accepted
+    );
+}
+
+#[test]
+fn admission_is_busy_when_slot_occupied_and_budget_available() {
+    assert_eq!(
+        decide_admission(ExecutionSlotState::Occupied, CaptureBudget::Available),
+        AdmissionOutcome::Busy
+    );
+}
+
+#[test]
+fn admission_rejects_when_slot_free_and_budget_exhausted() {
+    assert_eq!(
+        decide_admission(ExecutionSlotState::Free, CaptureBudget::Exhausted),
+        AdmissionOutcome::Rejected(AdmissionRejection::CaptureBudgetExhausted)
+    );
+}
+
+#[test]
+fn admission_busy_takes_precedence_over_exhausted_budget() {
+    assert_eq!(
+        decide_admission(ExecutionSlotState::Occupied, CaptureBudget::Exhausted),
+        AdmissionOutcome::Busy
+    );
+}
+
+#[test]
+fn admission_is_busy_when_slot_recovery_disabled() {
+    assert_eq!(
+        decide_admission(
+            ExecutionSlotState::RecoveryDisabled,
+            CaptureBudget::Available
+        ),
+        AdmissionOutcome::Busy
+    );
+}
+
+#[test]
 fn http_status_is_an_observation_not_a_finding() {
     for status in [100, 200, 399, 400, 599] {
         let result = CheckObservation::HttpStatus(status);

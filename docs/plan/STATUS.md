@@ -21,12 +21,18 @@
   fixture-configuration constructors.
 - `Run::new` requires a `TenantId` and an `EngagementId` (ADR-012); both are
   immutable and unchanged by valid or rejected lifecycle transitions.
+- `decide_admission` is a pure ADR-011 admission pre-check over an
+  `ExecutionSlotState` and a `CaptureBudget`: an occupied or
+  recovery-disabled slot is `Busy` regardless of budget; a free slot with an
+  exhausted budget is `Rejected(CaptureBudgetExhausted)`; otherwise
+  `Accepted`. It is not authorization, policy evaluation, idempotency
+  handling, or permission to execute.
 
 Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
 - `cargo fmt --all -- --check`: passed (exit 0).
 - `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
-- `cargo test --workspace`: passed; 38 passed, 0 failed, 0 ignored.
+- `cargo test --workspace`: passed; 43 passed, 0 failed, 0 ignored.
 - No persistence, API, security, or operational verification was performed.
 
 ## Design and implementation state
@@ -76,9 +82,9 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
 Design: revise the proposed schema and protocol for ADR-012 run ownership,
 then complete independent protocol/schema disposition and the M0 exit review.
-Implementation, if separately authorized: a pure-domain ADR-011 admission
-outcome decision (`Busy` takes precedence over capture-budget exhaustion) and
-its tests.
+Implementation, if separately authorized: pure-domain ADR-010 capture
+accounting (remaining run budget and artifact reservation size) that yields
+the `CaptureBudget` input of `decide_admission`, with tests.
 
 Persistence, migrations, database enforcement, tests, and operational
 verification remain unimplemented; the domain/storage readiness gate remains
