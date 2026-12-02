@@ -86,7 +86,7 @@ Keep these controls semantically separate:
 - **Backend replay** rebuilds derived projection storage and cannot dispatch.
 - **Cancel attempt** requests execution termination; show confirmation only
   after trusted broker evidence establishes worker stop.
-- **New manual attempt** requires a new request identity, approval, and
+- **New run** (a manual retry) requires a new request identity, approval, and
   idempotency key.
 
 Do not treat auto-follow pause as execution pause, history navigation as

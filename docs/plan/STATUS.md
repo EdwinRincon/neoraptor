@@ -72,7 +72,7 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
 | Gate | State | Remaining work |
 |---|---|---|
-| M0 design baseline | In progress | The ADR-012 schema/protocol revision is applied; complete independent protocol/schema disposition and M0 exit review; resolve remaining authentication, database durability/roles, broker/recovery, deployment, budget, and frontend review. |
+| M0 design baseline | In progress | The ADR-012 schema/protocol revision is applied; complete independent protocol/schema disposition and the M0 exit review, which requires owner approval and a review by one qualified person who did not author the design (not the AI that authored these documents), recorded here with commit, reviewer, checklist results, findings, dispositions, and closure criteria. M0 exit is not claimed until that review is recorded; resolve remaining authentication, database durability/roles, broker/recovery, deployment, budget, and frontend review. |
 | Domain/storage implementation | Partial; open | ADR-010 and ADR-011 close artifact accounting and admission idempotency at the design level; constraints/roles and host durability assumptions remain. The pure-domain `Run` and the proposed schema's `runs` carry ADR-012 ownership. Persistence, migrations, database enforcement, tests, and operational verification remain unimplemented. Any implementation needs separate authorization. |
 | Broker/network implementation | Blocked | Resolve broker ownership/reconciliation and service boundary; review host/kernel/Docker/firewall compatibility and concrete egress controls. |
 | Controlled fixture execution | Blocked | Requires implemented and inspected storage, broker, network, recovery, and cleanup safeguards plus controlled evidence. |
@@ -81,12 +81,13 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 ## Next eligible task
 
 Design: complete independent protocol/schema disposition and the M0 exit
-review.
+review by a qualified reviewer who did not author the design.
 Implementation, if separately authorized: pure-domain ADR-010 capture
 accounting (remaining run budget and artifact reservation size) that yields
 the `CaptureBudget` input of `decide_admission`, with tests.
 
 Persistence, migrations, database enforcement, tests, and operational
 verification remain unimplemented; the domain/storage readiness gate remains
-open. M0 remains in progress. Do not start persistence, broker/network,
+open. M0 remains in progress; persistence stays deferred until M0 exit and
+explicit authorization. Do not start persistence, broker/network,
 fixture execution, or frontend implementation.

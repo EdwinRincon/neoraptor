@@ -88,7 +88,7 @@ Event schema versioning is required from the first stored event. Recursive migra
 
 ## ExecutionAttempt, recovery, and retries
 
-Persist the required dispatch intent before target-facing execution. Failure to durably record it blocks new execution and triggers cancellation of active work under bounded termination; a failure event itself may not be persistable. On startup, reconcile workers belonging to this deployment before re-enabling dispatch. Unresolved cleanup prevents new target execution. The canonical protocol specifies worker ownership identifiers, inspection, orphan handling, and launch ordering; these requirements are not implemented. After a crash, unresolved intent becomes `OutcomeUnknown` unless explicit reconciliation evidence establishes the result. Reconciliation appends a new event with the actor identity and evidence reference; it does not erase the unknown-outcome event. Late worker reports cannot silently overwrite accepted history. Never automatically redispatch an unresolved attempt. v0.1 has no automatic target-facing retries. A manual retry requires a new request, fresh explicit authorization, and a new attempt while retaining prior history; do not claim exactly-once or at-most-once external execution.
+Persist the required dispatch intent before target-facing execution. Failure to durably record it blocks new execution and triggers cancellation of active work under bounded termination; a failure event itself may not be persistable. On startup, reconcile workers belonging to this deployment before re-enabling dispatch. Unresolved cleanup prevents new target execution. The canonical protocol specifies worker ownership identifiers, inspection, orphan handling, and launch ordering; these requirements are not implemented. After a crash, unresolved intent becomes `OutcomeUnknown` unless explicit reconciliation evidence establishes the result. Reconciliation appends a new event with the actor identity and evidence reference; it does not erase the unknown-outcome event. Late worker reports cannot silently overwrite accepted history. Never automatically redispatch an unresolved attempt. v0.1 has no automatic target-facing retries. A manual retry requires a new run (see [Run lifecycle derivation](#run-lifecycle-derivation)), request, fresh explicit authorization, and attempt while retaining prior history; do not claim exactly-once or at-most-once external execution.
 
 Infrastructure retries must not reissue target actions. Start idempotency and lost-acknowledgement behavior are specified in the [M1 protocol](m1-protocol.md); persistence remains unimplemented.
 
@@ -137,9 +137,27 @@ Staging -> Finalized
   -- finalized content may be complete or incomplete; unavailable needs no artifact --
 ```
 
-A dispatch-intent event is not evidence that the worker started. An accepted `attempt_outcome_recorded` event carries `not_started`, `completed`, `interrupted`, or `unknown`; `not_started` requires exactly one reason (`denied`, `cancelled`, or `launch_failed`). A denial before an attempt exists is not an attempt outcome. Recovery may append an explicit unknown-outcome fact but must not execute the attempt again. Later reconciliation appends a new actor-attributed fact with explicit evidence; the original unknown event remains in history. Replay and projection rebuild cannot create or change outcome facts. A late worker report is ingested as a new fact and cannot silently rewrite accepted history. A confirmed worker stop may coexist with an unknown execution outcome; release the slot only after stop/absence and required cleanup are established. A new manual attempt is a distinct attempt ID and does not erase the old outcome.
+A dispatch-intent event is not evidence that the worker started. An accepted `attempt_outcome_recorded` event carries `not_started`, `completed`, `interrupted`, or `unknown`; `not_started` requires exactly one reason (`denied`, `cancelled`, or `launch_failed`). A denial before an attempt exists is not an attempt outcome. Recovery may append an explicit unknown-outcome fact but must not execute the attempt again. Later reconciliation appends a new actor-attributed fact with explicit evidence; the original unknown event remains in history. Replay and projection rebuild cannot create or change outcome facts. A late worker report is ingested as a new fact and cannot silently rewrite accepted history. A confirmed worker stop may coexist with an unknown execution outcome; release the slot only after stop/absence and required cleanup are established. A manual retry is a new run and does not erase the old outcome.
 
 The in-memory `Run` value implements only `Created -> Active -> Completed | Aborted | NeedsReconciliation`; it is not a mutable database status or event store. Attempt lifecycle transitions remain deferred because dispatch, claim, pre-start terminal-state, and recovery semantics are outside this pure-domain change. No attempt can be launched or recovered through the value type.
+
+### Run lifecycle derivation
+
+**Proposed.** A run's lifecycle is a projection derived only from accepted events. Replay applies facts; it never authorizes, launches a worker, or changes live coordination state. M1 derives:
+
+| Transition | Accepted event |
+|---|---|
+| none -> Created | `run_created`, recorded by the operator |
+| Created -> Active | the run's first `attempt_prepared`, recorded by `control_service` |
+| Active -> Completed | `attempt_outcome_recorded` with `completed` |
+| Active -> NeedsReconciliation | `attempt_outcome_recorded` with `interrupted` or `unknown` |
+| Active -> Aborted | `run_aborted`, an explicit operator decision recorded with `actor_operator_id` set |
+
+- Outcome events are recorded by `broker` or `control_service`, never by `worker_report` or the operator, and reference the attempt and request.
+- `not_started` outcomes (`denied`, `cancelled`, `launch_failed`) do not change the lifecycle. A busy or rejected admission, or a policy denial before an attempt exists, changes nothing. An `Active` run with no further permitted attempt remains `Active` until the operator explicitly aborts it.
+- `Aborted` is derived only from `run_aborted`, never from a denied or cancelled attempt. The event records an operator decision; it does not authorize execution, launch a worker, cancel a worker, release a slot, or change an attempt outcome. Replay can derive it.
+- `NeedsReconciliation` means the run cannot safely start another target-facing attempt until reconciliation establishes the outcome and required cleanup. It is terminal in M1. A future recovery design may allow `Completed` or `Aborted` only after reconciliation establishes a known outcome and cleanup is complete; it never returns to `Active`.
+- A manual retry is a new run with a new `RunId`, the same tenant and engagement, and a new request, policy revision, approval, and attempt. M1 does not reuse a `Completed` or `NeedsReconciliation` run.
 
 ## Deferred concepts and limitations
 

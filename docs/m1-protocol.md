@@ -346,8 +346,8 @@ Only the accepted branch dispatches, and only after its durable commit. An
 permission and does not replace the broker's final permission check. Busy and
 rejected records are durable admission results, not future-work instructions.
 A retry of the same key and exact request returns that result even if the slot
-or budget later changes; a new attempt requires a separately authorized
-request identity and a new key.
+or budget later changes; a retry requires a new run with a separately
+authorized request identity and a new key.
 
 Return `Accepted`, `Busy`, or `Rejected(capture_budget_exhausted)` only after
 commit acknowledgement. A same-key normalized-value mismatch is `Conflict`.
@@ -390,9 +390,12 @@ request:
 
 Retain idempotency keys, complete normalized request values, and results for
 the deployment lifetime in M1. Do not silently expire and reuse a key. There
-is no request digest in M1. A later manual attempt uses a new request
-identity, key, approval, and attempt; a client retry never becomes that new
-attempt.
+is no request digest in M1. A later manual retry is a new run with a new
+request identity, key, policy revision, approval, and attempt; a client retry
+never becomes that new run. Run lifecycle changes only as defined in
+[Run lifecycle derivation](domain-model.md#run-lifecycle-derivation): busy,
+rejected, denied, and cancelled results leave an `Active` run `Active` until
+the operator records `run_aborted`.
 
 An approval binds one exact request identity to its immutable policy revision,
 the fixture-configuration and execution-configuration revisions selected by
@@ -436,6 +439,11 @@ point: a revocation committed before it prevents authorization; a revocation
 after it initiates cancellation. The broker checks cancellation again before
 starting the container. A physical race between that final check and container
 start cannot be eliminated or presented as a guarantee.
+
+The broker's final authorization check must read authoritative accepted events
+and the live execution claim within the locked transaction. It must not rely on
+`run_projections`. Projections are inspection data only and must never
+authorize execution, launch a worker, or release a live slot.
 
 Create and start the container as separate operations. A crash after launch
 authorization never automatically relaunches it. Recovery inspects known
@@ -706,8 +714,8 @@ Keep these operations distinct:
 - Event replay is a backend projection rebuild, never a worker command.
 - Cancellation is an authenticated execution-control request; confirmation
   requires broker evidence of worker stop.
-- A new manual attempt is a fresh, explicitly approved request with a new
-  identity and idempotency key.
+- A manual retry is a new run with a fresh, explicitly approved request, a new
+  identity, and a new idempotency key.
 
 Do not retain an entire run's event history in browser memory. Rust returns
 bounded pages/windows and authoritative projections. Every event uses the

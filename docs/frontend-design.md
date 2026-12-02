@@ -28,7 +28,7 @@ Keep visible distinctions between:
 - observation availability/completeness versus execution outcome;
 - cancellation request versus confirmed worker stop;
 - browser connection state versus backend readiness and enforcement state;
-- read-only timeline navigation versus an authorized new attempt.
+- read-only timeline navigation versus an authorized new run.
 
 ## M1 screens and information
 
@@ -72,8 +72,8 @@ not mean that evidence is necessarily incomplete.
 Display cancellation requested separately from confirmed worker stop.
 Unknown outcomes remain visible until explicit reconciliation evidence and
 actor identity are recorded; a late report does not silently rewrite history.
-A new manual attempt is a distinct authenticated, newly approved request with
-a new identity/key. There is no pause/resume action for target-facing work.
+A manual retry is a new run with a distinct authenticated, newly approved
+request and a new identity/key. There is no pause/resume action for target-facing work.
 
 ### Evidence inspection
 
