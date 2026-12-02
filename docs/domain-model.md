@@ -54,7 +54,7 @@ Events are intended to record domain facts; they are not commands. Replaying eve
 - policy revision reference where applicable;
 - event-kind-required actor identity and reference metadata.
 
-Timestamps alone do not establish order. PostgreSQL is selected for M1, with expected stream revision and transaction locking required so concurrent writers cannot silently assign conflicting order. This is a design decision, not a claim about an implemented store. A policy-rejection event may reference the policy evaluated, but must not imply that the rejected action was authorized. Only authenticated control-plane ingestion appends accepted events; worker messages are untrusted reports.
+Timestamps alone do not establish order. PostgreSQL is selected for M1, with expected stream revision and transaction locking required so concurrent writers cannot silently assign conflicting order. This is a design decision, not a claim about an implemented store. A policy-rejection event may reference the policy evaluated, but must not imply that the rejected action was authorized. Worker messages are untrusted reports. They are intended to pass through a bounded, authenticated control-plane ingestion boundary before accepted events are appended. The worker-to-ingestion channel remains a Gate B design item.
 
 The proposed append request supplies the run ID, stable event UUID, expected
 stream revision, kind, payload, schema version, and required actor/reference
@@ -185,4 +185,4 @@ These are proposed acceptance tests, not claimed results:
 
 ## Further reading and unresolved dependencies
 
-See [architecture.md](./architecture.md), [security.md](./security.md), [runtime.md](./runtime.md), the [proposed testing strategy](./testing.md), and the [canonical M1 protocol](./m1-protocol.md) for boundaries and verification requirements. PostgreSQL durability assumptions, host-specific network enforcement, deployment ceilings, and independent protocol/schema review remain open; the selected policy approval, actor attribution, idempotency, and reconciliation design is recorded but not implemented.
+See [architecture.md](./architecture.md), [security.md](./security.md), [runtime.md](./runtime.md), the [proposed testing strategy](./testing.md), and the [canonical M1 protocol](./m1-protocol.md) for boundaries and verification requirements. PostgreSQL durability assumptions, host-specific network enforcement, and deployment ceilings remain open; the selected policy approval, actor attribution, idempotency, and reconciliation design is recorded but not implemented.
