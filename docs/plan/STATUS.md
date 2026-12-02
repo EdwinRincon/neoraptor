@@ -48,8 +48,8 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 - The M1 protocol and DBML schema are design proposals; DBML notes do not
   enforce behavior. ADR-009 closes event append and ADR-011 closes admission
   idempotency at the design level; their concurrency/crash/replay cases are
-  test specifications, not implemented tests. The proposed schema does not yet
-  carry the ADR-012 run ownership identifiers. Persistence, migrations,
+  test specifications, not implemented tests. The proposed schema carries the
+  ADR-012 ownership identifiers on `runs` only. Persistence, migrations,
   database enforcement, and operational verification remain unimplemented.
 - Ownership integrity requirement: when a run is created, loaded, or
   referenced by RunId, the persistence/control-service boundary must verify
@@ -72,16 +72,16 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
 | Gate | State | Remaining work |
 |---|---|---|
-| M0 design baseline | In progress | Revise the proposed schema and protocol so runs carry ADR-012 `tenant_id` and `engagement_id`; complete independent protocol/schema disposition and M0 exit review; resolve remaining authentication, database durability/roles, broker/recovery, deployment, budget, and frontend review. |
-| Domain/storage implementation | Partial; open | ADR-010 and ADR-011 close artifact accounting and admission idempotency at the design level; constraints/roles and host durability assumptions remain. The pure-domain `Run` carries ADR-012 ownership; the proposed schema does not. Persistence, migrations, database enforcement, tests, and operational verification remain unimplemented. Any implementation needs separate authorization. |
+| M0 design baseline | In progress | The ADR-012 schema/protocol revision is applied; complete independent protocol/schema disposition and M0 exit review; resolve remaining authentication, database durability/roles, broker/recovery, deployment, budget, and frontend review. |
+| Domain/storage implementation | Partial; open | ADR-010 and ADR-011 close artifact accounting and admission idempotency at the design level; constraints/roles and host durability assumptions remain. The pure-domain `Run` and the proposed schema's `runs` carry ADR-012 ownership. Persistence, migrations, database enforcement, tests, and operational verification remain unimplemented. Any implementation needs separate authorization. |
 | Broker/network implementation | Blocked | Resolve broker ownership/reconciliation and service boundary; review host/kernel/Docker/firewall compatibility and concrete egress controls. |
 | Controlled fixture execution | Blocked | Requires implemented and inspected storage, broker, network, recovery, and cleanup safeguards plus controlled evidence. |
 | Full M1 acceptance | Blocked | Requires end-to-end backend, evidence, failure/recovery, network, and frontend acceptance evidence. |
 
 ## Next eligible task
 
-Design: revise the proposed schema and protocol for ADR-012 run ownership,
-then complete independent protocol/schema disposition and the M0 exit review.
+Design: complete independent protocol/schema disposition and the M0 exit
+review.
 Implementation, if separately authorized: pure-domain ADR-010 capture
 accounting (remaining run budget and artifact reservation size) that yields
 the `CaptureBudget` input of `decide_admission`, with tests.

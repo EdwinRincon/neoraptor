@@ -156,6 +156,8 @@ Table execution_config_revisions {
 
 Table runs {
   id             uuid [pk]
+  tenant_id      uuid [not null]
+  engagement_id  uuid [not null]
   created_by     uuid [not null, ref: > operators.id]
   created_at     timestamptz [not null]
 
@@ -163,7 +165,7 @@ Table runs {
     (id, created_by) [unique, name: "uniq_run_identity_owner"]
   }
 
-  Note: "Run identity is created before approval so legitimate pre-approval events do not need a fabricated authorization reference. Current run state belongs in events/projections, not a mutable authoritative status column."
+  Note: "Run identity is created before approval so legitimate pre-approval events do not need a fabricated authorization reference. Current run state belongs in events/projections, not a mutable authoritative status column. tenant_id and engagement_id are the ADR-012 ownership identifiers; M1 stores one fixed value of each from validated deployment configuration, and they are immutable after creation. No other table carries them, and there are no tenant or engagement tables."
 }
 
 Table scope_policies {
@@ -184,7 +186,7 @@ Table scope_policies {
     (run_id, id, fixture_config_revision_id, execution_config_revision_id) [unique, name: "uniq_policy_approved_configuration"]
   }
 
-  Note: "Immutable policy revision. Enforce valid_from < valid_until and prevent update/delete through database constraints/roles in the eventual migration."
+  Note: "Immutable policy revision. Enforce valid_from < valid_until and prevent update/delete through database constraints/roles in the eventual migration. policy_document is a versioned, validated policy document; its schema version and resource-limit ceilings are part of the documented policy schema, and approvals are checked against those ceilings."
 }
 
 Table probe_requests {
@@ -202,7 +204,7 @@ Table probe_requests {
     (run_id, id) [unique, name: "uniq_request_run_id"]
   }
 
-  Note: "Execution-relevant normalized request data is immutable and consists exactly of schema_version, fixture_key, method, and fixed_path. Compare the complete normalized value exactly; M1 has no request digest. fixture_key uses the M1 ASCII rule [A-Za-z0-9][A-Za-z0-9._-]{0,127}, case-sensitive, without trimming or normalization. This is not an HTTP request body. Validation permits only the fixed M1 request shape; no caller headers, cookies, credentials, query, body, proxy, URL, or path override."
+  Note: "Execution-relevant normalized request data is immutable and consists exactly of schema_version, fixture_key, method, and fixed_path. Compare the complete normalized value exactly; M1 has no request digest. fixture_key uses the M1 ASCII rule [A-Za-z0-9][A-Za-z0-9._-]{0,127}, case-sensitive, without trimming or normalization. The schema_version, fixture_key, method, and fixed_path columns must equal the same fields in normalized_request_data. This is not an HTTP request body. Validation permits only the fixed M1 request shape; no caller headers, cookies, credentials, query, body, proxy, URL, or path override."
 }
 
 Table approvals {
@@ -317,7 +319,7 @@ Table deployment_execution_slot {
   active_attempt_id   uuid [unique, ref: > execution_attempts.id]
   updated_at          timestamptz [not null]
 
-  Note: "Exactly one row with slot_id=1 is required. Enforce singleton, atomic row locking, enabled/recovery-disabled rules, and release only after confirmed worker stop and required cleanup in the migration/transaction implementation."
+  Note: "Live coordination state, not an accepted event; replay and projection rebuild cannot acquire or release it. Domain ExecutionSlotState mapping: Free = enabled with null active_attempt_id; Occupied = enabled with non-null active_attempt_id; RecoveryDisabled = recovery_disabled regardless of active_attempt_id. Exactly one row with slot_id=1 is required. Enforce singleton, atomic row locking, enabled/recovery-disabled rules, and release only after confirmed worker stop and required cleanup in the migration/transaction implementation."
 }
 
 Table run_events {
@@ -341,7 +343,7 @@ Table run_events {
     (run_id, recorded_at) [name: "idx_run_event_time"]
   }
 
-  Note: "Explicit schema version from first persisted event. Payload excludes artifact bytes. Events are immutable accepted facts; database roles/constraints must deny update/delete. Pre-approval events may have null policy/request/attempt references. An attempt_outcome_recorded event must reference an existing attempt in the same run and carry outcome_knowledge (not_started, completed, interrupted, or unknown); not_started requires exactly one outcome_reason (denied, cancelled, launch_failed), and other outcomes require no reason. not_established is an initial claim mirror state, not an outcome event. This event is the sole event kind that records an attempt outcome; launch_failed and attempt_interrupted remain supporting facts. Accepted outcome events are authoritative; execution_claims mirrors them non-authoritatively. Outcome does not derive from attempt_observations availability or artifact completeness. Replay/projection rebuild applies recorded facts only and cannot create/change outcomes, authorize execution, or launch a worker. Enforce actor-kind identity requirements and append next sequence under expected-revision transaction locking."
+  Note: "Explicit schema version from first persisted event. Payload excludes artifact bytes. Events are immutable accepted facts; database roles/constraints must deny update/delete. Pre-approval events may have null policy/request/attempt references. An attempt_outcome_recorded event must reference an existing attempt in the same run and carry outcome_knowledge (not_started, completed, interrupted, or unknown); not_started requires exactly one outcome_reason (denied, cancelled, launch_failed), and other outcomes require no reason. not_established is an initial claim mirror state, not an outcome event. This event is the sole event kind that records an attempt outcome; launch_failed and attempt_interrupted remain supporting facts. Accepted outcome events are authoritative; execution_claims mirrors them non-authoritatively. Outcome does not derive from attempt_observations availability or artifact completeness. Replay/projection rebuild applies recorded facts only and cannot create/change outcomes, authorize execution, or launch a worker. Enforce actor-kind identity requirements: approval_recorded and policy_revoked require actor = operator and actor_operator_id set. Append next sequence under expected-revision transaction locking."
 }
 
 Table run_projections {
@@ -361,7 +363,7 @@ Table run_capture_accounting {
   retained_bytes    bigint [not null]
   updated_at         timestamptz [not null]
 
-  Note: "Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation; on abandoned staging cleanup release reservation. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions."
+  Note: "Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation; on abandoned staging cleanup release reservation. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions. Domain byte counts are u64; the persistence boundary must reject values above i64::MAX and never truncate."
 }
 
 Table evidence_artifacts {
@@ -386,7 +388,7 @@ Table evidence_artifacts {
     (run_id, attempt_id) [name: "idx_artifact_attempt"]
   }
 
-  Note: "Application-level HTTP data only, not wire bytes. Lifecycle (staging/finalized) is separate from capture completeness (complete/incomplete); a finalized artifact may be incomplete. Staging has no finalized completeness value; finalized has exactly one, finalized_at is set, and reserved_bytes is zero. Response metadata is limited to bounded status, content type, and content-length. Finalized artifacts require exact retained byte count and digest, including the digest of empty bytes for a zero-byte complete response. Incomplete capture requires a bounded reason code; complete capture has none. Enforce valid combinations, reservation accounting, finalization, and immutability with database constraints/transactions; DBML notes do not enforce them."
+  Note: "Application-level HTTP data only, not wire bytes. Lifecycle (staging/finalized) is separate from capture completeness (complete/incomplete); a finalized artifact may be incomplete. Staging has no finalized completeness value; finalized has exactly one, finalized_at is set, and reserved_bytes is zero. Always retained_bytes <= max_retained_bytes; while staging, reserved_bytes = max_retained_bytes. Response metadata is limited to bounded status, content type, and content-length. Finalized artifacts require exact retained byte count and digest, including the digest of empty bytes for a zero-byte complete response. Incomplete capture requires a bounded reason code; complete capture has none. Enforce valid combinations, reservation accounting, finalization, and immutability with database constraints/transactions; DBML notes do not enforce them."
 }
 
 Table attempt_observations {

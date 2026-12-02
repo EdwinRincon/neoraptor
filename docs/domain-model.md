@@ -18,7 +18,7 @@ Pure `ResourceLimits` construction rejects zero execution runtime, zero connect 
 
 | Concept | Responsibility |
 |---|---|
-| `Run` | Identify one operator-triggered workflow and its lifecycle. The pure value supports the documented lifecycle transitions; persisted authoritative state remains event/projection work. |
+| `Run` | Identify one operator-triggered workflow and its lifecycle. The pure value carries immutable tenant and engagement identifiers (ADR-012) and supports the documented lifecycle transitions; persisted authoritative state remains event/projection work. |
 | `ScopePolicy` | Immutable, run-specific policy revision describing the permitted fixture, check capability, validity, approval, and resource limits. A change creates a new revision. |
 | `ProbeRequest` | Structured request for the one supported check, including the fixture identifier and parameters. Execution-relevant contents are immutable through the public API; a change is a new request. |
 | `Approval` | Bind one exact request identity to its immutable policy and fixture/execution configuration revisions and approved resource limits. Request-content equality or a run match alone is insufficient. |

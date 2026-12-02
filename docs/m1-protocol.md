@@ -15,6 +15,11 @@ redirects, automatic target-facing retries, or autonomous AI planning. The
 platform records asserted authorization; it does not prove legal ownership or
 authority over a target.
 
+Every run carries a `tenant_id` and an `engagement_id`
+([ADR-012](adr/ADR-012-tenant-hierarchy.md)). M1 uses one fixed value of each
+from validated deployment configuration; target execution readiness remains
+disabled if either is missing or invalid.
+
 The separate product tracks in [product direction](product.md) remain future
 capabilities. M1 permissions are not inferred from them.
 
@@ -498,7 +503,7 @@ call.
 | Stop confirmation | Cancellation requested or launch failure; worker may exist | Recorded owning broker incarnation | Slot; attempt; claim; event sequence | Record worker stopped/absent only from trusted inspection/stop evidence; append stop fact | Return recorded stop state; an already stopped/absent worker is not restarted | Stop confirmation may coexist with unknown target execution outcome; uncertain presence keeps slot |
 | Artifact/result finalization | Staging exists for an artifact, or a no-artifact observation is ready (Unavailable or Incomplete with zero retained bytes); attempt outcome is recorded independently | Authenticated control-plane ingestion; worker data remains untrusted | Slot; attempt/claim; capture accounting; artifact/chunks; event sequence | Atomically finalize closed artifact metadata/chunks, update reservation/retained accounting, record observation and accepted event linkage; unavailable creates no zero-byte artifact | Same finalization identity returns committed result; finalized content cannot be mutated | Interrupted transaction leaves staging for verification/recovery; never expose staging as final; later reconciliation appends facts without editing finalized evidence |
 | Reconciliation | Prior broker absent; ownership/worker state inspected; slot remains occupied or recovery-disabled | New broker incarnation with exclusive host lock plus attributed operator/control-plane reconciliation | Slot; prior attempt/claim; capture accounting/artifact if needed; event sequence | Append reconciliation fact and independently established worker/outcome/observation facts; preserve old events and finalized artifacts | Repeated reconciliation with same evidence reference returns existing result or conflicts on changed evidence; never resets attempt for launch | Ambiguous worker ownership or cleanup keeps dispatch disabled; no fresh launch from historical attempt |
-| Slot release | Worker stop/absence and required cleanup established; capture reservation resolved; release transaction has consistent attempt state | Owning broker reports evidence; coordinator commits release | Slot; attempt/claim; capture accounting/artifact; event sequence | Clear active attempt and record release fact; execution outcome may remain unknown if worker is conclusively stopped | Already-free slot is a no-op; mismatched active attempt is rejected | Failure leaves slot held. Unknown outcome never frees a slot while worker may still be running |
+| Slot release | Worker stop/absence and required cleanup established; capture reservation resolved; release transaction has consistent attempt state | Owning broker reports evidence; coordinator commits release | Slot; attempt/claim; capture accounting/artifact | Clear the active attempt on the live slot row and update the live claim state (coordination state, not an accepted event; replay cannot release a slot); execution outcome may remain unknown if worker is conclusively stopped | Already-free slot is a no-op; mismatched active attempt is rejected | Failure leaves slot held. Unknown outcome never frees a slot while worker may still be running |
 
 ## Artifact staging and bounded storage
 
