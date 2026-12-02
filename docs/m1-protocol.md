@@ -395,7 +395,10 @@ request identity, key, policy revision, approval, and attempt; a client retry
 never becomes that new run. Run lifecycle changes only as defined in
 [Run lifecycle derivation](domain-model.md#run-lifecycle-derivation): busy,
 rejected, denied, and cancelled results leave an `Active` run `Active` until
-the operator records `run_aborted`.
+the operator records `run_aborted`. That event is rejected while an active
+attempt has an unresolved outcome (in flight, unknown, recovery or
+reconciliation pending, or cleanup incomplete); the check reads authoritative
+events and live claim state under the canonical lock order.
 
 An approval binds one exact request identity to its immutable policy revision,
 the fixture-configuration and execution-configuration revisions selected by
