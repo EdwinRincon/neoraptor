@@ -164,7 +164,11 @@ each authenticated request. It is cleared on logout, run-independent
 authentication failure, or page teardown. No query-string token, URL
 credential, cookie, local storage, session storage, or IndexedDB token is
 permitted. Same-origin access is used; cross-origin browser access is not
-enabled.
+enabled. The control service serves the static client with a
+Content-Security-Policy that restricts scripts, styles, and connections to the
+same origin, forbids `unsafe-inline` and `unsafe-eval` for scripts, forbids
+framing, and loads no third-party code in any page that holds the bearer
+credential in memory.
 
 The same authenticated `fetch`-based streaming mechanism is used for live
 updates. Native `EventSource` is not selected because it does not provide the
@@ -195,9 +199,9 @@ Creating a proposal is not execution approval. An explicit authenticated
 approval/start action displays and binds the exact request identity, immutable
 policy revision, fixture-configuration revision, execution-configuration
 revision, validity interval, and resource limits. The same operator may
-approve and initiate M1; separation of duties is not claimed. A new manual
-attempt is a separately approved request, not timeline replay, reconnect, or
-retry.
+approve and initiate M1; separation of duties is not claimed. A manual retry is
+a new run with a separately approved request, not timeline replay, reconnect,
+or client retry.
 
 ## PostgreSQL authorities and durability
 
@@ -305,6 +309,12 @@ forbidden. The caller may retry with a new expected revision or surface the
 structured conflict. Reusing an event UUID with different content is a
 permanent conflict. Append retries never trigger a target-facing action.
 
+A transaction that appends several events (admission, artifact finalization)
+takes the per-run lock once, reads the current revision once, and appends its
+events in order, each taking the next sequence. The expected revision is
+checked once, against the revision read under the lock; a failure of any append
+rolls back all of them.
+
 #### Admission and start idempotency
 
 Authenticate before key lookup and structurally validate the request. Compare
@@ -318,10 +328,18 @@ Lock the singleton execution-slot row first, then resolve an existing scoped key
 
 For a new key, verify the existing run, request, exact approval, current
 policy/revocation, referenced immutable configuration, and capture accounting
-under the stated lock order. If the slot is occupied or `recovery_disabled`,
+under the stated lock order. Evaluate run eligibility only after the `runs`
+row lock is held, reading the run's attempts, claims, and lifecycle facts at
+that point. `run_aborted` takes the same `runs` lock, so an abort and an
+admission for one run serialize: whichever commits first decides, and the
+other re-reads and fails closed. If the slot is occupied or `recovery_disabled`,
 persist `Busy`; otherwise, if no run capture budget remains, persist
 `Rejected(capture_budget_exhausted)`; otherwise persist `Accepted`. `Busy`
-takes precedence when both conditions apply. Missing, ambiguous, inconsistent,
+takes precedence when both conditions apply. M1 allows one attempt per run and
+each new run starts with a fresh capture budget, so the capture-budget
+rejection is a defensive path that is unreachable under a valid configuration;
+it is retained for a future multi-attempt design. Readiness requires a
+positive per-run capture limit. Missing, ambiguous, inconsistent,
 expired, revoked, or unverifiable authorization, budget, or slot state never
 becomes `Accepted`; fail closed without dispatch. Do not invent a durable
 result for an indeterminate prerequisite.
@@ -395,10 +413,10 @@ request identity, key, policy revision, approval, and attempt; a client retry
 never becomes that new run. Run lifecycle changes only as defined in
 [Run lifecycle derivation](domain-model.md#run-lifecycle-derivation): busy,
 rejected, denied, and cancelled results leave an `Active` run `Active` until
-the operator records `run_aborted`. That event is rejected while an active
-attempt has an unresolved outcome (in flight, unknown, recovery or
-reconciliation pending, or cleanup incomplete); the check reads authoritative
-events and live claim state under the canonical lock order.
+the operator records `run_aborted`. That event is accepted only when every
+attempt of the run has an accepted `attempt_outcome_recorded` event and no
+attempt of the run holds the execution slot; the check reads authoritative
+events and live claim state after the `runs` lock is held.
 
 An approval binds one exact request identity to its immutable policy revision,
 the fixture-configuration and execution-configuration revisions selected by
@@ -431,7 +449,9 @@ exact container ID after creation. A name prefix alone is never authorization
 to inspect or terminate a container; verify trusted ownership records and
 identifiers. Unknown outcome keeps the slot only while the worker may still be
 running; confirmed worker stop/absence plus required cleanup may release it
-without changing an unknown execution outcome.
+without changing an unknown execution outcome. In M1 slot release appends no
+event; recording release as an accepted event is deferred until there is an
+audit requirement.
 
 The broker performs the authoritative final permission check after receiving
 live dispatch and acquiring the claim. It locks/rechecks the current approved
@@ -790,12 +810,17 @@ safeguards implemented and inspected on the selected host. Full M1 acceptance
 also requires backend, recovery, evidence, network, and frontend evidence.
 M0 remains in progress until its recorded exit criteria are satisfied.
 
-Remaining material execution/deployment closure includes the exact supported
-Linux kernel/Docker/firewall compatibility envelope and representative test
-topology; credential provisioning and rotation procedure; PostgreSQL
-deployment/backup/hardware assumptions and storage-volume capacity; concrete
-role/constraint/transaction implementation; and numerical deployment
-ceilings justified for the selected host.
+Remaining M1 design choices and their closure criteria. A choice is closed
+when its criterion is recorded in this protocol and reviewed; implementation
+evidence is separate.
+
+| Choice | Closed when | Needed before |
+|---|---|---|
+| Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
+| Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
+| PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version, durability settings, backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings); Gate C (capacity) |
+| Roles, constraints, and transaction implementation | The migration defines roles denying event update/delete, immutable revisions, and the singleton slot, and the lock-order and append tests in [testing.md](testing.md) pass on an isolated database | Gate A implementation |
+| Numerical deployment ceilings | Each default under "Initial engineering defaults" is confirmed or replaced by a value measured on the selected host | Gate C |
 
 Implementation must add deterministic unit/property, PostgreSQL
 integration/crash-point, broker/network, and end-to-end fixture tests described

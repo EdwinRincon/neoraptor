@@ -21,7 +21,7 @@ Finishing a design milestone does not mean its implementation or safeguards are 
 | Weeks | Deliverable | Gate |
 |---|---|---|
 | 1–3 | 10–15 customer interviews; recruit 1–2 design partners; record each partner's baseline using the [measurable customer outcomes](../product.md#measurable-customer-outcomes). | M0: non-executing research permitted by M0 exclusions |
-| 1–4 | Revise the proposed schema and protocol for ADR-012 run ownership; independent protocol/schema review; M0 exit review. | M0 exit |
+| 1–4 | Resolve M0 review findings; independent protocol/schema review by a qualified non-author reviewer; M0 exit review. | M0 exit |
 | 3–6 | Pure-domain slices, then migrations, event append, admission, and capture accounting with isolated PostgreSQL tests. | M1 gate A |
 | 6–9 | Broker and network enforcement with non-targeting tests. | M1 gate B |
 | 9–12 | Dedicated fixture tests on the selected host; authenticated UI over the API. | M1 gates C and D |
