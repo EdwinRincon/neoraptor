@@ -6,7 +6,7 @@ NEORAPTOR is a Rust scaffold, not a working assessment platform. This document r
 
 ## Strategy
 
-**Vision:** the most trusted platform for AI-driven offensive security, starting with a governed web/API pentest workflow and expanding toward enterprise-scale continuous validation.
+**Vision:** become a trusted platform for AI-assisted offensive security, starting with a governed web/API pentest workflow and expanding toward enterprise-scale continuous assessment.
 
 **Initial wedge:** a self-hosted workspace that turns an authorized web/API assessment into a reviewer-acceptable evidence pack and report draft, while keeping every action, including later AI-proposed actions, within approved scope.
 
@@ -14,9 +14,9 @@ NEORAPTOR is a Rust scaffold, not a working assessment platform. This document r
 
 **Expansion path:** design partners -> consultancies/MSSPs -> mid-market -> enterprise.
 
-**Long-term ambition:** serve enterprises, regulated industries, global consultancies, and MSSPs, and lead the category. This is an objective, not a claim of current position. The architecture decisions that keep this expansion from requiring a rewrite, and their dispositions, are recorded in [ADR-012 through ADR-020](adr/README.md).
+**Long-term ambition:** serve enterprises, regulated industries, global consultancies, and MSSPs, and establish a strong position in AI-assisted offensive security. This is an objective, not a claim of current position. The architecture decisions that keep this expansion from requiring a rewrite, and their dispositions, are recorded in [ADR-012 through ADR-020](adr/README.md).
 
-**Not built yet:** multi-tenant SaaS, cloud/AD/Kubernetes testing, a marketplace, custom models, a full UI, and continuous production testing.
+**Not built yet:** multi-tenant SaaS, cloud/AD/Kubernetes testing, a marketplace, custom models, a full UI, and continuous production assessment.
 
 ## Customer and problem
 
@@ -26,7 +26,7 @@ These teams need to conduct authorized assessments while keeping humans responsi
 
 ## Vision and intended workflow
 
-NEORAPTOR's long-term vision is to help security teams conduct continuous, authorized adversarial assessments through governed AI orchestration, independently reviewable findings, and an execution-to-remediation evidence trail.
+NEORAPTOR's long-term vision is to help security teams conduct continuous, authorized adversarial assessments through governed AI orchestration, reviewable findings supported by an evidence trail, and an execution-to-remediation evidence trail.
 
 The intended customer workflow is:
 
@@ -77,7 +77,7 @@ Establish baselines before setting targets. For each supervised engagement, cons
 - proportion of proposed actions with an explicit authorization decision and traceable execution result;
 - evidence completeness, provenance links, and the share of findings accepted, rejected, or left inconclusive by human reviewers;
 - report preparation effort and the proportion of accepted findings linked to remediation and a recorded retest result;
-- verified-finding quality, including reviewer-confirmed validity and
+- finding quality, including reviewer-confirmed validity and
   traceability to evidence;
 - assessment cost, operational reliability, and customer workflow outcomes.
 
