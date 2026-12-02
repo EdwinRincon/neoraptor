@@ -17,6 +17,7 @@ Enum idempotency_outcome {
 }
 
 Enum idempotency_rejection_code {
+  run_not_eligible
   capture_budget_exhausted
 }
 
@@ -364,7 +365,7 @@ Table run_capture_accounting {
   retained_bytes    bigint [not null]
   updated_at         timestamptz [not null]
 
-  Note: "Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation; on abandoned staging cleanup release reservation. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions. Domain byte counts are u64; the persistence boundary must reject values above i64::MAX and never truncate."
+  Note: "Create this row in the transaction that appends run_created, with the configured positive capture_limit and reserved_bytes = retained_bytes = 0; admission only reads it. Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation; on abandoned staging cleanup release reservation. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions. Domain byte counts are u64; the persistence boundary must reject values above i64::MAX and never truncate."
 }
 
 Table evidence_artifacts {

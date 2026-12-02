@@ -326,20 +326,31 @@ not silently expire or reuse a key.
 
 Lock the singleton execution-slot row first, then resolve an existing scoped key. An absent-row `SELECT` is not a reservation. The unique scoped-key constraint arbitrates concurrent first use in the same transaction that commits the final result. If another transaction wins, resolve its committed record and compare the complete normalized request: return the original result for an exact match or `Conflict` for a mismatch. If the result cannot be established or is inconsistent, fail closed.
 
-For a new key, verify the existing run, request, exact approval, current
-policy/revocation, referenced immutable configuration, and capture accounting
-under the stated lock order. Evaluate run eligibility only after the `runs`
-row lock is held, reading the run's attempts, claims, and lifecycle facts at
-that point. `run_aborted` takes the same `runs` lock, so an abort and an
-admission for one run serialize: whichever commits first decides, and the
-other re-reads and fails closed. If the slot is occupied or `recovery_disabled`,
-persist `Busy`; otherwise, if no run capture budget remains, persist
-`Rejected(capture_budget_exhausted)`; otherwise persist `Accepted`. `Busy`
-takes precedence when both conditions apply. M1 allows one attempt per run and
-each new run starts with a fresh capture budget, so the capture-budget
-rejection is a defensive path that is unreachable under a valid configuration;
-it is retained for a future multi-attempt design. Readiness requires a
-positive per-run capture limit. Missing, ambiguous, inconsistent,
+For a new key, acquire the locks in the stated order, then evaluate in this
+order and stop at the first failing step:
+
+1. Validate the request and its binding to the existing run, request, and
+   referenced immutable configuration.
+2. Check the exact approval and current policy/revocation.
+3. Check run eligibility: the run is `Created` and has no attempt. Otherwise
+   persist `Rejected(run_not_eligible)`.
+4. Check slot availability. If the slot is occupied or `recovery_disabled`,
+   persist `Busy`.
+5. Check the run capture budget. If none remains, persist
+   `Rejected(capture_budget_exhausted)`.
+6. Only after every check passes, create the attempt and persist `Accepted`.
+
+The order is the evaluation order; lock acquisition still follows the lock
+order above. Read the run's attempts, claims, and lifecycle facts only after
+the `runs` row lock is held. `run_aborted` takes the same `runs` lock, so an
+abort and an admission for one run serialize: whichever commits first decides,
+and the other re-reads and fails closed. Because `Busy` is checked before the
+capture budget, it takes precedence when both apply. M1 allows one attempt per
+run and creates each run's capture accounting with its full budget (see
+below), so the capture-budget rejection is a defensive path that is
+unreachable under a valid configuration; it is retained for a future
+multi-attempt design. Readiness requires a positive per-run capture limit.
+Missing, ambiguous, inconsistent,
 expired, revoked, or unverifiable authorization, budget, or slot state never
 becomes `Accepted`; fail closed without dispatch. Do not invent a durable
 result for an indeterminate prerequisite.
@@ -354,10 +365,18 @@ dependent writes:
 - `Busy` stores the stable result with null approval, attempt, and rejection
   code and appends the existing `start_busy` event in the same transaction. It
   creates no attempt, slot reservation, dispatch, or queued work.
-- `Rejected(capture_budget_exhausted)` stores `outcome = rejected` and the
-  structured rejection code with null approval and attempt. It creates no
+- `Rejected(run_not_eligible)` and the defensive
+  `Rejected(capture_budget_exhausted)` store `outcome = rejected` and the
+  structured rejection code with null approval and attempt. They create no
   attempt, slot reservation, dispatch, artifact, observation, or new run, and
-  appends no run event. A pre-existing run/request remains unchanged.
+  append no run event. A pre-existing run/request remains unchanged, and the
+  run's lifecycle is not affected.
+
+Create the run's `run_capture_accounting` row in the same transaction that
+appends the run's first event (`run_created`), with `capture_limit` set to the
+configured positive per-run cap, `reserved_bytes = 0`, and `retained_bytes =
+0`. Admission only reads it; it never creates or resets the row. A missing row
+or a non-positive limit is an inconsistency and fails closed.
 
 Only the accepted branch dispatches, and only after its durable commit. An
 `Accepted` result records committed admission; it is not continuing execution
@@ -367,8 +386,8 @@ A retry of the same key and exact request returns that result even if the slot
 or budget later changes; a retry requires a new run with a separately
 authorized request identity and a new key.
 
-Return `Accepted`, `Busy`, or `Rejected(capture_budget_exhausted)` only after
-commit acknowledgement. A same-key normalized-value mismatch is `Conflict`.
+Return `Accepted`, `Busy`, or `Rejected(run_not_eligible |
+capture_budget_exhausted)` only after commit acknowledgement. A same-key normalized-value mismatch is `Conflict`.
 If commit acknowledgement is lost, return `Indeterminate` while the outcome
 cannot be resolved. Resolve it by looking up or retrying with the original
 key and exact normalized request against authoritative state. If found, return
@@ -402,8 +421,9 @@ request:
 |---|---|
 | Same key, same normalized request | Return the original stored result/reference. |
 | Same key, different normalized request | Return conflict; do not modify the original record. |
-| New key while slot is occupied or recovery-disabled | Persist and return `Busy`; create no attempt or queued work. This takes precedence over budget exhaustion. |
-| New key with available slot and no remaining run capture budget | Persist and return `Rejected(capture_budget_exhausted)`; create no attempt, reserve no execution slot, dispatch no worker, create no artifact or observation, and append no run event. This is not a capture reason or execution outcome. |
+| New key for an eligible run while slot is occupied or recovery-disabled | Persist and return `Busy`; create no attempt or queued work. This takes precedence over budget exhaustion. |
+| New key for a run that is not `Created` or already has an attempt | Persist and return `Rejected(run_not_eligible)`; create no attempt, reserve no slot, dispatch nothing, and append no run event. Checked before slot availability. |
+| New key with available slot and no remaining run capture budget (defensive; unreachable in M1) | Persist and return `Rejected(capture_budget_exhausted)`; create no attempt, reserve no execution slot, dispatch no worker, create no artifact or observation, and append no run event. This is not a capture reason or execution outcome. |
 | New key with slot available | Atomically accept request, attempt, intent, idempotency result, and slot reservation before live dispatch. |
 
 Retain idempotency keys, complete normalized request values, and results for
@@ -416,7 +436,8 @@ rejected, denied, and cancelled results leave an `Active` run `Active` until
 the operator records `run_aborted`. That event is accepted only when every
 attempt of the run has an accepted `attempt_outcome_recorded` event and no
 attempt of the run holds the execution slot; the check reads authoritative
-events and live claim state after the `runs` lock is held.
+events and live claim state after the `runs` lock is held, without taking any
+additional lock.
 
 An approval binds one exact request identity to its immutable policy revision,
 the fixture-configuration and execution-configuration revisions selected by
@@ -781,7 +802,7 @@ cannot be established.
 | Commit acknowledgement lost | Commit may or may not have succeeded | No target effect may be inferred from the acknowledgement; dispatch is separate and post-commit | Retry/lookup by original key and exact request; return the stored result if present; never dispatch from the retry; unresolved or inconsistent state stays disabled | Only after durable state and normal readiness are resolved |
 | Restart with accepted, busy, or rejected result | Admission result remains durable; accepted attempt/slot state may require reconciliation | Existing accepted attempt only; busy/rejected admission has no target effect | Return stored result for exact same-key retry; reconcile accepted live state before enabling execution; replay changes no admission history | No until accepted state is reconciled and normal readiness passes |
 | Duplicate broker command | Existing durable claim/attempt state | Existing launch only | Return/inspect existing claim; do not repeat create/start | No additional attempt while occupied |
-| Final-check denial | Denial and claim/attempt facts if persisted | No launch if denial precedes container start | Release slot only after broker confirms no worker exists and cleanup is complete | Yes after durable cleanup and policy/config correction |
+| Final-check denial | Denial and claim/attempt facts if persisted | No launch if denial precedes container start | Release slot only after broker confirms no worker exists and cleanup is complete | A new run, after durable cleanup and policy/config correction |
 | Crash before container creation | Intent/claim/launch authorization may exist | No worker if absence is established | Inspect broker ownership and Docker inventory; record known launch failure or unknown if uncertain | Only after ownership and cleanup reconciliation |
 | Crash after creation or after start before acknowledgement | Durable worker identity; container ID may or may not be recorded | Worker may contact fixture after start | Reconcile by trusted identifiers, stop surviving worker, preserve unknown outcome as needed | No until stop/cleanup is established |
 | Persistence failure during capture | Prior accepted facts only; failure may be unpersistable | Active worker may already have contacted fixture | Stop new dispatch; cancel/terminate active work; bounded stream cleanup; preserve known facts and uncertainty | No until persistence and recovery are healthy |
@@ -790,7 +811,7 @@ cannot be established.
 | Policy expiry/revocation | Approval/revocation and launch-authorization ordering facts as committed | Effects before cancellation may already exist | Before launch deny; after launch authorization initiate cancellation and bounded stop | Only after current policy and slot are valid |
 | Artifact finalization interrupted | Staging metadata/chunks; no observation/artifact finalization link unless final transaction committed | Execution may be complete or unknown independently | Verify chunks, exact count, reservation, and digest; atomically finalize verified retained bytes as incomplete(reason), or record unavailable(reason) without an artifact; clean orphans boundedly | After artifact and attempt reconciliation |
 | Worker stop/inspection failure | Stop request; no confirmed stop | Worker may still be active | Retain slot; use bounded stop/inspection; surface unresolved cleanup | No |
-| Worker stopped but outcome unknown | Trusted stop/absence evidence; outcome knowledge remains unknown | Prior target effects may be uncertain; no worker remains | Preserve unknown attempt outcome; release only after required cleanup and durable slot transaction | Yes, if all other admission/readiness checks pass |
+| Worker stopped but outcome unknown | Trusted stop/absence evidence; outcome knowledge remains unknown | Prior target effects may be uncertain; no worker remains | Preserve unknown attempt outcome; release only after required cleanup and durable slot transaction | A new run, if all other admission/readiness checks pass |
 | Startup orphan or prior broker remains | Persisted slot/ownership plus observed host state | A worker may still be active | Keep dispatch disabled; confirm old broker absent; inspect ownership; stop/reconcile; manual review for unowned ambiguous containers | No until resolved |
 | Shutdown deadline exceeded | Facts persisted before deadline; cleanup may be incomplete | Worker may persist beyond service shutdown | Report incomplete cleanup where possible; preserve recovery-disabled state for restart reconciliation | No until startup reconciliation |
 
@@ -811,15 +832,18 @@ also requires backend, recovery, evidence, network, and frontend evidence.
 M0 remains in progress until its recorded exit criteria are satisfied.
 
 Remaining M1 design choices and their closure criteria. A choice is closed
-when its criterion is recorded in this protocol and reviewed; implementation
-evidence is separate.
+when its design criterion is recorded in this protocol and reviewed.
+Implementation evidence is separate: it is recorded in
+[STATUS](plan/STATUS.md) when an authorized task produces it and is not a
+precondition of the gate that permits that task.
 
 | Choice | Closed when | Needed before |
 |---|---|---|
 | Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
 | PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version, durability settings, backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings); Gate C (capacity) |
-| Roles, constraints, and transaction implementation | The migration defines roles denying event update/delete, immutable revisions, and the singleton slot, and the lock-order and append tests in [testing.md](testing.md) pass on an isolated database | Gate A implementation |
+| Roles, constraints, and transaction design | This protocol and the schema specify the roles denying event update/delete, immutable revisions, the singleton slot, the lock order, and the append rules, and the reviewer accepts them | Gate A |
+| Roles, constraints, and transaction implementation evidence | The migration realizes those roles and constraints, and the lock-order and append tests in [testing.md](testing.md) pass on an isolated database; evidence recorded in STATUS | Gate A exit (after an authorized implementation task) |
 | Numerical deployment ceilings | Each default under "Initial engineering defaults" is confirmed or replaced by a value measured on the selected host | Gate C |
 
 Implementation must add deterministic unit/property, PostgreSQL
