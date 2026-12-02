@@ -846,7 +846,8 @@ deployment compatibility, enforcement specification, ownership, cancellation,
 and deadlines. Controlled fixture execution additionally requires relevant
 safeguards implemented and inspected on the selected host. Full M1 acceptance
 also requires backend, recovery, evidence, network, and frontend evidence.
-M0 remains in progress until its recorded exit criteria are satisfied.
+M0 is closed (see the M0 exit record in [STATUS](plan/STATUS.md)); that does not
+claim any implementation or readiness gate.
 
 Remaining M1 design choices and their closure criteria. A choice is closed
 when its design criterion is recorded in this protocol and reviewed.

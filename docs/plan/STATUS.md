@@ -2,8 +2,9 @@
 
 ## Where we are
 
-- **M0: in progress.** Design closure remains; acceptance of an ADR or design
-  task does not grant implementation or execution permission.
+- **M0: closed** (see [M0 exit record](#m0-exit-record)). Closing M0 grants no
+  implementation or execution permission; each task still needs explicit
+  authorization.
 - **M1: not started end-to-end.** No persistence or SQLx/PostgreSQL integration,
   API, artifact store, broker, Docker, network, frontend, or fixture-execution
   workflow is implemented.
@@ -68,11 +69,31 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
   engines, credentials, evidence signing, outbox/webhooks, and agents are
   **not implemented** and not M1 scope.
 
+## M0 exit record
+
+- Design baseline: `7ce5b0b`.
+- Owner approval: approved by the owner's instruction to close M0.
+- Independent reviewer: none recorded. The reviews of this baseline (M0
+  review, then focused re-reviews of `f26b02d`, `4869bbb`, and `82aa056`) were
+  performed by the AI that authored the design, which does not meet the
+  qualified non-author reviewer requirement. The owner closed M0 without that
+  review; no qualified human review of the protocol and schema has occurred.
+- Findings: R-01 to R-13, F-1 to F-7, N-01 to N-12, and V-01 to V-04 are
+  resolved, except: accepted for M1 — N-07 (`NeedsReconciliation` is permanent
+  and means unresolved) and N-11 (slot release appends no event); deferred
+  with closure criteria in the M1 protocol — N-03 (worker-to-ingestion
+  channel, before Gate B) and N-09 (per-service database roles, before Gate A);
+  not applied — V-05 (naming them in the INDEX gate lists is optional).
+- Open item outside design: the domain `AdmissionRejection` type lacks
+  `run_not_eligible`.
+- Blockers: none.
+- M0 status: closed.
+
 ## Open gates
 
 | Gate | State | Remaining work |
 |---|---|---|
-| M0 design baseline | In progress | The ADR-012 schema/protocol revision is applied; complete independent protocol/schema disposition and the M0 exit review, which requires owner approval and a review by one qualified person who did not author the design (not the AI that authored these documents), recorded here with commit, reviewer, checklist results, findings, dispositions, and closure criteria. M0 exit is not claimed until that review is recorded; resolve remaining authentication, database durability/roles, broker/recovery, deployment, budget, and frontend review. |
+| M0 design baseline | Closed | Baseline `7ce5b0b`; see the M0 exit record below. Open design items carry closure criteria in the [M1 protocol](../m1-protocol.md#design-and-verification-boundary) and are needed before their own gates. |
 | Domain/storage implementation | Partial; open | ADR-010 and ADR-011 close artifact accounting and admission idempotency at the design level; constraints/roles and host durability assumptions remain. The pure-domain `Run` and the proposed schema's `runs` carry ADR-012 ownership. The proposed `run_not_eligible` rejection is not yet in the domain `AdmissionRejection` type. Persistence, migrations, database enforcement, tests, and operational verification remain unimplemented. Any implementation needs separate authorization. |
 | Broker/network implementation | Blocked | Resolve broker ownership/reconciliation and service boundary; review host/kernel/Docker/firewall compatibility and concrete egress controls. |
 | Controlled fixture execution | Blocked | Requires implemented and inspected storage, broker, network, recovery, and cleanup safeguards plus controlled evidence. |
@@ -80,14 +101,14 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
 ## Next eligible task
 
-Design: complete independent protocol/schema disposition and the M0 exit
-review by a qualified reviewer who did not author the design.
+Design: close the Gate A design criteria in the M1 protocol (per-service
+database roles and the one-attempt-per-run constraint) and review them.
 Implementation, if separately authorized: pure-domain ADR-010 capture
 accounting (remaining run budget and artifact reservation size) that yields
 the `CaptureBudget` input of `decide_admission`, with tests.
 
 Persistence, migrations, database enforcement, tests, and operational
 verification remain unimplemented; the domain/storage readiness gate remains
-open. M0 remains in progress; persistence stays deferred until M0 exit and
-explicit authorization. Do not start persistence, broker/network,
+open. M0 is closed, but persistence stays deferred until explicit
+authorization. Do not start persistence, broker/network,
 fixture execution, or frontend implementation.

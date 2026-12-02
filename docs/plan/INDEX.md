@@ -4,7 +4,7 @@
 
 This plan records a dependency-based path from the current scaffold toward the product direction in [product.md](../product.md). Milestone labels identify gates, not promised dates or fixed semantic-version numbers.
 
-**Current milestone: M0 — Reconciled design baseline (in progress).** M0 remains incomplete until its recorded exit criteria are satisfied. The selected M1 protocol and reconciled schema require review before M0 exits. See [STATUS.md](STATUS.md) for verified repository facts and remaining design closure.
+**Current milestone: M0 — Reconciled design baseline (closed).** M0 was closed by the owner on baseline `7ce5b0b`; see the M0 exit record in [STATUS.md](STATUS.md), including that no qualified non-author human review is recorded. Each M1 gate still needs its own design criteria met and each task explicit authorization.
 
 Milestones are sequential unless a later decision records a justified dependency change:
 
