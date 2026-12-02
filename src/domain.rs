@@ -31,6 +31,8 @@ define_id!(FixtureConfigRevisionId);
 define_id!(ExecutionConfigRevisionId);
 define_id!(ApprovalId);
 define_id!(ExecutionAttemptId);
+define_id!(TenantId);
+define_id!(EngagementId);
 
 pub const PROBE_REQUEST_SCHEMA_VERSION: u32 = 1;
 pub const MAX_FIXTURE_KEY_BYTES: usize = 128;
@@ -757,19 +759,31 @@ impl std::error::Error for RunTransitionError {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Run {
     id: RunId,
+    tenant_id: TenantId,
+    engagement_id: EngagementId,
     lifecycle: RunLifecycle,
 }
 
 impl Run {
-    pub const fn new(id: RunId) -> Self {
+    pub const fn new(id: RunId, tenant_id: TenantId, engagement_id: EngagementId) -> Self {
         Self {
             id,
+            tenant_id,
+            engagement_id,
             lifecycle: RunLifecycle::Created,
         }
     }
 
     pub const fn id(&self) -> RunId {
         self.id
+    }
+
+    pub const fn tenant_id(&self) -> TenantId {
+        self.tenant_id
+    }
+
+    pub const fn engagement_id(&self) -> EngagementId {
+        self.engagement_id
     }
 
     pub const fn lifecycle(&self) -> RunLifecycle {

@@ -19,12 +19,14 @@
   Run lifecycle, and separate execution-outcome and observation values.
 - `FixtureKey::try_new` enforces ADR-008 ASCII syntax through request and
   fixture-configuration constructors.
+- `Run::new` requires a `TenantId` and an `EngagementId` (ADR-012); both are
+  immutable and unchanged by valid or rejected lifecycle transitions.
 
 Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
 - `cargo fmt --all -- --check`: passed (exit 0).
 - `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
-- `cargo test --workspace`: passed; 35 passed, 0 failed, 0 ignored.
+- `cargo test --workspace`: passed; 38 passed, 0 failed, 0 ignored.
 - No persistence, API, security, or operational verification was performed.
 
 ## Design and implementation state
@@ -40,10 +42,14 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 - The M1 protocol and DBML schema are design proposals; DBML notes do not
   enforce behavior. ADR-009 closes event append and ADR-011 closes admission
   idempotency at the design level; their concurrency/crash/replay cases are
-  test specifications, not implemented tests. The schema and the pure-domain
-  `Run` do not yet carry the ADR-012 run ownership identifiers.
-  Persistence, migrations, database enforcement, and operational verification
-  remain unimplemented.
+  test specifications, not implemented tests. The proposed schema does not yet
+  carry the ADR-012 run ownership identifiers. Persistence, migrations,
+  database enforcement, and operational verification remain unimplemented.
+- Ownership integrity requirement: when a run is created, loaded, or
+  referenced by RunId, the persistence/control-service boundary must verify
+  that the stored tenant_id and engagement_id match the authorized tenant and
+  engagement context. A mismatch is an integrity error and must fail closed;
+  it must not be resolved by comparing Run values with ==.
 - Exact request equality and outcome-event mapping are design-only. ADR-010
   accepts artifact lifecycle/accounting design closure as documented in the
   M1 protocol; persistence, migrations, database enforcement, proposed tests,
@@ -61,7 +67,7 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 | Gate | State | Remaining work |
 |---|---|---|
 | M0 design baseline | In progress | Revise the proposed schema and protocol so runs carry ADR-012 `tenant_id` and `engagement_id`; complete independent protocol/schema disposition and M0 exit review; resolve remaining authentication, database durability/roles, broker/recovery, deployment, budget, and frontend review. |
-| Domain/storage implementation | Partial; open | ADR-010 and ADR-011 close artifact accounting and admission idempotency at the design level; constraints/roles and host durability assumptions remain. Run ownership identifiers (ADR-012) are absent from the schema and domain value. Persistence, migrations, database enforcement, tests, and operational verification remain unimplemented. Any implementation needs separate authorization. |
+| Domain/storage implementation | Partial; open | ADR-010 and ADR-011 close artifact accounting and admission idempotency at the design level; constraints/roles and host durability assumptions remain. The pure-domain `Run` carries ADR-012 ownership; the proposed schema does not. Persistence, migrations, database enforcement, tests, and operational verification remain unimplemented. Any implementation needs separate authorization. |
 | Broker/network implementation | Blocked | Resolve broker ownership/reconciliation and service boundary; review host/kernel/Docker/firewall compatibility and concrete egress controls. |
 | Controlled fixture execution | Blocked | Requires implemented and inspected storage, broker, network, recovery, and cleanup safeguards plus controlled evidence. |
 | Full M1 acceptance | Blocked | Requires end-to-end backend, evidence, failure/recovery, network, and frontend acceptance evidence. |
@@ -70,8 +76,9 @@ Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
 Design: revise the proposed schema and protocol for ADR-012 run ownership,
 then complete independent protocol/schema disposition and the M0 exit review.
-Implementation, if separately authorized: add ADR-012 run ownership
-identifiers to the pure-domain `Run` value and its tests.
+Implementation, if separately authorized: a pure-domain ADR-011 admission
+outcome decision (`Busy` takes precedence over capture-budget exhaustion) and
+its tests.
 
 Persistence, migrations, database enforcement, tests, and operational
 verification remain unimplemented; the domain/storage readiness gate remains

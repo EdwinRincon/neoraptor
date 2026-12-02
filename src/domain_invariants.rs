@@ -805,8 +805,50 @@ fn rejects_a_request_fixture_key_not_bound_to_its_configuration() {
 }
 
 #[test]
+fn new_run_records_tenant_and_engagement() {
+    let run = Run::new(id(1), id(2), id(3));
+
+    assert_eq!(run.id(), id::<RunId>(1));
+    assert_eq!(run.tenant_id(), id::<TenantId>(2));
+    assert_eq!(run.engagement_id(), id::<EngagementId>(3));
+    assert_eq!(run.lifecycle(), RunLifecycle::Created);
+}
+
+#[test]
+fn run_ownership_is_preserved_across_valid_transitions() {
+    for terminal in [
+        RunLifecycle::Completed,
+        RunLifecycle::Aborted,
+        RunLifecycle::NeedsReconciliation,
+    ] {
+        let mut run = Run::new(id(1), id(2), id(3));
+        for next in [RunLifecycle::Active, terminal] {
+            assert_eq!(run.transition(next), Ok(()));
+            assert_eq!(run.tenant_id(), id::<TenantId>(2));
+            assert_eq!(run.engagement_id(), id::<EngagementId>(3));
+        }
+    }
+}
+
+#[test]
+fn rejected_transition_leaves_ownership_and_lifecycle_unchanged() {
+    let mut run = Run::new(id(1), id(2), id(3));
+
+    assert_eq!(
+        run.transition(RunLifecycle::Completed),
+        Err(RunTransitionError::InvalidTransition {
+            from: RunLifecycle::Created,
+            to: RunLifecycle::Completed,
+        })
+    );
+    assert_eq!(run.lifecycle(), RunLifecycle::Created);
+    assert_eq!(run.tenant_id(), id::<TenantId>(2));
+    assert_eq!(run.engagement_id(), id::<EngagementId>(3));
+}
+
+#[test]
 fn run_lifecycle_accepts_only_documented_transitions() {
-    let mut run = Run::new(id(1));
+    let mut run = Run::new(id(1), id(2), id(3));
 
     assert_eq!(run.lifecycle(), RunLifecycle::Created);
     assert_eq!(run.transition(RunLifecycle::Active), Ok(()));
@@ -827,7 +869,7 @@ fn active_run_can_reach_each_documented_terminal_lifecycle() {
         RunLifecycle::Aborted,
         RunLifecycle::NeedsReconciliation,
     ] {
-        let mut run = Run::new(id(1));
+        let mut run = Run::new(id(1), id(2), id(3));
         run.transition(RunLifecycle::Active).unwrap();
         assert_eq!(run.transition(terminal), Ok(()));
         assert_eq!(run.lifecycle(), terminal);
