@@ -52,7 +52,7 @@ controls.
 - [Testing strategy](docs/testing.md) — proposed tests, not an existing suite.
 - [Observability](docs/observability.md) — proposed operator visibility and
   bounded diagnostics.
-- [Architecture decisions](docs/adr/README.md) — reviewed decisions and
+- [Architecture decisions](docs/adr/README.md) — recorded decisions and
   deferred historical proposals.
 - [Proposed M1 schema](crates/db/schema.dbml) — descriptive DBML, not a
   migration or implemented database.
