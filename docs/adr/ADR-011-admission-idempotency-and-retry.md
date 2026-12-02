@@ -52,6 +52,14 @@ This decision addresses the admission/idempotency deferral recorded in
 ADR-010. It supersedes that deferral only; it does not change
 ADR-010's artifact lifecycle or capture-accounting decisions.
 
+Revision (M0 review): `run_not_eligible` was added as a second `rejected`
+code, for a start on a run that is not `Created` or already has an attempt.
+It is evaluated before slot availability and, like the other rejection, adds
+no run event. Because M1 allows one attempt per run and each run starts with a
+fresh capture budget, `capture_budget_exhausted` is a defensive path retained
+for a future multi-attempt design. The key comparison covers the run, the
+request, and the normalized value. The protocol is canonical for the order.
+
 ## Non-goals and remaining blockers
 
 This ADR does not specify persistence implementation, migrations, database

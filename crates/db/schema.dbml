@@ -258,7 +258,7 @@ Table execution_attempts {
     (run_id, attempt_number) [unique, name: "uniq_attempt_run_number"]
   }
 
-  Note: "The composite approval reference must authorize this exact request identity; normalized-value equality or sharing its run is not sufficient. Authoritative lifecycle/outcome facts remain events. A manual retry is a separately approved request and a new attempt."
+  Note: "The composite approval reference must authorize this exact request identity; normalized-value equality or sharing its run is not sufficient. Authoritative lifecycle/outcome facts remain events. M1 allows one attempt per run: the migration must also enforce a unique constraint on run_id (attempt_number is retained for a future multi-attempt design), and a second attempt for a run is rejected. A manual retry is a new run with a separately approved request and its own attempt."
 }
 
 Table start_idempotency {
@@ -279,7 +279,7 @@ Table start_idempotency {
     (operator_id, operation, idempotency_key) [unique, name: "uniq_idempotency_scope_key"]
   }
 
-  Note: "Authenticate before lookup. Retain the scoped key, complete normalized request value, and final result without silent expiry or reuse; no request digest is used. normalized_request_data must equal the referenced immutable request data. Accepted requires null rejection_code and non-null approval_id/attempt_id; busy requires null rejection_code/approval_id/attempt_id; rejected requires non-null rejection_code and null approval_id/attempt_id. Enforce these conditions and relationships with database constraints/transactions; DBML does not enforce them."
+  Note: "Authenticate before lookup. Retain the scoped key, run and request identifiers, complete normalized request value, and final result without silent expiry or reuse; no request digest is used. A same-key lookup compares run_id, request_id, and the normalized value; any mismatch is a conflict. normalized_request_data must equal the referenced immutable request data. Accepted requires null rejection_code and non-null approval_id/attempt_id; busy requires null rejection_code/approval_id/attempt_id; rejected requires non-null rejection_code and null approval_id/attempt_id. Enforce these conditions and relationships with database constraints/transactions; DBML does not enforce them."
 }
 
 Table broker_instances {

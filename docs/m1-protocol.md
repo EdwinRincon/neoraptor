@@ -318,20 +318,25 @@ rolls back all of them.
 #### Admission and start idempotency
 
 Authenticate before key lookup and structurally validate the request. Compare
-the complete normalized typed value (`schema_version`, `fixture_key`,
-`method`, and `fixed_path`) exactly; do not hash it or compare a digest.
-Idempotency scope is `(operator_id, operation, idempotency_key)`. Retain the
-complete normalized value and final result for the deployment lifetime; do
-not silently expire or reuse a key.
+the `run_id`, the `request_id`, and the complete normalized typed value
+(`schema_version`, `fixture_key`, `method`, and `fixed_path`) exactly; do not
+hash the value or compare a digest. Idempotency scope is
+`(operator_id, operation, idempotency_key)`. Retain the run and request
+identifiers, the complete normalized value, and the final result for the
+deployment lifetime; do not silently expire or reuse a key. A key reused for a
+different run or request is a mismatch even when the normalized value is
+identical.
 
-Lock the singleton execution-slot row first, then resolve an existing scoped key. An absent-row `SELECT` is not a reservation. The unique scoped-key constraint arbitrates concurrent first use in the same transaction that commits the final result. If another transaction wins, resolve its committed record and compare the complete normalized request: return the original result for an exact match or `Conflict` for a mismatch. If the result cannot be established or is inconsistent, fail closed.
+Lock the singleton execution-slot row first, then resolve an existing scoped key. An absent-row `SELECT` is not a reservation. The unique scoped-key constraint arbitrates concurrent first use in the same transaction that commits the final result. If another transaction wins, resolve its committed record and compare the run, request, and complete normalized value: return the original result for an exact match or `Conflict` for a mismatch. If the result cannot be established or is inconsistent, fail closed.
 
 For a new key, acquire the locks in the stated order, then evaluate in this
 order and stop at the first failing step:
 
 1. Validate the request and its binding to the existing run, request, and
    referenced immutable configuration.
-2. Check the exact approval and current policy/revocation.
+2. Check the exact approval and current policy/revocation. A failure at step 1
+   or 2 is a non-durable denial: persist no idempotency result and consume no
+   key. A later request, with the same or a new key, is evaluated afresh.
 3. Check run eligibility: the run is `Created` and has no attempt. Otherwise
    persist `Rejected(run_not_eligible)`.
 4. Check slot availability. If the slot is occupied or `recovery_disabled`,
@@ -383,11 +388,14 @@ Only the accepted branch dispatches, and only after its durable commit. An
 permission and does not replace the broker's final permission check. Busy and
 rejected records are durable admission results, not future-work instructions.
 A retry of the same key and exact request returns that result even if the slot
-or budget later changes; a retry requires a new run with a separately
-authorized request identity and a new key.
+or budget later changes. `Busy` leaves the run `Created` and eligible, so a
+later start for the same run with a new idempotency key may be admitted if the
+approval and policy are still valid and the slot is free. After `Accepted` or
+`Rejected(run_not_eligible)`, a manual retry requires a new run with a
+separately authorized request identity and a new key.
 
 Return `Accepted`, `Busy`, or `Rejected(run_not_eligible |
-capture_budget_exhausted)` only after commit acknowledgement. A same-key normalized-value mismatch is `Conflict`.
+capture_budget_exhausted)` only after commit acknowledgement. A same-key mismatch of run, request, or normalized value is `Conflict`.
 If commit acknowledgement is lost, return `Indeterminate` while the outcome
 cannot be resolved. Resolve it by looking up or retrying with the original
 key and exact normalized request against authoritative state. If found, return
@@ -420,7 +428,7 @@ request:
 | Submission | Result |
 |---|---|
 | Same key, same normalized request | Return the original stored result/reference. |
-| Same key, different normalized request | Return conflict; do not modify the original record. |
+| Same key, different run, request, or normalized value | Return conflict; do not modify the original record. |
 | New key for an eligible run while slot is occupied or recovery-disabled | Persist and return `Busy`; create no attempt or queued work. This takes precedence over budget exhaustion. |
 | New key for a run that is not `Created` or already has an attempt | Persist and return `Rejected(run_not_eligible)`; create no attempt, reserve no slot, dispatch nothing, and append no run event. Checked before slot availability. |
 | New key with available slot and no remaining run capture budget (defensive; unreachable in M1) | Persist and return `Rejected(capture_budget_exhausted)`; create no attempt, reserve no execution slot, dispatch no worker, create no artifact or observation, and append no run event. This is not a capture reason or execution outcome. |
@@ -448,7 +456,8 @@ idempotency result must reference that mutually consistent request, approval,
 and attempt, and its complete normalized request data must exactly equal the
 referenced immutable request data; it has no rejection code. Busy and rejected
 results have null approval/attempt; busy has no rejection code, while rejected
-has a structured rejection code (`capture_budget_exhausted` for M1). Enforce
+has a structured rejection code (`run_not_eligible`, or the defensive
+`capture_budget_exhausted`). Enforce
 these relationships with composite unique keys/foreign keys where available
 and database CHECK/transaction enforcement for conditional nullability and
 structured-data equality. Exact normalized-value equality or run-ID equality
@@ -472,7 +481,9 @@ identifiers. Unknown outcome keeps the slot only while the worker may still be
 running; confirmed worker stop/absence plus required cleanup may release it
 without changing an unknown execution outcome. In M1 slot release appends no
 event; recording release as an accepted event is deferred until there is an
-audit requirement.
+audit requirement. The resulting audit gap is accepted for M1: release is
+evidenced only by the live slot and claim rows and the prior `worker_stopped`
+event.
 
 The broker performs the authoritative final permission check after receiving
 live dispatch and acquiring the claim. It locks/rechecks the current approved
@@ -588,9 +599,11 @@ with zero retained bytes and the digest of the empty byte sequence. It is not
 For each artifact:
 
 1. Under the serialized per-run accounting transaction, compute remaining run
-   budget as `capture_limit - retained_bytes - reserved_bytes`. If it is zero,
-   reject the request before creating an attempt as specified above. Otherwise
-   reserve `min(per_artifact_capture_cap, remaining_run_budget)` before
+   budget as `capture_limit - retained_bytes - reserved_bytes`. If it is zero at
+   capture time (an attempt already exists; admission-time rejection is
+   defensive and unreachable in M1), reserve nothing, retain no bytes, and
+   record the observation as `Incomplete(cap_exceeded)` with no artifact;
+   this is not an execution outcome. Otherwise reserve `min(per_artifact_capture_cap, remaining_run_budget)` before
    capture. This reservation is the artifact's effective capture limit and
    must be stored as its `max_retained_bytes`; do not reserve or retain above
    it. Staging bytes remain covered by the full reservation, and accounting
@@ -842,7 +855,8 @@ precondition of the gate that permits that task.
 | Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
 | PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version, durability settings, backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings); Gate C (capacity) |
-| Roles, constraints, and transaction design | This protocol and the schema specify the roles denying event update/delete, immutable revisions, the singleton slot, the lock order, and the append rules, and the reviewer accepts them | Gate A |
+| Roles, constraints, and transaction design | This protocol and the schema specify the per-service database roles and their table privileges (control service, broker, ingestion; only the owning broker may advance a claim), the roles denying event update/delete, immutable revisions, the singleton slot, the one-attempt-per-run constraint, the lock order, and the append rules, and the reviewer accepts them | Gate A |
+| Authenticated worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed; the worker keeps no database, broker-socket, or host access | Gate B |
 | Roles, constraints, and transaction implementation evidence | The migration realizes those roles and constraints, and the lock-order and append tests in [testing.md](testing.md) pass on an isolated database; evidence recorded in STATUS | Gate A exit (after an authorized implementation task) |
 | Numerical deployment ceilings | Each default under "Initial engineering defaults" is confirmed or replaced by a value measured on the selected host | Gate C |
 
