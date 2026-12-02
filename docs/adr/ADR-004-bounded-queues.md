@@ -23,9 +23,9 @@ For M1:
 1. Permit only one active target-facing attempt at a time and maintain no
    waiting execution backlog. A new distinct start request while the slot is
    occupied is rejected explicitly as busy; it is not queued for later.
-2. Resolve duplicate requests according to the M1 protocol: compare the full
-   normalized request value exactly, return the original result for the same
-   key and value, and fail closed on a same-key mismatch. No request digest is
+2. Resolve duplicate requests according to the M1 protocol: compare the run,
+   request, and full normalized value exactly, return the original result for
+   the same key and those values, and fail closed on a same-key mismatch. No request digest is
    used. Duplicate dispatch delivery follows the execution-claim protocol.
    Durable transaction, claim, failure, and recovery behavior remains an
    implementation-readiness gate. A duplicate is not automatically a new

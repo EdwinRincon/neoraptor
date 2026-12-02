@@ -398,7 +398,7 @@ Return `Accepted`, `Busy`, or `Rejected(run_not_eligible |
 capture_budget_exhausted)` only after commit acknowledgement. A same-key mismatch of run, request, or normalized value is `Conflict`.
 If commit acknowledgement is lost, return `Indeterminate` while the outcome
 cannot be resolved. Resolve it by looking up or retrying with the original
-key and exact normalized request against authoritative state. If found, return
+key and the exact run, request, and normalized value against authoritative state. If found, return
 the stored result and do not create another attempt, event, or dispatch. If
 absent and no related admission state exists, the same-key request may run
 through the normal transaction again. If records disagree or the outcome
@@ -427,18 +427,20 @@ request:
 
 | Submission | Result |
 |---|---|
-| Same key, same normalized request | Return the original stored result/reference. |
+| Same key, same run, request, and normalized value | Return the original stored result/reference. |
 | Same key, different run, request, or normalized value | Return conflict; do not modify the original record. |
 | New key for an eligible run while slot is occupied or recovery-disabled | Persist and return `Busy`; create no attempt or queued work. This takes precedence over budget exhaustion. |
 | New key for a run that is not `Created` or already has an attempt | Persist and return `Rejected(run_not_eligible)`; create no attempt, reserve no slot, dispatch nothing, and append no run event. Checked before slot availability. |
 | New key with available slot and no remaining run capture budget (defensive; unreachable in M1) | Persist and return `Rejected(capture_budget_exhausted)`; create no attempt, reserve no execution slot, dispatch no worker, create no artifact or observation, and append no run event. This is not a capture reason or execution outcome. |
 | New key with slot available | Atomically accept request, attempt, intent, idempotency result, and slot reservation before live dispatch. |
 
-Retain idempotency keys, complete normalized request values, and results for
-the deployment lifetime in M1. Do not silently expire and reuse a key. There
-is no request digest in M1. A later manual retry is a new run with a new
-request identity, key, policy revision, approval, and attempt; a client retry
-never becomes that new run. Run lifecycle changes only as defined in
+Retain idempotency keys, their run and request identifiers, complete
+normalized request values, and results for the deployment lifetime in M1. Do
+not silently expire and reuse a key. There is no request digest in M1. Once an
+attempt exists, a later manual retry is a new run with a new request identity,
+key, policy revision, approval, and attempt; a client retry never becomes that
+new run. A `Busy` result creates no attempt, so it leaves the same run
+`Created` and eligible for a later start with a new key. Run lifecycle changes only as defined in
 [Run lifecycle derivation](domain-model.md#run-lifecycle-derivation): busy,
 rejected, denied, and cancelled results leave an `Active` run `Active` until
 the operator records `run_aborted`. That event is accepted only when every
@@ -600,10 +602,12 @@ For each artifact:
 
 1. Under the serialized per-run accounting transaction, compute remaining run
    budget as `capture_limit - retained_bytes - reserved_bytes`. If it is zero at
-   capture time (an attempt already exists; admission-time rejection is
-   defensive and unreachable in M1), reserve nothing, retain no bytes, and
-   record the observation as `Incomplete(cap_exceeded)` with no artifact;
-   this is not an execution outcome. Otherwise reserve `min(per_artifact_capture_cap, remaining_run_budget)` before
+   capture time (an attempt already exists), retain no artifact, reserve
+   nothing, record the observation as `Incomplete(cap_exceeded)`, and perform
+   bounded stream termination and cleanup as for observed excess; this is not
+   an execution outcome. The case is unreachable under a valid positive
+   per-run limit and is defensive, like the admission-time rejection.
+   Otherwise reserve `min(per_artifact_capture_cap, remaining_run_budget)` before
    capture. This reservation is the artifact's effective capture limit and
    must be stored as its `max_retained_bytes`; do not reserve or retain above
    it. Staging bytes remain covered by the full reservation, and accounting

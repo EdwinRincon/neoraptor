@@ -31,8 +31,8 @@ unique-key arbitration, retries, recovery, and replay behavior.
 
 ## Consequences
 
-- Same key plus the same normalized request returns the original durable
-  result; same key plus a different normalized request fails closed.
+- Same key plus the same run, request, and normalized value returns the
+  original durable result; any same-key mismatch of those fails closed.
 - A retry of a durable busy or capture-budget rejection cannot turn that key
   into future work.
 - Admission, key-result persistence, and accepted intent commit atomically;
