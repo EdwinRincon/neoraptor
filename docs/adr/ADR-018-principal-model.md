@@ -20,6 +20,13 @@ schema's `actor_kind` enum stays unchanged. Principal types, enum variants,
 and identity abstractions are added only when a second principal type is
 actually implemented.
 
+Recording *which* human principal approved an action is distinct from adding a
+new principal type. Each approval binding is planned to record the identity of
+the approving human principal so that approvals, including the standing
+authorization of an autonomous mode ([ADR-021](ADR-021-approval-modes.md)), are
+attributable and can anchor an [authorization attestation](ADR-022-authorization-attestation.md).
+This is a near-term `Proposed` addition and is not yet implemented.
+
 ## Consequences
 
 - Any future service-account or agent principal must be rejected by approval

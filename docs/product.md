@@ -8,6 +8,8 @@ NEORAPTOR is a Rust scaffold, not a working assessment platform. This document r
 
 **Vision:** become a trusted platform for AI-assisted offensive security, starting with a governed web/API pentest workflow and expanding toward enterprise-scale continuous assessment.
 
+**Basis of competition (hypothesis):** NEORAPTOR competes on governance that is enforced in code outside the model and on verifiable proof of what was authorized and done — provable scope compliance, human-reviewable evidence, and a low post-review false-positive rate — extreme exploitation capability.
+
 **Initial wedge:** a self-hosted workspace that turns an authorized web/API assessment into a reviewer-acceptable evidence pack and report draft, while keeping every action, including later AI-proposed actions, within approved scope.
 
 **Beachhead:** security consultancies and selected design partners. Small and medium-sized consultancies are a beachhead, not the market ceiling.
@@ -44,6 +46,8 @@ The workflow is a product destination, not a statement of current capability or 
 
 The intended progression is from controlled, explicitly authorized execution, to AI proposing plans over reviewed supported actions, and later to bounded adaptive assessment that adjusts its next proposal based on validated results. AI does not grant permission, alter policy, or expand the approved action set. More agents are not a success metric; customer outcomes, execution control, and evidence quality are.
 
+The same enforced core is intended to serve two operating modes — a supervised mode with human approval for client engagements, and a higher-autonomy mode for explicitly authorized bug-bounty targets — as policy profiles rather than separate execution paths. This is a proposed direction; the boundaries and the rule that a mode never relaxes enforcement are recorded in [ADR-021](adr/ADR-021-approval-modes.md).
+
 Long-term capability directions, each subject to demonstrated value,
 separate authorization, and security/reliability review, include:
 
@@ -61,6 +65,17 @@ each track or expand current execution scope in anticipation of them.
 ## Differentiation hypotheses
 
 The differentiation hypothesis is that NEORAPTOR can reduce human effort to authorize, supervise, validate, and deliver assessments while preserving execution control and evidence quality.
+
+Supporting hypotheses to validate:
+
+- Enforcing authorization in code outside the model, rather than through model
+  prompts, yields provable scope compliance that buyers value.
+- A verifiable [authorization attestation](adr/ADR-022-authorization-attestation.md)
+  that distinguishes an authorized run from an attack is a capability buyers
+  and their vendors want.
+- One enforced core serving both a supervised and an autonomous
+  [mode](adr/ADR-021-approval-modes.md) broadens usage without weakening
+  control.
 
 Validate differentiation through customer interviews and supervised pilots,
 comparing measured outcomes with each team's existing workflow and preserving

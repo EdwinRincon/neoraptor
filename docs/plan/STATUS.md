@@ -63,6 +63,9 @@ resolved by comparing Run values with ==.
 |---|---|---|
 | Per-service database roles | The protocol and schema specify roles and table privileges for the control service, broker, and ingestion, so only the owning broker advances a claim, and a reviewer accepts them | Gate A |
 | Worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed | Gate B |
+| Approving-principal identity on approvals (ADR-018) | Each approval binding records the approving human principal, with tests; `actor_kind` rules unchanged | Autonomous mode and attestation (ADR-021, ADR-022) |
+| Scope-model generalization (ADR-014) | Scope beyond a single fixture key — reviewed destination sets with deny rules and scope distance — is specified in versioned policy and reviewed | M2 web/API and recon work |
+| Authorization attestation (ADR-022) | The signed attestation format, its derivation from enforced policy and principal facts, and its place in the evidence bundle are specified and reviewed | Evidence export |
 
 Other open design choices and their closure criteria are in the
 [M1 protocol](../m1-protocol.md#design-and-verification-boundary).
