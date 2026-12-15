@@ -18,7 +18,7 @@ async fn insert_event(
         "INSERT INTO neoraptor.run_events \
          (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
           actor_reference, payload, recorded_at) \
-         VALUES ($1, $2, $3, 1, 'launch_authorized', $4, $5, 'test', '{}'::jsonb, now())",
+         VALUES ($1, $2, $3, 1, 'launch_authorized', $4::neoraptor.actor_kind, $5, 'test', '{}'::jsonb, now())",
     )
     .bind(Uuid::new_v4())
     .bind(run_id)

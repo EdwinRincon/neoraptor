@@ -106,7 +106,9 @@ async fn concurrent_reservations_never_exceed_the_capture_limit() {
     .expect("seed run_capture_accounting");
 
     let reserve = |amount: i64| {
-        let pool = env.control.clone();
+        // neoraptor_ingestion, not neoraptor_control, holds UPDATE on this
+        // table per the privilege matrix.
+        let pool = env.ingestion.clone();
         async move {
             sqlx::query(
                 "UPDATE neoraptor.run_capture_accounting \
