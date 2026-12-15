@@ -363,6 +363,7 @@ sufficient, enforcement.
 | `operators` | SELECT | — | — |
 | `fixture_config_revisions` | SELECT, INSERT | SELECT | — |
 | `execution_config_revisions` | SELECT, INSERT | SELECT | — |
+| `deployment_identity` | SELECT | — | — |
 | `runs` | SELECT, INSERT | SELECT | SELECT |
 | `scope_policies` | SELECT, INSERT | SELECT | — |
 | `probe_requests` | SELECT, INSERT | SELECT | — |

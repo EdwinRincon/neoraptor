@@ -1,0 +1,638 @@
+-- NEORAPTOR M1 initial schema migration.
+--
+-- Mirrors crates/db/schema.dbml and the design in
+-- docs/m1-protocol.md#per-service-database-roles-and-table-privileges.
+-- This migration is schema/DDL only. It never sets a role's password:
+-- production credential provisioning is a separate, still-open criterion
+-- (docs/m1-protocol.md, "Credential provisioning and rotation", Gate C).
+-- Test harnesses set a test-only password after this migration runs (see
+-- crates/db/tests/common/mod.rs).
+--
+-- Applying this migration does not close Gate A's roles item. That needs a
+-- qualified non-author review of this file together with the design it
+-- implements.
+
+-- ============================================================
+-- Schema and application roles
+-- ============================================================
+
+CREATE SCHEMA IF NOT EXISTS neoraptor;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'neoraptor_control') THEN
+    CREATE ROLE neoraptor_control LOGIN;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'neoraptor_broker') THEN
+    CREATE ROLE neoraptor_broker LOGIN;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'neoraptor_ingestion') THEN
+    CREATE ROLE neoraptor_ingestion LOGIN;
+  END IF;
+END
+$$;
+
+-- None of the three roles is ever granted CREATE/ALTER/DROP on this schema
+-- or on any object inside it (enforced below by never granting it); only
+-- the role running this migration owns that privilege.
+
+-- ============================================================
+-- Enums
+-- ============================================================
+
+CREATE TYPE neoraptor.actor_kind AS ENUM ('operator', 'control_service', 'broker', 'worker_report');
+CREATE TYPE neoraptor.idempotency_outcome AS ENUM ('accepted', 'busy', 'rejected');
+CREATE TYPE neoraptor.idempotency_rejection_code AS ENUM ('run_not_eligible', 'capture_budget_exhausted');
+CREATE TYPE neoraptor.execution_slot_state AS ENUM ('enabled', 'recovery_disabled');
+CREATE TYPE neoraptor.launch_progress AS ENUM (
+  'reserved', 'claimed', 'launch_authorized', 'create_requested',
+  'container_created', 'start_requested', 'worker_started', 'launch_failed'
+);
+CREATE TYPE neoraptor.worker_presence AS ENUM (
+  'not_created', 'creation_unknown', 'created', 'start_unknown',
+  'running', 'stopped', 'absent', 'ownership_unknown'
+);
+CREATE TYPE neoraptor.cancellation_status AS ENUM ('not_requested', 'requested');
+CREATE TYPE neoraptor.execution_outcome_knowledge AS ENUM (
+  'not_established', 'not_started', 'completed', 'interrupted', 'unknown'
+);
+CREATE TYPE neoraptor.attempt_outcome_reason AS ENUM ('denied', 'cancelled', 'launch_failed');
+CREATE TYPE neoraptor.artifact_lifecycle AS ENUM ('staging', 'finalized');
+CREATE TYPE neoraptor.capture_completeness AS ENUM ('complete', 'incomplete');
+CREATE TYPE neoraptor.observation_availability AS ENUM ('unavailable', 'complete', 'incomplete');
+CREATE TYPE neoraptor.capture_reason_code AS ENUM (
+  'source_unavailable', 'source_error', 'cap_exceeded', 'worker_terminated',
+  'persistence_failure', 'recovery_interrupted', 'integrity_failure'
+);
+-- Provisional: not derived from an existing reason-code vocabulary in
+-- docs/security.md or docs/domain-model.md.
+CREATE TYPE neoraptor.policy_revocation_reason AS ENUM (
+  'operator_requested', 'superseded_by_new_revision', 'security_concern'
+);
+-- Matches the two cleanup cases in docs/m1-protocol.md.
+CREATE TYPE neoraptor.artifact_cleanup_reason AS ENUM ('abandoned_staging', 'orphaned_chunk');
+CREATE TYPE neoraptor.event_kind AS ENUM (
+  'run_created', 'request_proposed', 'policy_evaluated', 'start_busy',
+  'approval_recorded', 'policy_revoked', 'attempt_prepared', 'dispatch_intent',
+  'execution_claimed', 'launch_authorized', 'launch_denied', 'worker_created',
+  'worker_started', 'observation_recorded', 'capture_incomplete',
+  'cancellation_requested', 'worker_stopped', 'launch_failed',
+  'attempt_outcome_recorded', 'attempt_interrupted', 'run_aborted',
+  'reconciliation_recorded', 'artifact_finalized'
+);
+
+-- ============================================================
+-- Tables, in dependency order
+-- ============================================================
+
+CREATE TABLE neoraptor.operators (
+  id            UUID PRIMARY KEY,
+  identity_name TEXT NOT NULL UNIQUE,
+  active        BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at    TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE neoraptor.fixture_config_revisions (
+  id            UUID PRIMARY KEY,
+  revision      INTEGER NOT NULL UNIQUE,
+  fixture_key   TEXT NOT NULL,
+  endpoint_ipv4 TEXT NOT NULL,
+  endpoint_port INTEGER NOT NULL,
+  fixed_path    TEXT NOT NULL DEFAULT '/',
+  config_digest TEXT NOT NULL UNIQUE,
+  created_by    UUID NOT NULL REFERENCES neoraptor.operators (id),
+  created_at    TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE neoraptor.execution_config_revisions (
+  id                   UUID PRIMARY KEY,
+  revision             INTEGER NOT NULL UNIQUE,
+  worker_image_digest  TEXT NOT NULL,
+  fixture_image_digest TEXT NOT NULL,
+  firewall_profile     TEXT NOT NULL,
+  resource_limits      JSONB NOT NULL,
+  config_digest        TEXT NOT NULL UNIQUE,
+  created_by           UUID NOT NULL REFERENCES neoraptor.operators (id),
+  created_at           TIMESTAMPTZ NOT NULL
+);
+
+-- Singleton. Unlike deployment_execution_slot, its one row is NOT seeded by
+-- this migration: it is deployment-specific (the real tenant/engagement
+-- pair) and is provisioned once by deployment/bootstrap tooling, like the
+-- one operators row.
+CREATE TABLE neoraptor.deployment_identity (
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  tenant_id     UUID NOT NULL UNIQUE,
+  engagement_id UUID NOT NULL UNIQUE,
+  created_at    TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE neoraptor.runs (
+  id            UUID PRIMARY KEY,
+  tenant_id     UUID NOT NULL REFERENCES neoraptor.deployment_identity (tenant_id),
+  engagement_id UUID NOT NULL REFERENCES neoraptor.deployment_identity (engagement_id),
+  created_by    UUID NOT NULL REFERENCES neoraptor.operators (id),
+  created_at    TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uniq_run_identity_owner UNIQUE (id, created_by)
+);
+
+CREATE TABLE neoraptor.scope_policies (
+  id                            UUID PRIMARY KEY,
+  run_id                        UUID NOT NULL REFERENCES neoraptor.runs (id),
+  revision                      INTEGER NOT NULL,
+  fixture_config_revision_id    UUID NOT NULL REFERENCES neoraptor.fixture_config_revisions (id),
+  execution_config_revision_id  UUID NOT NULL REFERENCES neoraptor.execution_config_revisions (id),
+  policy_document               JSONB NOT NULL,
+  valid_from                    TIMESTAMPTZ NOT NULL,
+  valid_until                   TIMESTAMPTZ NOT NULL,
+  created_by                    UUID NOT NULL REFERENCES neoraptor.operators (id),
+  created_at                    TIMESTAMPTZ NOT NULL,
+  CHECK (valid_from < valid_until),
+  CONSTRAINT uniq_policy_run_id UNIQUE (run_id, id),
+  CONSTRAINT uniq_policy_run_revision UNIQUE (run_id, revision),
+  CONSTRAINT uniq_policy_approved_configuration
+    UNIQUE (run_id, id, fixture_config_revision_id, execution_config_revision_id)
+);
+
+CREATE TABLE neoraptor.probe_requests (
+  id                      UUID PRIMARY KEY,
+  run_id                  UUID NOT NULL REFERENCES neoraptor.runs (id),
+  schema_version          INTEGER NOT NULL,
+  fixture_key             TEXT NOT NULL,
+  method                  TEXT NOT NULL DEFAULT 'GET',
+  fixed_path              TEXT NOT NULL DEFAULT '/',
+  normalized_request_data JSONB NOT NULL,
+  created_by              UUID NOT NULL REFERENCES neoraptor.operators (id),
+  created_at              TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uniq_request_run_id UNIQUE (run_id, id)
+);
+
+CREATE TABLE neoraptor.approvals (
+  id                            UUID PRIMARY KEY,
+  run_id                        UUID NOT NULL REFERENCES neoraptor.runs (id),
+  request_id                    UUID NOT NULL,
+  policy_revision_id            UUID NOT NULL,
+  fixture_config_revision_id    UUID NOT NULL,
+  execution_config_revision_id  UUID NOT NULL,
+  operator_id                   UUID NOT NULL REFERENCES neoraptor.operators (id),
+  approved_at                   TIMESTAMPTZ NOT NULL,
+  resource_limits               JSONB NOT NULL,
+  CONSTRAINT uniq_approval_run_id UNIQUE (run_id, id),
+  CONSTRAINT uniq_approval_exact_request UNIQUE (run_id, request_id, id)
+);
+
+CREATE TABLE neoraptor.policy_revocations (
+  id                  UUID PRIMARY KEY,
+  run_id              UUID NOT NULL REFERENCES neoraptor.runs (id),
+  policy_revision_id  UUID NOT NULL,
+  operator_id         UUID NOT NULL REFERENCES neoraptor.operators (id),
+  reason_code         neoraptor.policy_revocation_reason NOT NULL,
+  revoked_at          TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uniq_policy_revocation UNIQUE (run_id, policy_revision_id)
+);
+
+CREATE TABLE neoraptor.execution_attempts (
+  id             UUID PRIMARY KEY,
+  run_id         UUID NOT NULL REFERENCES neoraptor.runs (id),
+  request_id     UUID NOT NULL,
+  approval_id    UUID NOT NULL,
+  attempt_number INTEGER NOT NULL,
+  created_by     UUID NOT NULL REFERENCES neoraptor.operators (id),
+  created_at     TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uniq_attempt_run_id UNIQUE (run_id, id),
+  CONSTRAINT uniq_attempt_approval_binding UNIQUE (run_id, request_id, approval_id, id),
+  CONSTRAINT uniq_attempt_run_number UNIQUE (run_id, attempt_number),
+  -- M1 allows one attempt per run; attempt_number is retained for a future
+  -- multi-attempt design.
+  CONSTRAINT uniq_attempt_one_per_run UNIQUE (run_id)
+);
+
+CREATE TABLE neoraptor.start_idempotency (
+  id                      UUID PRIMARY KEY,
+  operator_id             UUID NOT NULL REFERENCES neoraptor.operators (id),
+  operation               TEXT NOT NULL DEFAULT 'start',
+  idempotency_key         TEXT NOT NULL,
+  normalized_request_data JSONB NOT NULL,
+  outcome                 neoraptor.idempotency_outcome NOT NULL,
+  rejection_code          neoraptor.idempotency_rejection_code,
+  run_id                  UUID NOT NULL REFERENCES neoraptor.runs (id),
+  request_id              UUID NOT NULL,
+  approval_id             UUID,
+  attempt_id              UUID,
+  created_at              TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uniq_idempotency_scope_key UNIQUE (operator_id, operation, idempotency_key),
+  CHECK (
+    (outcome = 'accepted' AND rejection_code IS NULL AND approval_id IS NOT NULL AND attempt_id IS NOT NULL)
+    OR (outcome = 'busy' AND rejection_code IS NULL AND approval_id IS NULL AND attempt_id IS NULL)
+    OR (outcome = 'rejected' AND rejection_code IS NOT NULL AND approval_id IS NULL AND attempt_id IS NULL)
+  )
+);
+
+CREATE TABLE neoraptor.broker_instances (
+  id            UUID PRIMARY KEY,
+  deployment_id UUID NOT NULL,
+  host_identity TEXT NOT NULL,
+  started_at    TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uniq_broker_deployment_instance UNIQUE (deployment_id, id)
+);
+
+CREATE TABLE neoraptor.execution_claims (
+  attempt_id                  UUID PRIMARY KEY REFERENCES neoraptor.execution_attempts (id),
+  launch_progress             neoraptor.launch_progress NOT NULL,
+  worker_presence             neoraptor.worker_presence NOT NULL,
+  cancellation_status         neoraptor.cancellation_status NOT NULL,
+  outcome_knowledge           neoraptor.execution_outcome_knowledge NOT NULL,
+  outcome_reason              neoraptor.attempt_outcome_reason,
+  broker_instance_id          UUID REFERENCES neoraptor.broker_instances (id),
+  worker_identity             UUID NOT NULL UNIQUE,
+  container_id                TEXT UNIQUE,
+  create_start_started_at     TIMESTAMPTZ,
+  start_requested_at          TIMESTAMPTZ,
+  observed_worker_started_at  TIMESTAMPTZ,
+  reserved_at                 TIMESTAMPTZ NOT NULL,
+  claimed_at                  TIMESTAMPTZ,
+  updated_at                  TIMESTAMPTZ NOT NULL,
+  CHECK (
+    (outcome_knowledge = 'not_established' AND outcome_reason IS NULL)
+    OR (outcome_knowledge = 'not_started' AND outcome_reason IS NOT NULL)
+    OR (outcome_knowledge IN ('completed', 'interrupted', 'unknown') AND outcome_reason IS NULL)
+  )
+);
+
+-- Singleton. Its one row IS seeded by this migration: unlike
+-- deployment_identity, nothing about it is deployment-specific.
+CREATE TABLE neoraptor.deployment_execution_slot (
+  slot_id           INTEGER PRIMARY KEY CHECK (slot_id = 1),
+  state             neoraptor.execution_slot_state NOT NULL,
+  active_attempt_id UUID UNIQUE REFERENCES neoraptor.execution_attempts (id),
+  updated_at        TIMESTAMPTZ NOT NULL
+);
+
+INSERT INTO neoraptor.deployment_execution_slot (slot_id, state, active_attempt_id, updated_at)
+VALUES (1, 'enabled', NULL, now());
+
+CREATE TABLE neoraptor.run_events (
+  id                 UUID PRIMARY KEY,
+  run_id             UUID NOT NULL REFERENCES neoraptor.runs (id),
+  event_sequence     BIGINT NOT NULL,
+  schema_version     INTEGER NOT NULL,
+  kind               neoraptor.event_kind NOT NULL,
+  actor              neoraptor.actor_kind NOT NULL,
+  actor_operator_id  UUID REFERENCES neoraptor.operators (id),
+  actor_reference    TEXT NOT NULL,
+  request_id         UUID,
+  policy_revision_id UUID,
+  attempt_id         UUID,
+  payload            JSONB NOT NULL,
+  recorded_at        TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uniq_run_event_sequence UNIQUE (run_id, event_sequence),
+  CONSTRAINT uniq_run_event_id UNIQUE (run_id, id),
+  CHECK (
+    kind NOT IN ('approval_recorded', 'policy_revoked', 'run_aborted')
+    OR (actor = 'operator' AND actor_operator_id IS NOT NULL)
+  ),
+  CHECK (kind <> 'cancellation_requested' OR actor <> 'worker_report')
+);
+CREATE INDEX idx_run_event_time ON neoraptor.run_events (run_id, recorded_at);
+
+CREATE TABLE neoraptor.run_projections (
+  run_id              UUID PRIMARY KEY REFERENCES neoraptor.runs (id),
+  last_event_sequence BIGINT NOT NULL,
+  projection_schema   INTEGER NOT NULL,
+  projection_data     JSONB NOT NULL,
+  updated_at          TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE neoraptor.run_capture_accounting (
+  run_id         UUID PRIMARY KEY REFERENCES neoraptor.runs (id),
+  capture_limit  BIGINT NOT NULL,
+  reserved_bytes BIGINT NOT NULL,
+  retained_bytes BIGINT NOT NULL,
+  updated_at     TIMESTAMPTZ NOT NULL,
+  CHECK (capture_limit > 0),
+  CHECK (reserved_bytes >= 0),
+  CHECK (retained_bytes >= 0),
+  CHECK (reserved_bytes + retained_bytes <= capture_limit)
+);
+
+CREATE TABLE neoraptor.evidence_artifacts (
+  id                   UUID PRIMARY KEY,
+  run_id               UUID NOT NULL REFERENCES neoraptor.runs (id),
+  attempt_id           UUID NOT NULL,
+  lifecycle            neoraptor.artifact_lifecycle NOT NULL,
+  capture_completeness neoraptor.capture_completeness,
+  capture_reason_code  neoraptor.capture_reason_code,
+  max_retained_bytes   BIGINT NOT NULL,
+  reserved_bytes       BIGINT NOT NULL,
+  retained_bytes       BIGINT NOT NULL,
+  content_type         TEXT NOT NULL,
+  response_metadata    JSONB NOT NULL,
+  retained_digest      TEXT,
+  created_at           TIMESTAMPTZ NOT NULL,
+  finalized_at         TIMESTAMPTZ,
+  CONSTRAINT uniq_artifact_run_id UNIQUE (run_id, id),
+  CONSTRAINT uniq_artifact_attempt_identity UNIQUE (run_id, attempt_id, id),
+  CHECK (retained_bytes <= max_retained_bytes),
+  CHECK (lifecycle <> 'staging' OR (capture_completeness IS NULL AND reserved_bytes = max_retained_bytes)),
+  CHECK (lifecycle <> 'finalized' OR (capture_completeness IS NOT NULL AND finalized_at IS NOT NULL AND reserved_bytes = 0)),
+  CHECK (lifecycle <> 'finalized' OR capture_completeness <> 'complete' OR (retained_digest IS NOT NULL AND capture_reason_code IS NULL)),
+  CHECK (lifecycle <> 'finalized' OR capture_completeness <> 'incomplete' OR capture_reason_code IS NOT NULL)
+);
+CREATE INDEX idx_artifact_attempt ON neoraptor.evidence_artifacts (run_id, attempt_id);
+
+CREATE TABLE neoraptor.attempt_observations (
+  id           UUID PRIMARY KEY,
+  run_id       UUID NOT NULL,
+  attempt_id   UUID NOT NULL,
+  availability neoraptor.observation_availability NOT NULL,
+  reason_code  neoraptor.capture_reason_code,
+  artifact_id  UUID,
+  event_id     UUID NOT NULL,
+  recorded_at  TIMESTAMPTZ NOT NULL,
+  CONSTRAINT uniq_observation_run_id UNIQUE (run_id, id),
+  CONSTRAINT uniq_attempt_observation UNIQUE (run_id, attempt_id),
+  CHECK (availability <> 'unavailable' OR (reason_code IS NOT NULL AND artifact_id IS NULL)),
+  CHECK (availability <> 'complete' OR (reason_code IS NULL AND artifact_id IS NOT NULL))
+);
+
+CREATE TABLE neoraptor.artifact_chunks (
+  run_id       UUID NOT NULL,
+  artifact_id  UUID NOT NULL,
+  chunk_number INTEGER NOT NULL,
+  chunk_bytes  BYTEA NOT NULL,
+  byte_count   INTEGER NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (run_id, artifact_id, chunk_number),
+  CHECK (byte_count = octet_length(chunk_bytes))
+);
+
+CREATE TABLE neoraptor.artifact_event_links (
+  run_id      UUID NOT NULL,
+  artifact_id UUID PRIMARY KEY,
+  event_id    UUID NOT NULL,
+  link_kind   TEXT NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL,
+  -- Exactly one link kind is in use today; widen only when a second is
+  -- actually needed.
+  CHECK (link_kind = 'artifact_finalized')
+);
+CREATE INDEX idx_artifact_event_link_event ON neoraptor.artifact_event_links (run_id, event_id);
+
+CREATE TABLE neoraptor.artifact_cleanup_log (
+  id                UUID PRIMARY KEY,
+  run_id            UUID NOT NULL REFERENCES neoraptor.runs (id),
+  -- Deliberately not a foreign key to evidence_artifacts or artifact_chunks:
+  -- see docs/m1-protocol.md's "one bounded DELETE" section.
+  artifact_id       UUID NOT NULL,
+  table_name        TEXT NOT NULL,
+  deleted_row_count INTEGER NOT NULL,
+  reason_code       neoraptor.artifact_cleanup_reason NOT NULL,
+  deleted_at        TIMESTAMPTZ NOT NULL,
+  CHECK (table_name IN ('evidence_artifacts', 'artifact_chunks')),
+  CHECK (deleted_row_count > 0)
+);
+CREATE INDEX idx_cleanup_log_artifact ON neoraptor.artifact_cleanup_log (run_id, artifact_id);
+
+-- ============================================================
+-- Composite foreign keys (mirrors schema.dbml's bottom Ref: block)
+-- ============================================================
+
+ALTER TABLE neoraptor.approvals
+  ADD CONSTRAINT fk_approval_request
+    FOREIGN KEY (run_id, request_id) REFERENCES neoraptor.probe_requests (run_id, id),
+  ADD CONSTRAINT fk_approval_configuration
+    FOREIGN KEY (run_id, policy_revision_id, fixture_config_revision_id, execution_config_revision_id)
+    REFERENCES neoraptor.scope_policies (run_id, id, fixture_config_revision_id, execution_config_revision_id);
+
+ALTER TABLE neoraptor.policy_revocations
+  ADD CONSTRAINT fk_revocation_policy
+    FOREIGN KEY (run_id, policy_revision_id) REFERENCES neoraptor.scope_policies (run_id, id);
+
+ALTER TABLE neoraptor.execution_attempts
+  ADD CONSTRAINT fk_attempt_approval
+    FOREIGN KEY (run_id, request_id, approval_id) REFERENCES neoraptor.approvals (run_id, request_id, id);
+
+ALTER TABLE neoraptor.start_idempotency
+  ADD CONSTRAINT fk_idempotency_request
+    FOREIGN KEY (run_id, request_id) REFERENCES neoraptor.probe_requests (run_id, id),
+  ADD CONSTRAINT fk_idempotency_attempt
+    FOREIGN KEY (run_id, request_id, approval_id, attempt_id)
+    REFERENCES neoraptor.execution_attempts (run_id, request_id, approval_id, id);
+
+ALTER TABLE neoraptor.run_events
+  ADD CONSTRAINT fk_event_request
+    FOREIGN KEY (run_id, request_id) REFERENCES neoraptor.probe_requests (run_id, id),
+  ADD CONSTRAINT fk_event_policy
+    FOREIGN KEY (run_id, policy_revision_id) REFERENCES neoraptor.scope_policies (run_id, id),
+  ADD CONSTRAINT fk_event_attempt
+    FOREIGN KEY (run_id, attempt_id) REFERENCES neoraptor.execution_attempts (run_id, id);
+
+ALTER TABLE neoraptor.evidence_artifacts
+  ADD CONSTRAINT fk_artifact_attempt
+    FOREIGN KEY (run_id, attempt_id) REFERENCES neoraptor.execution_attempts (run_id, id);
+
+ALTER TABLE neoraptor.attempt_observations
+  ADD CONSTRAINT fk_observation_attempt
+    FOREIGN KEY (run_id, attempt_id) REFERENCES neoraptor.execution_attempts (run_id, id),
+  ADD CONSTRAINT fk_observation_artifact
+    FOREIGN KEY (run_id, attempt_id, artifact_id) REFERENCES neoraptor.evidence_artifacts (run_id, attempt_id, id),
+  ADD CONSTRAINT fk_observation_event
+    FOREIGN KEY (run_id, event_id) REFERENCES neoraptor.run_events (run_id, id);
+
+ALTER TABLE neoraptor.artifact_chunks
+  ADD CONSTRAINT fk_chunk_artifact
+    FOREIGN KEY (run_id, artifact_id) REFERENCES neoraptor.evidence_artifacts (run_id, id);
+
+ALTER TABLE neoraptor.artifact_event_links
+  ADD CONSTRAINT fk_link_artifact
+    FOREIGN KEY (run_id, artifact_id) REFERENCES neoraptor.evidence_artifacts (run_id, id),
+  ADD CONSTRAINT fk_link_event
+    FOREIGN KEY (run_id, event_id) REFERENCES neoraptor.run_events (run_id, id);
+
+-- ============================================================
+-- Triggers
+-- ============================================================
+
+-- Actor-kind binding on run_events: a role can record a fact only as
+-- itself. SECURITY INVOKER (the default) is required here, never DEFINER:
+-- see docs/m1-protocol.md.
+CREATE FUNCTION neoraptor.enforce_run_events_actor_kind()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  IF current_user = 'neoraptor_control' THEN
+    IF NEW.actor NOT IN ('operator', 'control_service') THEN
+      RAISE EXCEPTION 'neoraptor_control may only insert run_events as operator or control_service, got %', NEW.actor
+        USING ERRCODE = '22023';
+    END IF;
+  ELSIF current_user = 'neoraptor_broker' THEN
+    IF NEW.actor <> 'broker' THEN
+      RAISE EXCEPTION 'neoraptor_broker may only insert run_events as broker, got %', NEW.actor
+        USING ERRCODE = '22023';
+    END IF;
+  ELSIF current_user = 'neoraptor_ingestion' THEN
+    IF NEW.actor <> 'worker_report' THEN
+      RAISE EXCEPTION 'neoraptor_ingestion may only insert run_events as worker_report, got %', NEW.actor
+        USING ERRCODE = '22023';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER run_events_actor_kind_binding
+  BEFORE INSERT ON neoraptor.run_events
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.enforce_run_events_actor_kind();
+
+-- Finalized-row immutability: evidence_artifacts.
+CREATE FUNCTION neoraptor.reject_finalized_artifact_update()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  IF OLD.lifecycle = 'finalized' THEN
+    RAISE EXCEPTION 'evidence_artifacts row % is finalized and immutable', OLD.id
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER evidence_artifacts_finalized_immutable
+  BEFORE UPDATE ON neoraptor.evidence_artifacts
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.reject_finalized_artifact_update();
+
+-- Finalized-row immutability: artifact_chunks. No UPDATE branch: no role is
+-- ever granted UPDATE on this table.
+CREATE FUNCTION neoraptor.reject_chunk_write_when_artifact_finalized()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+DECLARE
+  parent_lifecycle neoraptor.artifact_lifecycle;
+  target_run_id UUID;
+  target_artifact_id UUID;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    target_run_id := OLD.run_id;
+    target_artifact_id := OLD.artifact_id;
+  ELSE
+    target_run_id := NEW.run_id;
+    target_artifact_id := NEW.artifact_id;
+  END IF;
+
+  SELECT lifecycle INTO parent_lifecycle
+  FROM neoraptor.evidence_artifacts
+  WHERE run_id = target_run_id AND id = target_artifact_id;
+
+  IF parent_lifecycle = 'finalized' THEN
+    RAISE EXCEPTION 'artifact_chunks row for artifact % is finalized and immutable', target_artifact_id
+      USING ERRCODE = '22023';
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER artifact_chunks_finalized_immutable
+  BEFORE INSERT OR DELETE ON neoraptor.artifact_chunks
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.reject_chunk_write_when_artifact_finalized();
+
+-- ============================================================
+-- Privileges
+-- ============================================================
+
+REVOKE ALL ON SCHEMA neoraptor FROM PUBLIC;
+GRANT USAGE ON SCHEMA neoraptor TO neoraptor_control, neoraptor_broker, neoraptor_ingestion;
+-- No ALTER DEFAULT PRIVILEGES: a table added by a future migration starts
+-- with no grant to any role until this file is updated to grant it.
+
+REVOKE ALL ON ALL TABLES IN SCHEMA neoraptor FROM PUBLIC;
+
+GRANT SELECT ON neoraptor.operators TO neoraptor_control;
+
+GRANT SELECT, INSERT ON neoraptor.fixture_config_revisions TO neoraptor_control;
+GRANT SELECT ON neoraptor.fixture_config_revisions TO neoraptor_broker;
+
+GRANT SELECT, INSERT ON neoraptor.execution_config_revisions TO neoraptor_control;
+GRANT SELECT ON neoraptor.execution_config_revisions TO neoraptor_broker;
+
+GRANT SELECT ON neoraptor.deployment_identity TO neoraptor_control;
+
+GRANT SELECT, INSERT ON neoraptor.runs TO neoraptor_control;
+GRANT SELECT ON neoraptor.runs TO neoraptor_broker, neoraptor_ingestion;
+
+GRANT SELECT, INSERT ON neoraptor.scope_policies TO neoraptor_control;
+GRANT SELECT ON neoraptor.scope_policies TO neoraptor_broker;
+
+GRANT SELECT, INSERT ON neoraptor.probe_requests TO neoraptor_control;
+GRANT SELECT ON neoraptor.probe_requests TO neoraptor_broker;
+
+GRANT SELECT, INSERT ON neoraptor.approvals TO neoraptor_control;
+GRANT SELECT ON neoraptor.approvals TO neoraptor_broker;
+
+GRANT SELECT, INSERT ON neoraptor.policy_revocations TO neoraptor_control;
+GRANT SELECT ON neoraptor.policy_revocations TO neoraptor_broker;
+
+GRANT SELECT, INSERT ON neoraptor.execution_attempts TO neoraptor_control;
+GRANT SELECT ON neoraptor.execution_attempts TO neoraptor_broker, neoraptor_ingestion;
+
+GRANT SELECT, INSERT ON neoraptor.start_idempotency TO neoraptor_control;
+
+GRANT SELECT, INSERT ON neoraptor.broker_instances TO neoraptor_broker;
+
+GRANT SELECT, INSERT ON neoraptor.execution_claims TO neoraptor_control;
+GRANT SELECT, UPDATE ON neoraptor.execution_claims TO neoraptor_broker;
+
+GRANT SELECT, UPDATE ON neoraptor.deployment_execution_slot TO neoraptor_control;
+GRANT SELECT ON neoraptor.deployment_execution_slot TO neoraptor_broker;
+
+GRANT SELECT, INSERT ON neoraptor.run_events TO neoraptor_control, neoraptor_broker, neoraptor_ingestion;
+
+GRANT SELECT, INSERT, UPDATE ON neoraptor.run_projections TO neoraptor_control;
+
+GRANT SELECT, INSERT ON neoraptor.run_capture_accounting TO neoraptor_control;
+GRANT SELECT, UPDATE ON neoraptor.run_capture_accounting TO neoraptor_ingestion;
+
+GRANT SELECT ON neoraptor.evidence_artifacts TO neoraptor_control;
+GRANT SELECT, INSERT, UPDATE, DELETE ON neoraptor.evidence_artifacts TO neoraptor_ingestion;
+
+GRANT SELECT ON neoraptor.attempt_observations TO neoraptor_control;
+GRANT SELECT, INSERT ON neoraptor.attempt_observations TO neoraptor_ingestion;
+
+GRANT SELECT ON neoraptor.artifact_chunks TO neoraptor_control;
+GRANT SELECT, INSERT, DELETE ON neoraptor.artifact_chunks TO neoraptor_ingestion;
+
+GRANT SELECT ON neoraptor.artifact_event_links TO neoraptor_control;
+GRANT SELECT, INSERT ON neoraptor.artifact_event_links TO neoraptor_ingestion;
+
+GRANT SELECT ON neoraptor.artifact_cleanup_log TO neoraptor_control;
+GRANT SELECT, INSERT ON neoraptor.artifact_cleanup_log TO neoraptor_ingestion;
+
+-- Defense in depth: explicitly deny UPDATE/DELETE on every append-only
+-- table, even where no grant was made above, against a future grant added
+-- by mistake.
+REVOKE UPDATE, DELETE ON
+  neoraptor.run_events,
+  neoraptor.scope_policies,
+  neoraptor.probe_requests,
+  neoraptor.approvals,
+  neoraptor.policy_revocations,
+  neoraptor.fixture_config_revisions,
+  neoraptor.execution_config_revisions,
+  neoraptor.start_idempotency,
+  neoraptor.broker_instances,
+  neoraptor.attempt_observations,
+  neoraptor.artifact_event_links,
+  neoraptor.artifact_cleanup_log
+FROM neoraptor_control, neoraptor_broker, neoraptor_ingestion;
