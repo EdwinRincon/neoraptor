@@ -37,7 +37,10 @@ This page defines the verification required before each M1 gate. Canonical behav
 - Per-service role privileges: no role holds `UPDATE` or `DELETE` on an append-only table (`run_events`, `scope_policies`, `probe_requests`, `approvals`, `policy_revocations`, `fixture_config_revisions`, `execution_config_revisions`, `start_idempotency`, `broker_instances`, `attempt_observations`, `artifact_event_links`, `artifact_cleanup_log`).
 - Actor-kind binding: a `run_events` insert asserting an `actor_kind` outside the connecting role's permitted set is rejected.
 - Finalized-row immutability: an update against a finalized `evidence_artifacts` row, or an insert or delete against a finalized artifact's `artifact_chunks` rows, is rejected regardless of role.
-- Cleanup auditing: a bounded cleanup `DELETE` against `evidence_artifacts` or `artifact_chunks` commits only together with its paired `artifact_cleanup_log` row in the same transaction; a `DELETE` attempted without that insert is rolled back entirely.
+- Cleanup auditing: a bounded cleanup `DELETE` against `evidence_artifacts` or `artifact_chunks` commits only together with its paired `artifact_cleanup_log` row in the same transaction; a `DELETE` attempted without that insert is rolled back entirely; a failure forced between the two statements rolls back both, leaving neither committed.
+- Test infrastructure: run storage/crash-integration tests against a disposable PostgreSQL instance, with migrations applied by the migration role and the test connecting as the actual application role, never as a superuser or the migration role; recreate the database between test files.
+- Privilege-denial exactness: a denied `UPDATE` or `DELETE` is asserted by its exact error (`SQLSTATE 42501` for a plain privilege denial, or the specific trigger-raised error for a trigger-enforced rule), not merely that the statement failed.
+- Positive control: every privilege-denial test has a matching positive-control test showing the same statement succeeds under the role the privilege table actually grants it to.
 
 ## Gate B required coverage (broker and network)
 

@@ -221,7 +221,12 @@ eventually selected (tracked separately under
 [Design and verification boundary](#design-and-verification-boundary)),
 `REVOKE CREATE ON SCHEMA neoraptor FROM PUBLIC` is required as defense in
 depth: it keeps an unrelated or compromised role from creating objects in
-this schema at all, regardless of version.
+this schema at all, regardless of version. None of the three application
+roles is ever granted `CREATE`, `ALTER`, or `DROP` on this schema or on any
+object inside it; a separate migration role, used only by deployment/bootstrap
+tooling when running migrations, owns that privilege. The three application
+roles only ever read and write rows through the grants this section
+specifies; they never run DDL.
 
 Each service connects to PostgreSQL authenticated as its own role for every
 session; no service uses `SET ROLE` to assume another's privileges, and none
