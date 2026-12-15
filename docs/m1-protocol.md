@@ -190,6 +190,116 @@ command, acquire or release a slot, create or change idempotency results,
 outcome facts, artifacts, or accounting counters, mutate accepted events, or
 change coordination state. Other sections refer to this rule.
 
+### Per-service database roles and table privileges
+
+Three PostgreSQL roles connect to the M1 database: `neoraptor_control` (the
+loopback control service), `neoraptor_broker` (the privileged execution broker
+of [ADR-013](adr/ADR-013-control-and-execution-plane-separation.md)), and
+`neoraptor_ingestion` (the bounded, authenticated control-plane ingestion
+boundary that validates untrusted worker output, per
+[security architecture](security.md)). Each role receives only the grants its
+operations in this protocol require; no role is ever granted more than
+`SELECT`, `INSERT`, `UPDATE`, or `DELETE` on a named table, and no role
+receives `DELETE` except the one bounded exception below. This uses ordinary
+table-level `GRANT`/`REVOKE` and triggers or `CHECK` constraints, never
+row-level security (RLS), which remains out of M1 scope. The migration that
+realizes these roles still needs implementation and the tests in
+[testing.md](testing.md); this section specifies the design, not evidence of
+either.
+
+**Append-only enforcement.** No role is ever granted `UPDATE` or `DELETE` on
+`run_events`, `scope_policies`, `probe_requests`, `approvals`,
+`policy_revocations`, `fixture_config_revisions`, `execution_config_revisions`,
+`start_idempotency`, `broker_instances`, `attempt_observations`, or
+`artifact_event_links`. This is the role-level mechanism behind every schema
+note that says "database roles/constraints must deny update/delete" or
+"prevent update/delete." Grant `REVOKE ALL ... FROM PUBLIC` as the baseline and
+add only the `SELECT`/`INSERT` grants listed below; add an explicit
+`REVOKE UPDATE, DELETE` on these tables from every role as defense in depth
+against a future grant added by mistake.
+
+**Singleton slot and claim advancement.** Only `neoraptor_control` is ever
+granted `UPDATE` on `deployment_execution_slot`; no role is granted `INSERT` or
+`DELETE` on it (the one `slot_id = 1` row is seeded by migration, consistent
+with its documented singleton constraint). This is the privilege-level
+enforcement of "coordinator commits" in the broker transition contract below:
+the broker reports; only the control service's role can write the release.
+Only `neoraptor_control` may `INSERT` an `execution_claims` row (the initial
+reserved claim created during admission); only `neoraptor_broker` may
+`UPDATE` an existing one (advancing launch progress, worker presence,
+cancellation status, and the outcome mirror). Neither role is ever granted
+`DELETE` on it. This is the privilege-level enforcement of "only the owning
+broker incarnation advances an active claim"; the broker instance check itself
+remains an application-level comparison, not a thing a grant can express.
+
+**Actor-kind binding on event append.** Each role's `INSERT` grant on
+`run_events` is additionally constrained, by a `BEFORE INSERT` trigger (or
+equivalent), to the `actor_kind` values that role may assert: `neoraptor_control`
+may insert only `actor IN ('operator', 'control_service')`; `neoraptor_broker`
+only `actor = 'broker'`; `neoraptor_ingestion` only `actor = 'worker_report'`.
+A role can record a fact only as itself; it cannot forge another service's
+attribution. This is in addition to, not instead of, the existing per-event
+actor requirements in [schema.dbml](../crates/db/schema.dbml) (for example,
+that `approval_recorded`, `policy_revoked`, and `run_aborted` require
+`actor = operator`).
+
+**The one bounded `DELETE`.** `neoraptor_ingestion` is the only role ever
+granted `DELETE`, and only on `evidence_artifacts` and `artifact_chunks`, for
+the bounded, audited cleanup of abandoned staging or orphan rows described
+under [Artifact staging and bounded storage](#artifact-staging-and-bounded-storage).
+A trigger on each table must still reject deleting a row once its artifact (or
+its parent artifact, for a chunk) is `finalized`, regardless of the deleting
+role; the grant bounds *who* may delete, the trigger bounds *what* may be
+deleted.
+
+**Rows no application role creates.** `operators`, `fixture_config_revisions`,
+and `execution_config_revisions` carry a `created_by` operator reference
+because an authenticated operator action can originate them during service
+operation (for example, approving a new configuration revision), which is why
+`neoraptor_control` holds their `INSERT` grant below. The one M1 operator row
+itself is provisioned once by deployment/bootstrap tooling under a separate
+administrative role before the service ever serves a request; none of the
+three application roles is ever granted `INSERT` or `UPDATE` on `operators`.
+
+**Lock order, singleton attempt, and append rules are unchanged by role.**
+The per-service grants below do not relax or replace the lock-acquisition
+order in [Transaction and ordering requirements](#transaction-and-ordering-requirements),
+the one-attempt-per-run unique constraint already specified on
+`execution_attempts` in [schema.dbml](../crates/db/schema.dbml), or the
+per-run event append rules in [Per-run event append](#per-run-event-append).
+Every role's transactions must still take locks in that order and append
+events through that protocol; a table privilege grant is necessary, not
+sufficient, enforcement.
+
+| Table | `neoraptor_control` | `neoraptor_broker` | `neoraptor_ingestion` |
+|---|---|---|---|
+| `operators` | SELECT | — | — |
+| `fixture_config_revisions` | SELECT, INSERT | SELECT | — |
+| `execution_config_revisions` | SELECT, INSERT | SELECT | — |
+| `runs` | SELECT, INSERT | SELECT | SELECT |
+| `scope_policies` | SELECT, INSERT | SELECT | — |
+| `probe_requests` | SELECT, INSERT | SELECT | — |
+| `approvals` | SELECT, INSERT | SELECT | — |
+| `policy_revocations` | SELECT, INSERT | SELECT | — |
+| `execution_attempts` | SELECT, INSERT | SELECT | SELECT |
+| `start_idempotency` | SELECT, INSERT | — | — |
+| `broker_instances` | — | SELECT, INSERT | — |
+| `execution_claims` | SELECT, INSERT, UPDATE¹ | SELECT, UPDATE | — |
+| `deployment_execution_slot` | SELECT, UPDATE | SELECT | — |
+| `run_events` | SELECT, INSERT² | SELECT, INSERT² | SELECT, INSERT² |
+| `run_projections` | SELECT, INSERT, UPDATE | — | — |
+| `run_capture_accounting` | SELECT, INSERT | — | SELECT, UPDATE |
+| `evidence_artifacts` | SELECT | — | SELECT, INSERT, UPDATE, DELETE³ |
+| `attempt_observations` | SELECT | — | SELECT, INSERT |
+| `artifact_chunks` | SELECT | — | SELECT, INSERT, DELETE³ |
+| `artifact_event_links` | SELECT | — | SELECT, INSERT |
+
+¹ `neoraptor_control`'s `UPDATE` on `execution_claims` is limited by
+application logic to the slot-release bookkeeping step; it never advances
+launch progress, which is `neoraptor_broker`'s exclusive `UPDATE` use.
+² Constrained per role to its own `actor_kind` values, above.
+³ Bounded by the finalized-row trigger, above.
+
 ### Transaction and ordering requirements
 
 Use one lock-acquisition order for every transaction that can affect

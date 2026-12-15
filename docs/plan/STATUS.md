@@ -8,7 +8,11 @@
 - **M1: not started end-to-end.** It is a single-operator, single-tenant,
   locally deployed workflow.
 - **Domain/storage readiness (Gate A): partial; open.** The pure Rust domain
-  slice exists; persistence readiness remains open.
+  slice exists; persistence readiness remains open. The per-service
+  database-role and table-privilege design is drafted in
+  [the M1 protocol](../m1-protocol.md#per-service-database-roles-and-table-privileges)
+  but awaits the qualified non-author review its closure criterion requires
+  (see [deferred items](#deferred-items)); it is not yet closed.
 - **Broker/network (Gate B), controlled fixture execution (Gate C), and full
   M1 acceptance (Gate D): blocked.** Fixture execution remains unauthorized.
 
@@ -66,7 +70,7 @@ resolved by comparing Run values with ==.
 
 | Item | Closed when | Needed before |
 |---|---|---|
-| Per-service database roles | The protocol and schema specify roles and table privileges for the control service, broker, and ingestion, so only the owning broker advances a claim, and a reviewer accepts them | Gate A |
+| Per-service database roles | The protocol and schema specify roles and table privileges for the control service, broker, and ingestion, so only the owning broker advances a claim, and a reviewer accepts them. Drafted in [the M1 protocol](../m1-protocol.md#per-service-database-roles-and-table-privileges); the qualified non-author review has not occurred | Gate A |
 | Worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed | Gate B |
 | Scope-model generalization (ADR-014) | Scope beyond a single fixture key — reviewed destination sets with deny rules and scope distance — is specified in versioned policy and reviewed | M2 web/API and recon work |
 | Authorization attestation (ADR-022) | The signed attestation format, its derivation from enforced policy and principal facts, and its place in the evidence bundle are specified and reviewed | Evidence export |
@@ -76,8 +80,10 @@ Other open design choices and their closure criteria are in the
 
 ## Next eligible task
 
-Design: close the Gate A design criterion (per-service database roles) and
-review it.
+Review: the per-service database-role and table-privilege design drafted in
+[the M1 protocol](../m1-protocol.md#per-service-database-roles-and-table-privileges)
+needs the qualified non-author review its closure criterion requires before
+Gate A's roles item can be marked closed.
 Implementation, if separately authorized: pure-domain ADR-010 capture
 accounting (remaining run budget and artifact reservation size) that yields
 the `CaptureBudget` input of `decide_admission`, with tests.
