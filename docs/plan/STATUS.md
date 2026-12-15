@@ -26,12 +26,17 @@
   with an exhausted budget is `Rejected(CaptureBudgetExhausted)`; otherwise
   `Accepted`. It is not authorization, idempotency handling, or permission to
   execute.
+- `ApprovalBinding::try_new` requires a `PrincipalId` identifying the
+  approving principal and exposes it through `approving_principal_id()`
+  (ADR-018). The id carries no semantic validation and no human/agent
+  type-level distinction; `actor_kind` and principal-type machinery remain
+  unchanged, consistent with ADR-018's narrower scope.
 
-Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
+Verification, run 2026-12-15 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
 - `cargo fmt --all -- --check`: passed (exit 0).
 - `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
-- `cargo test --workspace`: passed; 43 passed, 0 failed, 0 ignored.
+- `cargo test --workspace`: passed; 45 passed, 0 failed, 0 ignored.
 - No persistence, API, security, or operational verification was performed.
 
 ## Not implemented
@@ -63,7 +68,6 @@ resolved by comparing Run values with ==.
 |---|---|---|
 | Per-service database roles | The protocol and schema specify roles and table privileges for the control service, broker, and ingestion, so only the owning broker advances a claim, and a reviewer accepts them | Gate A |
 | Worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed | Gate B |
-| Approving-principal identity on approvals (ADR-018) | Each approval binding records the approving human principal, with tests; `actor_kind` rules unchanged | Autonomous mode and attestation (ADR-021, ADR-022) |
 | Scope-model generalization (ADR-014) | Scope beyond a single fixture key — reviewed destination sets with deny rules and scope distance — is specified in versioned policy and reviewed | M2 web/API and recon work |
 | Authorization attestation (ADR-022) | The signed attestation format, its derivation from enforced policy and principal facts, and its place in the evidence bundle are specified and reviewed | Evidence export |
 

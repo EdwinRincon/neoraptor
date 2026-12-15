@@ -33,6 +33,7 @@ define_id!(ApprovalId);
 define_id!(ExecutionAttemptId);
 define_id!(TenantId);
 define_id!(EngagementId);
+define_id!(PrincipalId);
 
 pub const PROBE_REQUEST_SCHEMA_VERSION: u32 = 1;
 pub const MAX_FIXTURE_KEY_BYTES: usize = 128;
@@ -419,6 +420,9 @@ impl ScopePolicy {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApprovalBinding {
     id: ApprovalId,
+    // Restricted today to the human principal who approved; enforced only by
+    // convention/review, not by a type-level "human vs. agent" distinction.
+    approving_principal_id: PrincipalId,
     request: ProbeRequest,
     policy: ScopePolicy,
     fixture_config: FixtureConfigRevision,
@@ -429,6 +433,7 @@ pub struct ApprovalBinding {
 impl ApprovalBinding {
     pub fn try_new(
         id: ApprovalId,
+        approving_principal_id: PrincipalId,
         request: &ProbeRequest,
         policy: &ScopePolicy,
         fixture_config: &FixtureConfigRevision,
@@ -437,6 +442,7 @@ impl ApprovalBinding {
     ) -> Result<Self, ApprovalBindingError> {
         let binding = Self {
             id,
+            approving_principal_id,
             request: request.clone(),
             policy: *policy,
             fixture_config: fixture_config.clone(),
@@ -449,6 +455,10 @@ impl ApprovalBinding {
 
     pub const fn id(&self) -> ApprovalId {
         self.id
+    }
+
+    pub const fn approving_principal_id(&self) -> PrincipalId {
+        self.approving_principal_id
     }
 
     pub const fn request_id(&self) -> ProbeRequestId {
