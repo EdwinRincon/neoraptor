@@ -441,6 +441,21 @@ Table artifact_event_links {
   Note: "For an artifact, link event_id to its accepted artifact_finalized event in the same transaction that writes the observation_recorded event/row and finalized metadata. An unfinished artifact has no finalized-evidence link."
 }
 
+Table artifact_cleanup_log {
+  id            uuid [pk]
+  run_id        uuid [not null]
+  artifact_id   uuid [not null]
+  table_name    text [not null]
+  reason_code   text [not null]
+  deleted_at    timestamptz [not null]
+
+  Indexes {
+    (run_id, artifact_id) [name: "idx_cleanup_log_artifact"]
+  }
+
+  Note: "Append-only audit record for the bounded DELETE on evidence_artifacts or artifact_chunks described in docs/m1-protocol.md#per-service-database-roles-and-table-privileges. A DELETE on either table must insert exactly one row here, in the same transaction, naming the deleted table, the run/artifact identifiers, and a bounded reason code. This table is never updated or deleted; it is the audit trail, not the deletion itself."
+}
+
 Ref: approvals.(run_id, request_id) > probe_requests.(run_id, id)
 Ref: approvals.(run_id, policy_revision_id, fixture_config_revision_id, execution_config_revision_id) > scope_policies.(run_id, id, fixture_config_revision_id, execution_config_revision_id)
 Ref: policy_revocations.(run_id, policy_revision_id) > scope_policies.(run_id, id)
