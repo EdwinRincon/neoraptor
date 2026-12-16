@@ -10,6 +10,3 @@ pub mod roles {
     pub const BROKER: &str = "neoraptor_broker";
     pub const INGESTION: &str = "neoraptor_ingestion";
 }
-
-/// Relative path to the migration directory, for `sqlx::migrate!`.
-pub const MIGRATIONS_PATH: &str = "./migrations";

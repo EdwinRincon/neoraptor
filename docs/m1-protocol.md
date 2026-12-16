@@ -202,10 +202,12 @@ operations in this protocol require; no role is ever granted more than
 `SELECT`, `INSERT`, `UPDATE`, or `DELETE` on a named table, and no role
 receives `DELETE` except the one bounded exception below. This uses ordinary
 table-level `GRANT`/`REVOKE` and triggers or `CHECK` constraints, never
-row-level security (RLS), which remains out of M1 scope. The migration that
-realizes these roles still needs implementation and the tests in
-[testing.md](testing.md); this section specifies the design, not evidence of
-either.
+row-level security (RLS), which remains out of M1 scope. A migration
+realizing these roles and an integration test suite exercising the
+[testing.md](testing.md) requirements both exist (`crates/db`); evidence for
+them is recorded in [STATUS](plan/STATUS.md), not here. This section remains
+the design those tests check against, and passing tests are not the
+qualified non-author review the roles item's closure criterion requires.
 
 Every table in this section lives in one dedicated schema, `neoraptor` —
 never the default `public` schema. Each of the three roles additionally needs
