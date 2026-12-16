@@ -39,7 +39,7 @@ async fn an_update_scoped_to_one_attempt_does_not_affect_another() {
              VALUES ($1, 'reserved', 'not_created', 'not_requested', 'not_established', $2, now(), now())",
         )
         .bind(attempt_id)
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .execute(&env.control)
         .await
         .expect("seed execution_claims row");

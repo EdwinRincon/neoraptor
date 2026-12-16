@@ -82,7 +82,7 @@ pub async fn start_env() -> TestEnv {
 /// role; a test fixture here via the migrator connection, since no
 /// application role is ever granted INSERT on `operators`.
 pub async fn seed_operator(env: &TestEnv) -> Uuid {
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.operators (id, identity_name, active, created_at) \
          VALUES ($1, $2, true, now())",
@@ -99,8 +99,8 @@ pub async fn seed_operator(env: &TestEnv) -> Uuid {
 /// migrator connection, since no application role is ever granted INSERT on
 /// `deployment_identity`.
 pub async fn seed_deployment_identity(env: &TestEnv) -> (Uuid, Uuid) {
-    let tenant_id = Uuid::new_v4();
-    let engagement_id = Uuid::new_v4();
+    let tenant_id = Uuid::now_v7();
+    let engagement_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.deployment_identity (id, tenant_id, engagement_id, created_at) \
          VALUES (1, $1, $2, now())",
@@ -122,7 +122,7 @@ pub async fn seed_run(
     tenant_id: Uuid,
     engagement_id: Uuid,
 ) -> Uuid {
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.runs (id, tenant_id, engagement_id, created_by, created_at) \
          VALUES ($1, $2, $3, $4, now())",
@@ -150,7 +150,7 @@ pub struct AttemptChain {
 }
 
 pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) -> AttemptChain {
-    let fixture_config_id = Uuid::new_v4();
+    let fixture_config_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.fixture_config_revisions \
          (id, revision, fixture_key, endpoint_ipv4, endpoint_port, config_digest, created_by, created_at) \
@@ -158,13 +158,13 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     )
     .bind(fixture_config_id)
     .bind(rand_revision())
-    .bind(Uuid::new_v4().to_string())
+    .bind(Uuid::now_v7().to_string())
     .bind(operator_id)
     .execute(&env.control)
     .await
     .expect("seed fixture_config_revision");
 
-    let execution_config_id = Uuid::new_v4();
+    let execution_config_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.execution_config_revisions \
          (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
@@ -173,13 +173,13 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     )
     .bind(execution_config_id)
     .bind(rand_revision())
-    .bind(Uuid::new_v4().to_string())
+    .bind(Uuid::now_v7().to_string())
     .bind(operator_id)
     .execute(&env.control)
     .await
     .expect("seed execution_config_revision");
 
-    let policy_id = Uuid::new_v4();
+    let policy_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.scope_policies \
          (id, run_id, revision, fixture_config_revision_id, execution_config_revision_id, \
@@ -195,7 +195,7 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     .await
     .expect("seed scope_policy");
 
-    let request_id = Uuid::new_v4();
+    let request_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.probe_requests \
          (id, run_id, schema_version, fixture_key, normalized_request_data, created_by, created_at) \
@@ -208,7 +208,7 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     .await
     .expect("seed probe_request");
 
-    let approval_id = Uuid::new_v4();
+    let approval_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.approvals \
          (id, run_id, request_id, policy_revision_id, fixture_config_revision_id, \
@@ -226,7 +226,7 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     .await
     .expect("seed approval");
 
-    let attempt_id = Uuid::new_v4();
+    let attempt_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.execution_attempts \
          (id, run_id, request_id, approval_id, attempt_number, created_by, created_at) \
@@ -249,7 +249,7 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
 }
 
 fn rand_revision() -> i32 {
-    (Uuid::new_v4().as_u128() % 1_000_000_000) as i32
+    (Uuid::now_v7().as_u128() % 1_000_000_000) as i32
 }
 
 /// The PostgreSQL SQLSTATE a caller actually got, or `"<no db error>"` if

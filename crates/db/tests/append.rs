@@ -16,7 +16,7 @@ async fn seeded() -> (TestEnv, Uuid, Uuid) {
 
 fn event(operator_id: Uuid) -> NewEvent {
     NewEvent {
-        id: Uuid::new_v4(),
+        id: Uuid::now_v7(),
         kind: "run_created".into(),
         schema_version: 1,
         actor: "operator".into(),
@@ -138,7 +138,7 @@ async fn a_failing_event_rolls_back_the_whole_batch() {
 #[tokio::test]
 async fn appending_to_an_unknown_run_is_rejected() {
     let (env, op, _run) = seeded().await;
-    let err = append_events(&env.control, Uuid::new_v4(), 0, &[event(op)])
+    let err = append_events(&env.control, Uuid::now_v7(), 0, &[event(op)])
         .await
         .unwrap_err();
     assert!(matches!(err, AppendError::UnknownRun), "{err}");

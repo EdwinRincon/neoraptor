@@ -20,7 +20,7 @@ async fn insert_event(
           actor_reference, payload, recorded_at) \
          VALUES ($1, $2, $3, 1, 'launch_authorized', $4::neoraptor.actor_kind, $5, 'test', '{}'::jsonb, now())",
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(run_id)
     .bind(1_i64)
     .bind(actor)

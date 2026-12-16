@@ -10,7 +10,7 @@ use common::{
 use uuid::Uuid;
 
 async fn seed_finalized_artifact(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) -> Uuid {
-    let artifact_id = Uuid::new_v4();
+    let artifact_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, capture_completeness, max_retained_bytes, \
@@ -28,7 +28,7 @@ async fn seed_finalized_artifact(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) 
 }
 
 async fn seed_staging_artifact(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) -> Uuid {
-    let artifact_id = Uuid::new_v4();
+    let artifact_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
@@ -172,7 +172,7 @@ async fn insert_and_delete_chunk_for_a_staging_artifact_succeeds() {
          (id, run_id, artifact_id, table_name, deleted_row_count, reason_code, deleted_at) \
          VALUES ($1, $2, $3, 'artifact_chunks', 1, 'orphaned_chunk', now())",
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(run_id)
     .bind(artifact_id)
     .execute(&mut *tx)

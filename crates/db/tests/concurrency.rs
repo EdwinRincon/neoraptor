@@ -64,7 +64,7 @@ async fn concurrent_inserts_at_the_same_event_sequence_do_not_both_succeed() {
                   actor_reference, payload, recorded_at) \
                  VALUES ($1, $2, 1, 1, 'run_created', 'operator', $3, 'test', '{}'::jsonb, now())",
             )
-            .bind(Uuid::new_v4())
+            .bind(Uuid::now_v7())
             .bind(run_id)
             .bind(operator_id)
             .execute(&pool)
@@ -156,7 +156,7 @@ async fn chunk_insert_during_finalization_waits_and_is_rejected() {
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
     let chain = seed_attempt_chain(&env, run_id, operator_id).await;
-    let artifact_id = Uuid::new_v4();
+    let artifact_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
