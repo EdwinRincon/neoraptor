@@ -38,8 +38,8 @@
   unchanged, consistent with ADR-018's narrower scope.
 - `crates/db` holds the first migration (schema, three service roles, grants,
   and triggers for actor kind, finalized-row immutability, finalized byte
-  accounting, and cleanup-log pairing), per-run event append, and integration
-  tests for them, privileges, concurrency, and row scoping.
+  accounting, and cleanup-log pairing), per-run event append, admission
+  with start idempotency, and integration tests for them, privileges, concurrency, and row scoping.
 
 Verification, run 2026-12-16 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
@@ -47,15 +47,15 @@ Verification, run 2026-12-16 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 - `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
 - `cargo deny check advisories bans sources`: passed, with cargo-deny's default
   configuration (the repository has no `deny.toml`).
-- `cargo test --workspace`: passed; 90 passed, 0 failed, 0 ignored (48 domain,
-  42 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
+- `cargo test --workspace`: passed; 108 passed, 0 failed, 0 ignored (48 domain,
+  60 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
   needs a reachable Docker daemon).
 - No API or operational verification was performed.
 
 ## Not implemented
 
-The persistence layer beyond event append (admission and start idempotency,
-capture accounting, artifact finalization, recovery); replay; API and
+The persistence layer beyond event append and admission (run creation,
+revocation and abort commands, capture accounting, artifact finalization, recovery); replay; API and
 authentication; broker; Docker worker; network enforcement; fixture execution;
 frontend; target-facing actions.
 Multi-tenancy, row-level security, remote runners, policy engines, evidence
@@ -74,8 +74,10 @@ resolved by comparing Run values with ==.
 
 - Cleanup-log pairing does not check `deleted_row_count` against the rows
   actually removed.
-- No test forces the `Indeterminate` append result (lost commit
-  acknowledgement).
+- No test forces the `Indeterminate` result of append or admission (lost
+  commit acknowledgement).
+- A revocation command, when written, must take the run authorization lock;
+  its race with admission is untested until then.
 - Accepted for M1: `NeedsReconciliation` is permanent and means unresolved;
   slot release appends no event.
 
@@ -92,9 +94,8 @@ Other open design choices and their closure criteria are in the
 
 ## Next eligible task
 
-Admission and start idempotency in `crates/db`, with its lock-order tests.
-Then pure-domain ADR-010 capture accounting, artifact finalization, recovery,
-and replay.
+Pure-domain ADR-010 capture accounting. Then run creation with its accounting
+row, artifact finalization, recovery, and replay.
 
 Other persistence work, broker/network, fixture execution, and frontend
 implementation are not started.
