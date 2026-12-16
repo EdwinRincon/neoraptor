@@ -17,6 +17,6 @@ sqlx = { version = "0.8", default-features = false, features = [
     "migrate",
     "macros",
 ] }
-testcontainers = "0.23"
-testcontainers-modules = { version = "0.11", features = ["postgres"] }
+testcontainers = "0.29"
+testcontainers-modules = { version = "0.16", features = ["postgres"] }
 uuid = { version = "1", features = ["v4"] }

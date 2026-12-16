@@ -1,7 +1,8 @@
 //! Shared test fixtures. Every test file starts its own disposable
-//! PostgreSQL 18 container (docs/m1-protocol.md's recorded major version),
-//! applies the real migration, and connects as the actual application
-//! roles with real logins — never as a superuser once assertions begin.
+//! PostgreSQL 18 (alpine, pinned by digest; docs/m1-protocol.md's recorded
+//! image) container, applies the real migration, and connects as the
+//! actual application roles with real logins — never as a superuser once
+//! assertions begin.
 #![allow(dead_code)]
 
 use sqlx::PgPool;
@@ -28,10 +29,13 @@ pub struct TestEnv {
 
 pub async fn start_env() -> TestEnv {
     let container = Postgres::default()
-        .with_tag("18")
+        .with_tag_and_digest(
+            "18-alpine",
+            "sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d",
+        )
         .start()
         .await
-        .expect("start disposable postgres:18 container");
+        .expect("start disposable postgres:18-alpine container");
     let host = container.get_host().await.expect("container host");
     let port = container
         .get_host_port_ipv4(5432.tcp())

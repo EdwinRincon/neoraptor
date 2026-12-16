@@ -166,7 +166,7 @@ or client retry.
 
 ## PostgreSQL authorities and durability
 
-PostgreSQL 18 holds M1 metadata, accepted events,
+PostgreSQL 18 (the official `postgres:18-alpine` image) holds M1 metadata, accepted events,
 coordination, and bounded artifact chunks. Require synchronous commits for
 records that authorize execution, with `fsync` and full-page writes enabled;
 these prove neither that storage honors flushes nor provide backup, recovery,
@@ -897,7 +897,7 @@ that task.
 |---|---|---|
 | Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
-| PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version (recorded: PostgreSQL 18, the official `postgres:18` image pinned by digest for test containers), durability settings, backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings — version recorded, settings still open); Gate C (capacity) |
+| PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version and image (recorded: PostgreSQL 18, the official `postgres:18-alpine` image, pinned by digest, for both test containers and the eventual deployment image — chosen over the Debian-based `postgres:18` for a smaller image and because this schema has no locale-sensitive collation or text search to risk on musl's more limited locale support; revisit this choice if that changes), durability settings, backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings — version and image recorded, settings still open); Gate C (capacity) |
 | Roles, constraints, and transaction design | This protocol and the schema specify the per-service database roles and their table privileges (control service, broker, ingestion; only the owning broker may advance a claim), the roles denying event update/delete, immutable revisions, the singleton slot, the one-attempt-per-run constraint, the lock order, and the append rules, and the reviewer accepts them | Gate A |
 | Authenticated worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed; the worker keeps no database, broker-socket, or host access | Gate B |
 | Roles, constraints, and transaction implementation evidence | The migration realizes those roles and constraints, and the lock-order and append tests in [testing.md](testing.md) pass on an isolated database; evidence recorded in STATUS | Gate A exit (after an authorized implementation task) |
