@@ -47,8 +47,8 @@ Verification, run 2026-12-16 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 - `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
 - `cargo deny check advisories bans sources`: passed, with cargo-deny's default
   configuration (the repository has no `deny.toml`).
-- `cargo test --workspace`: passed; 110 passed, 0 failed, 0 ignored (48 domain,
-  62 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
+- `cargo test --workspace`: passed; 112 passed, 0 failed, 0 ignored (48 domain,
+  64 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
   needs a reachable Docker daemon).
 - No API or operational verification was performed.
 
@@ -76,6 +76,8 @@ resolved by comparing Run values with ==.
   actually removed.
 - No test forces the `Indeterminate` result of append or admission (lost
   commit acknowledgement).
+- The broker's final permission check must require an active operator, and the
+  broker role has no `SELECT` on `operators` yet.
 - A revocation command, when written, must take the run authorization lock;
   its race with admission is untested until then.
 - Accepted for M1: `NeedsReconciliation` is permanent and means unresolved;

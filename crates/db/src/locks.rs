@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LockClass {
+    OperatorStatus = 0,
     Slot = 1,
     RunAuthorization = 3,
     RunAppend = 7,
@@ -21,6 +22,20 @@ pub(crate) async fn lock(
     sqlx::query("SELECT pg_advisory_xact_lock($1, coalesce(hashtext($2::text), 0))")
         .bind(class as i32)
         .bind(run_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Blocks a deactivation of `operator_id` until this transaction ends. The
+/// exclusive side is taken by a trigger on `operators`.
+pub(crate) async fn lock_operator_status(
+    conn: &mut PgConnection,
+    operator_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1, hashtext($2::text))")
+        .bind(LockClass::OperatorStatus as i32)
+        .bind(operator_id)
         .execute(conn)
         .await?;
     Ok(())

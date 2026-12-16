@@ -2,7 +2,7 @@
 
 use crate::authorization::authorize;
 use crate::events::{NewEvent, current_revision, insert_event};
-use crate::locks::{LockClass, lock};
+use crate::locks::{LockClass, lock, lock_operator_status};
 use neoraptor::domain::{
     AdmissionOutcome, AdmissionRejection, AuthorizationDenial, CaptureBudget, ExecutionSlotState,
     RunEligibility, decide_admission,
@@ -92,8 +92,9 @@ pub async fn start_run(
         return Err(StartError::InvalidKey);
     }
     let mut tx = pool.begin().await?;
-    lock(&mut tx, LockClass::Slot, None).await?;
+    lock_operator_status(&mut tx, request.operator_id).await?;
     require_active_operator(&mut tx, request.operator_id).await?;
+    lock(&mut tx, LockClass::Slot, None).await?;
     if let Some(stored) = stored_result(&mut tx, request).await? {
         return Ok(stored);
     }

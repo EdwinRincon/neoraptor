@@ -549,6 +549,11 @@ inconsistency and fails closed.
 **Operator status.** The API authenticates the caller. Admission then requires
 that operator to be active, inside its transaction and before the key lookup,
 so a deactivated operator neither starts a run nor replays a result.
+Admission holds a shared advisory lock on the operator (class 0, taken before
+the slot) and a trigger on `operators` takes it exclusively, so a deactivation
+and an admission are strictly ordered. An attempt admitted first stays
+admitted; the broker's final permission check must also require an active
+operator.
 
 **Input formats.** An idempotency key is 1 to 128 bytes. A stored
 resource-limit document (`resource_limits` in an approval or execution

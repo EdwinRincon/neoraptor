@@ -634,6 +634,28 @@ CREATE CONSTRAINT TRIGGER artifact_chunks_cleanup_logged
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.require_cleanup_log_row();
 
+-- Changing an operator waits for in-flight admissions that hold the shared
+-- side of this lock, however the change is made. A row lock cannot do this:
+-- no application role holds UPDATE on operators.
+CREATE FUNCTION neoraptor.lock_operator_status()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(0, hashtext(OLD.id::text));
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER operators_status_lock
+  BEFORE UPDATE OR DELETE ON neoraptor.operators
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.lock_operator_status();
+
 -- ============================================================
 -- Privileges
 -- ============================================================

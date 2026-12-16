@@ -458,3 +458,85 @@ async fn an_inactive_operator_cannot_replay_a_result() {
     let err = ctx.start(p, "k").await.unwrap_err();
     assert!(matches!(err, StartError::OperatorNotActive), "{err}");
 }
+
+/// Returns once `count` backends wait on a lock, or `done` already holds.
+async fn until_waiting(env: &TestEnv, count: i64, done: impl Fn() -> bool) {
+    while !done() {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'",
+        )
+        .fetch_one(&env.migrator)
+        .await
+        .expect("read pg_stat_activity");
+        if waiting >= count {
+            return;
+        }
+    }
+}
+
+fn spawn_start(ctx: &Ctx, p: Prepared) -> tokio::task::JoinHandle<Result<StartResult, StartError>> {
+    let pool = ctx.env.control.clone();
+    let operator_id = ctx.operator_id;
+    tokio::spawn(async move {
+        let request = StartRequest {
+            operator_id,
+            run_id: p.run_id,
+            request_id: p.request_id,
+            approval_id: p.approval_id,
+            idempotency_key: "k",
+        };
+        start_run(&pool, &request, SystemTime::now()).await
+    })
+}
+
+#[tokio::test]
+async fn admission_waits_for_an_in_flight_deactivation() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare(1).await;
+    let mut deactivation = ctx.env.migrator.begin().await.expect("begin");
+    sqlx::query("UPDATE neoraptor.operators SET active = false")
+        .execute(&mut *deactivation)
+        .await
+        .expect("deactivate without committing");
+
+    let start = spawn_start(&ctx, p);
+    until_waiting(&ctx.env, 1, || start.is_finished()).await;
+    deactivation.commit().await.expect("commit");
+
+    let err = start.await.expect("task").expect_err("must be refused");
+    assert!(matches!(err, StartError::OperatorNotActive), "{err}");
+    assert_eq!(ctx.footprint().await, (0, 0, 0));
+}
+
+#[tokio::test]
+async fn deactivation_waits_for_an_in_flight_admission() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare(1).await;
+    // Holding the slot lock pauses an admission part way through.
+    let mut pause = ctx.env.migrator.begin().await.expect("begin");
+    sqlx::query("SELECT pg_advisory_xact_lock(1, 0)")
+        .execute(&mut *pause)
+        .await
+        .expect("hold slot lock");
+    let start = spawn_start(&ctx, p);
+    until_waiting(&ctx.env, 1, || start.is_finished()).await;
+
+    let pool = ctx.env.migrator.clone();
+    let deactivation = tokio::spawn(async move {
+        sqlx::query("UPDATE neoraptor.operators SET active = false")
+            .execute(&pool)
+            .await
+    });
+    until_waiting(&ctx.env, 2, || deactivation.is_finished()).await;
+    assert!(
+        !deactivation.is_finished(),
+        "deactivation must wait for the admission"
+    );
+    pause.commit().await.expect("release");
+
+    start.await.expect("task").expect("admission came first");
+    deactivation
+        .await
+        .expect("task")
+        .expect("then deactivation");
+}
