@@ -37,6 +37,8 @@ pub enum StartError {
     InvalidKey,
     /// The key was already used for a different run or request.
     KeyConflict,
+    /// The operator is unknown or deactivated.
+    OperatorNotActive,
     /// No such request or approval in this run.
     NotFound,
     Revoked,
@@ -53,6 +55,7 @@ impl std::fmt::Display for StartError {
         match self {
             Self::InvalidKey => f.write_str("invalid idempotency key"),
             Self::KeyConflict => f.write_str("idempotency key used for a different request"),
+            Self::OperatorNotActive => f.write_str("operator is not active"),
             Self::NotFound => f.write_str("request or approval not found"),
             Self::Revoked => f.write_str("policy is revoked"),
             Self::Denied(denial) => write!(f, "authorization denied: {denial:?}"),
@@ -79,7 +82,7 @@ impl From<sqlx::Error> for StartError {
 }
 
 /// Resolves `request` to one durable result in one transaction. The caller has
-/// already authenticated `operator_id`.
+/// already authenticated `operator_id`; this checks that it is still active.
 pub async fn start_run(
     pool: &PgPool,
     request: &StartRequest<'_>,
@@ -90,6 +93,7 @@ pub async fn start_run(
     }
     let mut tx = pool.begin().await?;
     lock(&mut tx, LockClass::Slot, None).await?;
+    require_active_operator(&mut tx, request.operator_id).await?;
     if let Some(stored) = stored_result(&mut tx, request).await? {
         return Ok(stored);
     }
@@ -124,6 +128,23 @@ pub async fn start_run(
         _ => StartError::Indeterminate(e),
     })?;
     Ok(result)
+}
+
+/// Authentication proves who is calling; whether that operator may still act
+/// is stored state, so it is read in the admission transaction.
+async fn require_active_operator(
+    conn: &mut PgConnection,
+    operator_id: Uuid,
+) -> Result<(), StartError> {
+    let active: Option<bool> =
+        sqlx::query_scalar("SELECT active FROM neoraptor.operators WHERE id = $1")
+            .bind(operator_id)
+            .fetch_optional(conn)
+            .await?;
+    match active {
+        Some(true) => Ok(()),
+        _ => Err(StartError::OperatorNotActive),
+    }
 }
 
 async fn stored_result(

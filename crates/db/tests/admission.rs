@@ -435,3 +435,26 @@ async fn the_database_rejects_an_oversized_key() {
     .expect_err("oversized key");
     assert_eq!(sqlstate(&err), "23514", "{err}");
 }
+
+#[tokio::test]
+async fn an_inactive_operator_is_refused_and_stores_nothing() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare(1).await;
+    ctx.exec("UPDATE neoraptor.operators SET active = false")
+        .await;
+    let err = ctx.start(p, "k").await.unwrap_err();
+    assert!(matches!(err, StartError::OperatorNotActive), "{err}");
+    assert_eq!(ctx.footprint().await, (0, 0, 0));
+}
+
+/// Deactivation also closes the replay of an earlier result.
+#[tokio::test]
+async fn an_inactive_operator_cannot_replay_a_result() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare(1).await;
+    ctx.start(p, "k").await.expect("start");
+    ctx.exec("UPDATE neoraptor.operators SET active = false")
+        .await;
+    let err = ctx.start(p, "k").await.unwrap_err();
+    assert!(matches!(err, StartError::OperatorNotActive), "{err}");
+}

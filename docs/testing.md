@@ -20,6 +20,7 @@ This page defines the verification required before each M1 gate. Canonical behav
 - Run lifecycle derivation; replay derives the same state.
 - Admission eligibility, `Busy`, `run_not_eligible`, and capture-budget precedence; a `Busy` start leaves the run `Created` and admissible later under a new key.
 - A start is admitted only for a `Created` run with no attempt; one attempt per run.
+- An unknown or inactive operator is refused at admission, including on a key retry.
 - Run abort predicate and operator actor requirement; cancellation recorded only by permitted actors.
 - Idempotency-key reuse: the same normalized request returns the original result; a changed request, different run, or different request identity conflicts; outcome nullability constraints; recovery by key after lost acknowledgements and restart; concurrent first use commits one result.
 - Concurrent event append, stale-revision rejection, UUID retry only with identical content (JSONB-equivalent lexical representations compare as equal), multi-event rollback under one revision check, and lock order.

@@ -47,8 +47,8 @@ Verification, run 2026-12-16 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 - `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
 - `cargo deny check advisories bans sources`: passed, with cargo-deny's default
   configuration (the repository has no `deny.toml`).
-- `cargo test --workspace`: passed; 108 passed, 0 failed, 0 ignored (48 domain,
-  60 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
+- `cargo test --workspace`: passed; 110 passed, 0 failed, 0 ignored (48 domain,
+  62 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
   needs a reachable Docker daemon).
 - No API or operational verification was performed.
 

@@ -546,6 +546,10 @@ configured positive per-run cap and `reserved_bytes = retained_bytes = 0`.
 Admission only reads it; a missing row or non-positive limit is an
 inconsistency and fails closed.
 
+**Operator status.** The API authenticates the caller. Admission then requires
+that operator to be active, inside its transaction and before the key lookup,
+so a deactivated operator neither starts a run nor replays a result.
+
 **Input formats.** An idempotency key is 1 to 128 bytes. A stored
 resource-limit document (`resource_limits` in an approval or execution
 configuration, and `policy_document.resource_limits`) is a JSON object with
