@@ -291,7 +291,7 @@ Table start_idempotency {
   id                       uuid [pk]
   operator_id              uuid [not null, ref: > operators.id]
   operation                text [not null, default: 'start']
-  idempotency_key          text [not null]
+  idempotency_key          text [not null, note: "1 to 128 bytes (CHECK)"]
   normalized_request_data  jsonb [not null]
   outcome                  idempotency_outcome [not null]
   rejection_code           idempotency_rejection_code

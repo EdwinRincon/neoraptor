@@ -1,6 +1,7 @@
 //! Per-run event append (docs/m1-protocol.md, "Per-run event append").
 
-use sqlx::PgPool;
+use crate::locks::{LockClass, lock};
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 /// One caller-supplied event. Every field takes part in retry identity.
@@ -73,10 +74,6 @@ impl From<sqlx::Error> for AppendError {
     }
 }
 
-/// Lock-order class of the per-run append lock. It is advisory because a row
-/// lock needs `UPDATE`, which no role holds on `runs`.
-const RUN_LOCK_CLASS: i32 = 7;
-
 /// Appends `events` to a run in one transaction, all or none. A retry with
 /// identical events returns the original sequences.
 pub async fn append_events(
@@ -105,11 +102,7 @@ async fn try_append(
     events: &[NewEvent],
 ) -> Result<Appended, AppendError> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::text))")
-        .bind(RUN_LOCK_CLASS)
-        .bind(run_id)
-        .execute(&mut *tx)
-        .await?;
+    lock(&mut tx, LockClass::RunAppend, Some(run_id)).await?;
 
     let run_exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM neoraptor.runs WHERE id = $1)")
@@ -164,39 +157,14 @@ async fn try_append(
         });
     }
 
-    let current: i64 = sqlx::query_scalar(
-        "SELECT coalesce(max(event_sequence), 0) FROM neoraptor.run_events WHERE run_id = $1",
-    )
-    .bind(run_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let current = current_revision(&mut tx, run_id).await?;
     if current != expected_revision {
         return Err(AppendError::StaleExpectedRevision { current });
     }
 
     let mut sequences = Vec::with_capacity(events.len());
     for (event, sequence) in events.iter().zip(current + 1..) {
-        sqlx::query(
-            "INSERT INTO neoraptor.run_events \
-             (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
-              actor_reference, request_id, policy_revision_id, attempt_id, payload, recorded_at) \
-             VALUES ($1, $2, $3, $4, $5::neoraptor.event_kind, $6::neoraptor.actor_kind, $7, \
-                     $8, $9, $10, $11, $12::jsonb, now())",
-        )
-        .bind(event.id)
-        .bind(run_id)
-        .bind(sequence)
-        .bind(event.schema_version)
-        .bind(&event.kind)
-        .bind(&event.actor)
-        .bind(event.actor_operator_id)
-        .bind(&event.actor_reference)
-        .bind(event.request_id)
-        .bind(event.policy_revision_id)
-        .bind(event.attempt_id)
-        .bind(&event.payload)
-        .execute(&mut *tx)
-        .await?;
+        insert_event(&mut tx, run_id, sequence, event).await?;
         sequences.push(sequence);
     }
 
@@ -206,4 +174,48 @@ async fn try_append(
         _ => AppendError::Indeterminate(e),
     })?;
     Ok(Appended { sequences })
+}
+
+/// Highest accepted sequence, or zero. Hold the run append lock.
+pub(crate) async fn current_revision(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT coalesce(max(event_sequence), 0) FROM neoraptor.run_events WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Writes one event inside the caller's transaction. Hold the run append lock.
+pub(crate) async fn insert_event(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    sequence: i64,
+    event: &NewEvent,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO neoraptor.run_events \
+         (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
+          actor_reference, request_id, policy_revision_id, attempt_id, payload, recorded_at) \
+         VALUES ($1, $2, $3, $4, $5::neoraptor.event_kind, $6::neoraptor.actor_kind, $7, \
+                 $8, $9, $10, $11, $12::jsonb, now())",
+    )
+    .bind(event.id)
+    .bind(run_id)
+    .bind(sequence)
+    .bind(event.schema_version)
+    .bind(&event.kind)
+    .bind(&event.actor)
+    .bind(event.actor_operator_id)
+    .bind(&event.actor_reference)
+    .bind(event.request_id)
+    .bind(event.policy_revision_id)
+    .bind(event.attempt_id)
+    .bind(&event.payload)
+    .execute(conn)
+    .await?;
+    Ok(())
 }

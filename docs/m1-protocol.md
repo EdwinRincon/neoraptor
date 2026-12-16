@@ -546,6 +546,14 @@ configured positive per-run cap and `reserved_bytes = retained_bytes = 0`.
 Admission only reads it; a missing row or non-positive limit is an
 inconsistency and fails closed.
 
+**Input formats.** An idempotency key is 1 to 128 bytes. A stored
+resource-limit document (`resource_limits` in an approval or execution
+configuration, and `policy_document.resource_limits`) is a JSON object with
+exactly these integer keys: `execution_runtime_ms`, `connect_timeout_ms`,
+`response_header_bytes`, `artifact_capture_bytes`, `run_capture_bytes`,
+`worker_memory_bytes`, `worker_cpu_cores`, `worker_processes`, and
+`writable_temp_bytes`. A missing or unknown key fails closed.
+
 **Canonical admission outcomes.** Each result is committed with its
 outcome-specific writes in one transaction; any failure before commit rolls
 everything back.

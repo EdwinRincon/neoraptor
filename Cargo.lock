@@ -1547,6 +1547,7 @@ version = "0.1.0"
 name = "neoraptor-db"
 version = "0.1.0"
 dependencies = [
+ "neoraptor",
  "sqlx",
  "testcontainers",
  "testcontainers-modules",

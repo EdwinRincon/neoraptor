@@ -217,6 +217,7 @@ CREATE TABLE neoraptor.start_idempotency (
   attempt_id              UUID,
   created_at              TIMESTAMPTZ NOT NULL,
   CONSTRAINT uniq_idempotency_scope_key UNIQUE (operator_id, operation, idempotency_key),
+  CHECK (octet_length(idempotency_key) BETWEEN 1 AND 128),
   CHECK (
     (outcome = 'accepted' AND rejection_code IS NULL AND approval_id IS NOT NULL AND attempt_id IS NOT NULL)
     OR (outcome = 'busy' AND rejection_code IS NULL AND approval_id IS NULL AND attempt_id IS NULL)
