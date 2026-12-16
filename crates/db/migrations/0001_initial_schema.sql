@@ -7,10 +7,6 @@
 -- (docs/m1-protocol.md, "Credential provisioning and rotation", Gate C).
 -- Test harnesses set a test-only password after this migration runs (see
 -- crates/db/tests/common/mod.rs).
---
--- Applying this migration does not close Gate A's roles item. That needs a
--- qualified non-author review of this file together with the design it
--- implements.
 
 -- ============================================================
 -- Schema and application roles
@@ -388,6 +384,8 @@ CREATE TABLE neoraptor.artifact_cleanup_log (
   deleted_row_count INTEGER NOT NULL,
   reason_code       neoraptor.artifact_cleanup_reason NOT NULL,
   deleted_at        TIMESTAMPTZ NOT NULL,
+  -- Writing transaction, set by trigger; pairs the row with its DELETE.
+  xact_id           xid8 NOT NULL,
   CHECK (table_name IN ('evidence_artifacts', 'artifact_chunks')),
   CHECK (deleted_row_count > 0)
 );
@@ -488,7 +486,7 @@ CREATE TRIGGER run_events_actor_kind_binding
   EXECUTE FUNCTION neoraptor.enforce_run_events_actor_kind();
 
 -- Finalized-row immutability: evidence_artifacts.
-CREATE FUNCTION neoraptor.reject_finalized_artifact_update()
+CREATE FUNCTION neoraptor.reject_finalized_artifact_change()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY INVOKER
@@ -498,14 +496,17 @@ BEGIN
     RAISE EXCEPTION 'evidence_artifacts row % is finalized and immutable', OLD.id
       USING ERRCODE = '22023';
   END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
   RETURN NEW;
 END;
 $$;
 
 CREATE TRIGGER evidence_artifacts_finalized_immutable
-  BEFORE UPDATE ON neoraptor.evidence_artifacts
+  BEFORE UPDATE OR DELETE ON neoraptor.evidence_artifacts
   FOR EACH ROW
-  EXECUTE FUNCTION neoraptor.reject_finalized_artifact_update();
+  EXECUTE FUNCTION neoraptor.reject_finalized_artifact_change();
 
 -- Finalized-row immutability: artifact_chunks. No UPDATE branch: no role is
 -- ever granted UPDATE on this table.
@@ -529,7 +530,9 @@ BEGIN
 
   SELECT lifecycle INTO parent_lifecycle
   FROM neoraptor.evidence_artifacts
-  WHERE run_id = target_run_id AND id = target_artifact_id;
+  WHERE run_id = target_run_id AND id = target_artifact_id
+  -- Waits for an in-flight finalization and reads its committed state.
+  FOR NO KEY UPDATE;
 
   IF parent_lifecycle = 'finalized' THEN
     RAISE EXCEPTION 'artifact_chunks row for artifact % is finalized and immutable', target_artifact_id
@@ -547,6 +550,64 @@ CREATE TRIGGER artifact_chunks_finalized_immutable
   BEFORE INSERT OR DELETE ON neoraptor.artifact_chunks
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.reject_chunk_write_when_artifact_finalized();
+
+-- Cleanup auditing: a DELETE commits only if the same transaction logged it.
+CREATE FUNCTION neoraptor.stamp_cleanup_log_xact()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  NEW.xact_id := pg_current_xact_id();
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER artifact_cleanup_log_stamp_xact
+  BEFORE INSERT ON neoraptor.artifact_cleanup_log
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.stamp_cleanup_log_xact();
+
+CREATE FUNCTION neoraptor.require_cleanup_log_row()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+DECLARE
+  target_artifact_id UUID;
+BEGIN
+  IF TG_TABLE_NAME = 'evidence_artifacts' THEN
+    target_artifact_id := OLD.id;
+  ELSE
+    target_artifact_id := OLD.artifact_id;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM neoraptor.artifact_cleanup_log
+    WHERE run_id = OLD.run_id
+      AND artifact_id = target_artifact_id
+      AND table_name = TG_TABLE_NAME
+      AND xact_id = pg_current_xact_id()
+  ) THEN
+    RAISE EXCEPTION 'DELETE on % for artifact % has no artifact_cleanup_log row', TG_TABLE_NAME, target_artifact_id
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+-- Deferred so the log row may be inserted after the DELETE it records.
+CREATE CONSTRAINT TRIGGER evidence_artifacts_cleanup_logged
+  AFTER DELETE ON neoraptor.evidence_artifacts
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.require_cleanup_log_row();
+
+CREATE CONSTRAINT TRIGGER artifact_chunks_cleanup_logged
+  AFTER DELETE ON neoraptor.artifact_chunks
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.require_cleanup_log_row();
 
 -- ============================================================
 -- Privileges

@@ -6,7 +6,8 @@
 mod common;
 
 use common::{
-    TestEnv, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, start_env,
+    TestEnv, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, sqlstate,
+    start_env,
 };
 use sqlx::Row;
 use uuid::Uuid;
@@ -266,4 +267,88 @@ async fn a_failed_log_insert_rolls_back_its_paired_delete() {
         remaining_chunks, 1,
         "the DELETE must have rolled back with the failed log insert"
     );
+}
+
+async fn seed_cleanup_case(env: &TestEnv) -> (Uuid, Uuid) {
+    let operator_id = seed_operator(env).await;
+    let (tenant_id, engagement_id) = seed_deployment_identity(env).await;
+    let run_id = seed_run(env, operator_id, tenant_id, engagement_id).await;
+    let chain = seed_attempt_chain(env, run_id, operator_id).await;
+    let artifact_id = seed_staging_artifact_with_chunk(env, run_id, chain.attempt_id).await;
+    (run_id, artifact_id)
+}
+
+#[tokio::test]
+async fn chunk_delete_without_a_cleanup_log_row_is_rejected_at_commit() {
+    let env = start_env().await;
+    let (run_id, artifact_id) = seed_cleanup_case(&env).await;
+
+    let mut tx = env.ingestion.begin().await.expect("begin");
+    sqlx::query("DELETE FROM neoraptor.artifact_chunks WHERE run_id = $1 AND artifact_id = $2")
+        .bind(run_id)
+        .bind(artifact_id)
+        .execute(&mut *tx)
+        .await
+        .expect("delete chunks");
+    let err = tx
+        .commit()
+        .await
+        .expect_err("unlogged delete must not commit");
+    assert_eq!(sqlstate(&err), "22023", "got {err}");
+}
+
+#[tokio::test]
+async fn artifact_delete_without_a_cleanup_log_row_is_rejected_at_commit() {
+    let env = start_env().await;
+    let operator_id = seed_operator(&env).await;
+    let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
+    let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
+    let chain = seed_attempt_chain(&env, run_id, operator_id).await;
+    let artifact_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO neoraptor.evidence_artifacts \
+         (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
+          retained_bytes, content_type, response_metadata, created_at) \
+         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', '{}'::jsonb, now())",
+    )
+    .bind(artifact_id)
+    .bind(run_id)
+    .bind(chain.attempt_id)
+    .execute(&env.ingestion)
+    .await
+    .expect("seed staging artifact");
+
+    let err = sqlx::query("DELETE FROM neoraptor.evidence_artifacts WHERE id = $1")
+        .bind(artifact_id)
+        .execute(&env.ingestion)
+        .await
+        .expect_err("unlogged delete must not commit");
+    assert_eq!(sqlstate(&err), "22023", "got {err}");
+}
+
+#[tokio::test]
+async fn cleanup_log_row_from_an_earlier_transaction_does_not_cover_a_delete() {
+    let env = start_env().await;
+    let (run_id, artifact_id) = seed_cleanup_case(&env).await;
+
+    sqlx::query(
+        "INSERT INTO neoraptor.artifact_cleanup_log \
+         (id, run_id, artifact_id, table_name, deleted_row_count, reason_code, deleted_at) \
+         VALUES ($1, $2, $3, 'artifact_chunks', 1, 'orphaned_chunk', now())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(run_id)
+    .bind(artifact_id)
+    .execute(&env.ingestion)
+    .await
+    .expect("insert log row in its own transaction");
+
+    let err =
+        sqlx::query("DELETE FROM neoraptor.artifact_chunks WHERE run_id = $1 AND artifact_id = $2")
+            .bind(run_id)
+            .bind(artifact_id)
+            .execute(&env.ingestion)
+            .await
+            .expect_err("a stale log row must not cover a later delete");
+    assert_eq!(sqlstate(&err), "22023", "got {err}");
 }

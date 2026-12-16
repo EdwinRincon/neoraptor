@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::{seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, start_env};
+use common::{
+    seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
+};
 use uuid::Uuid;
 
 /// Two concurrent attempts to occupy the singleton execution slot: exactly
@@ -143,4 +145,74 @@ async fn concurrent_reservations_never_exceed_the_capture_limit() {
         reserved <= 100,
         "reserved_bytes must never exceed capture_limit, got {reserved}"
     );
+}
+
+/// A chunk insert that races finalization must wait for it and then be
+/// rejected, so a finalized artifact never gains an unaccounted chunk.
+#[tokio::test]
+async fn chunk_insert_during_finalization_waits_and_is_rejected() {
+    let env = start_env().await;
+    let operator_id = seed_operator(&env).await;
+    let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
+    let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
+    let chain = seed_attempt_chain(&env, run_id, operator_id).await;
+    let artifact_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO neoraptor.evidence_artifacts \
+         (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
+          retained_bytes, content_type, response_metadata, created_at) \
+         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', '{}'::jsonb, now())",
+    )
+    .bind(artifact_id)
+    .bind(run_id)
+    .bind(chain.attempt_id)
+    .execute(&env.ingestion)
+    .await
+    .expect("seed staging artifact");
+
+    let mut finalization = env.ingestion.begin().await.expect("begin finalization");
+    sqlx::query(
+        "UPDATE neoraptor.evidence_artifacts \
+         SET lifecycle = 'finalized', capture_completeness = 'complete', reserved_bytes = 0, \
+             retained_digest = 'deadbeef', finalized_at = now() \
+         WHERE id = $1",
+    )
+    .bind(artifact_id)
+    .execute(&mut *finalization)
+    .await
+    .expect("finalize without committing");
+
+    let pool = env.ingestion.clone();
+    let insert = tokio::spawn(async move {
+        sqlx::query(
+            "INSERT INTO neoraptor.artifact_chunks \
+             (run_id, artifact_id, chunk_number, chunk_bytes, byte_count, created_at) \
+             VALUES ($1, $2, 0, '\\x00', 1, now())",
+        )
+        .bind(run_id)
+        .bind(artifact_id)
+        .execute(&pool)
+        .await
+    });
+
+    // Commit only once the insert is either blocked on the row or already done.
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE usename = 'neoraptor_ingestion' AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&env.migrator)
+        .await
+        .expect("read pg_stat_activity");
+        if waiting > 0 || insert.is_finished() {
+            break;
+        }
+    }
+    finalization.commit().await.expect("commit finalization");
+
+    let err = insert
+        .await
+        .expect("insert task")
+        .expect_err("a chunk must not be added to a finalizing artifact");
+    assert_eq!(sqlstate(&err), "22023", "got {err}");
 }

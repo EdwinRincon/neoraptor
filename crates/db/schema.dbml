@@ -475,6 +475,7 @@ Table artifact_cleanup_log {
   deleted_row_count  integer [not null]
   reason_code        artifact_cleanup_reason [not null]
   deleted_at         timestamptz [not null]
+  xact_id            xid8 [not null, note: "Writing transaction, set by trigger"]
 
   Indexes {
     (run_id, artifact_id) [name: "idx_cleanup_log_artifact"]

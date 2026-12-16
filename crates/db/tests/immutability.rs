@@ -69,6 +69,29 @@ async fn update_on_a_finalized_artifact_is_rejected() {
     );
 }
 
+/// The bounded cleanup grant never reaches a finalized artifact, even when
+/// the delete carries its cleanup-log row.
+#[tokio::test]
+async fn delete_of_a_finalized_artifact_is_rejected() {
+    let env = start_env().await;
+    let operator_id = seed_operator(&env).await;
+    let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
+    let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
+    let chain = seed_attempt_chain(&env, run_id, operator_id).await;
+    let artifact_id = seed_finalized_artifact(&env, run_id, chain.attempt_id).await;
+
+    let err = sqlx::query("DELETE FROM neoraptor.evidence_artifacts WHERE id = $1")
+        .bind(artifact_id)
+        .execute(&env.ingestion)
+        .await
+        .expect_err("deleting a finalized artifact must be rejected");
+    assert_eq!(
+        sqlstate(&err),
+        "22023",
+        "expected the trigger's own error, got {err}"
+    );
+}
+
 /// Positive control: updating a still-staging artifact succeeds.
 #[tokio::test]
 async fn update_on_a_staging_artifact_succeeds() {
@@ -135,12 +158,25 @@ async fn insert_and_delete_chunk_for_a_staging_artifact_succeeds() {
     .await
     .expect("inserting a chunk for a staging artifact must succeed");
 
+    let mut tx = env.ingestion.begin().await.expect("begin cleanup");
     sqlx::query(
         "DELETE FROM neoraptor.artifact_chunks WHERE run_id = $1 AND artifact_id = $2 AND chunk_number = 0",
     )
     .bind(run_id)
     .bind(artifact_id)
-    .execute(&env.ingestion)
+    .execute(&mut *tx)
     .await
     .expect("deleting a staging artifact's chunk must succeed");
+    sqlx::query(
+        "INSERT INTO neoraptor.artifact_cleanup_log \
+         (id, run_id, artifact_id, table_name, deleted_row_count, reason_code, deleted_at) \
+         VALUES ($1, $2, $3, 'artifact_chunks', 1, 'orphaned_chunk', now())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(run_id)
+    .bind(artifact_id)
+    .execute(&mut *tx)
+    .await
+    .expect("log the chunk deletion");
+    tx.commit().await.expect("commit cleanup");
 }
