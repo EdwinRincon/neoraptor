@@ -957,7 +957,11 @@ fn attempt_outcome_and_observation_are_independent_for_every_combination() {
 #[test]
 fn admission_accepts_when_slot_free_and_budget_available() {
     assert_eq!(
-        decide_admission(ExecutionSlotState::Free, CaptureBudget::Available),
+        decide_admission(
+            RunEligibility::Eligible,
+            ExecutionSlotState::Free,
+            CaptureBudget::Available
+        ),
         AdmissionOutcome::Accepted
     );
 }
@@ -965,7 +969,11 @@ fn admission_accepts_when_slot_free_and_budget_available() {
 #[test]
 fn admission_is_busy_when_slot_occupied_and_budget_available() {
     assert_eq!(
-        decide_admission(ExecutionSlotState::Occupied, CaptureBudget::Available),
+        decide_admission(
+            RunEligibility::Eligible,
+            ExecutionSlotState::Occupied,
+            CaptureBudget::Available
+        ),
         AdmissionOutcome::Busy
     );
 }
@@ -973,7 +981,11 @@ fn admission_is_busy_when_slot_occupied_and_budget_available() {
 #[test]
 fn admission_rejects_when_slot_free_and_budget_exhausted() {
     assert_eq!(
-        decide_admission(ExecutionSlotState::Free, CaptureBudget::Exhausted),
+        decide_admission(
+            RunEligibility::Eligible,
+            ExecutionSlotState::Free,
+            CaptureBudget::Exhausted
+        ),
         AdmissionOutcome::Rejected(AdmissionRejection::CaptureBudgetExhausted)
     );
 }
@@ -981,7 +993,11 @@ fn admission_rejects_when_slot_free_and_budget_exhausted() {
 #[test]
 fn admission_busy_takes_precedence_over_exhausted_budget() {
     assert_eq!(
-        decide_admission(ExecutionSlotState::Occupied, CaptureBudget::Exhausted),
+        decide_admission(
+            RunEligibility::Eligible,
+            ExecutionSlotState::Occupied,
+            CaptureBudget::Exhausted
+        ),
         AdmissionOutcome::Busy
     );
 }
@@ -990,10 +1006,47 @@ fn admission_busy_takes_precedence_over_exhausted_budget() {
 fn admission_is_busy_when_slot_recovery_disabled() {
     assert_eq!(
         decide_admission(
+            RunEligibility::Eligible,
             ExecutionSlotState::RecoveryDisabled,
             CaptureBudget::Available
         ),
         AdmissionOutcome::Busy
+    );
+}
+
+#[test]
+fn an_ineligible_run_is_rejected() {
+    assert_eq!(
+        decide_admission(
+            RunEligibility::NotEligible,
+            ExecutionSlotState::Free,
+            CaptureBudget::Available
+        ),
+        AdmissionOutcome::Rejected(AdmissionRejection::RunNotEligible)
+    );
+}
+
+#[test]
+fn ineligibility_takes_precedence_over_an_occupied_slot() {
+    assert_eq!(
+        decide_admission(
+            RunEligibility::NotEligible,
+            ExecutionSlotState::Occupied,
+            CaptureBudget::Available
+        ),
+        AdmissionOutcome::Rejected(AdmissionRejection::RunNotEligible)
+    );
+}
+
+#[test]
+fn ineligibility_takes_precedence_over_an_exhausted_budget() {
+    assert_eq!(
+        decide_admission(
+            RunEligibility::NotEligible,
+            ExecutionSlotState::Free,
+            CaptureBudget::Exhausted
+        ),
+        AdmissionOutcome::Rejected(AdmissionRejection::RunNotEligible)
     );
 }
 

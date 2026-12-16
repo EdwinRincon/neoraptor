@@ -25,11 +25,12 @@
 - `FixtureKey::try_new` enforces the ADR-008 ASCII syntax in both constructors.
 - `Run::new` requires a `TenantId` and an `EngagementId` (ADR-012); both are
   immutable.
-- `decide_admission` is a pure pre-check over an `ExecutionSlotState` and a
-  `CaptureBudget`: an occupied or recovery-disabled slot is `Busy`; a free slot
-  with an exhausted budget is `Rejected(CaptureBudgetExhausted)`; otherwise
-  `Accepted`. It is not authorization, idempotency handling, or permission to
-  execute.
+- `decide_admission` is a pure pre-check over a `RunEligibility`, an
+  `ExecutionSlotState`, and a `CaptureBudget`: an ineligible run is
+  `Rejected(RunNotEligible)`; otherwise an occupied or recovery-disabled slot
+  is `Busy`, an exhausted budget is `Rejected(CaptureBudgetExhausted)`, and the
+  rest is `Accepted`. It is not authorization, idempotency handling, or
+  permission to execute.
 - `ApprovalBinding::try_new` requires a `PrincipalId` identifying the
   approving principal and exposes it through `approving_principal_id()`
   (ADR-018). The id carries no semantic validation and no human/agent
@@ -46,7 +47,7 @@ Verification, run 2026-12-16 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 - `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
 - `cargo deny check advisories bans sources`: passed, with cargo-deny's default
   configuration (the repository has no `deny.toml`).
-- `cargo test --workspace`: passed; 87 passed, 0 failed, 0 ignored (45 domain,
+- `cargo test --workspace`: passed; 90 passed, 0 failed, 0 ignored (48 domain,
   42 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
   needs a reachable Docker daemon).
 - No API or operational verification was performed.
@@ -75,7 +76,6 @@ resolved by comparing Run values with ==.
   actually removed.
 - No test forces the `Indeterminate` append result (lost commit
   acknowledgement).
-- The domain `AdmissionRejection` type lacks `run_not_eligible`.
 - Accepted for M1: `NeedsReconciliation` is permanent and means unresolved;
   slot release appends no event.
 
