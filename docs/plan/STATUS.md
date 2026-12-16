@@ -7,10 +7,12 @@
   needs explicit authorization.
 - **M1: not started end-to-end.** It is a single-operator, single-tenant,
   locally deployed workflow.
-- **Domain/storage readiness (Gate A): partial; open.** Open until PostgreSQL
-  durability settings are
-  [recorded](../m1-protocol.md#design-and-verification-boundary) and the
-  lock-order and append tests pass.
+- **Domain/storage readiness (Gate A): design closed; implementation open.**
+  PostgreSQL durability settings are recorded and the roles and transaction
+  design is accepted
+  ([closure criteria](../m1-protocol.md#design-and-verification-boundary)).
+  Gate A stays open until the [required coverage](../testing.md#gate-a-required-coverage-domain-and-storage)
+  is implemented and passes.
 - **Broker/network (Gate B), controlled fixture execution (Gate C), and full
   M1 acceptance (Gate D): blocked.** Fixture execution remains unauthorized.
 
@@ -34,9 +36,9 @@
   type-level distinction; `actor_kind` and principal-type machinery remain
   unchanged, consistent with ADR-018's narrower scope.
 - `crates/db` holds the first migration (schema, three service roles, grants,
-  and triggers for actor kind, finalized-row immutability, and cleanup-log
-  pairing) and integration tests for privileges, actor binding, immutability,
-  cleanup logging, concurrency, and row scoping.
+  and triggers for actor kind, finalized-row immutability, finalized byte
+  accounting, and cleanup-log pairing), per-run event append, and integration
+  tests for them, privileges, concurrency, and row scoping.
 
 Verification, run 2026-12-16 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
@@ -44,21 +46,21 @@ Verification, run 2026-12-16 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 - `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
 - `cargo deny check advisories bans sources`: passed, with cargo-deny's default
   configuration (the repository has no `deny.toml`).
-- `cargo test --workspace`: passed; 74 passed, 0 failed, 0 ignored (45 domain,
-  29 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
+- `cargo test --workspace`: passed; 87 passed, 0 failed, 0 ignored (45 domain,
+  42 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
   needs a reachable Docker daemon).
 - No API or operational verification was performed.
 
 ## Not implemented
 
-The PostgreSQL persistence layer in the services; event store and replay; capture
-accounting; artifact storage; API and authentication; broker; Docker worker;
-network enforcement; fixture execution; frontend; target-facing actions.
+The persistence layer beyond event append (admission and start idempotency,
+capture accounting, artifact finalization, recovery); replay; API and
+authentication; broker; Docker worker; network enforcement; fixture execution;
+frontend; target-facing actions.
 Multi-tenancy, row-level security, remote runners, policy engines, evidence
-signing, outbox, and agents are not M1 scope. Apart from the `crates/db`
-migration and tests above, the M1 protocol and ADR-009 to ADR-011 are design
-only, and most test specifications in [testing](../testing.md), including the
-lock-order and append tests Gate A exit needs, are not implemented. ADR states
+signing, outbox, and agents are not M1 scope. Apart from `crates/db`, the M1 protocol and ADR-010 and ADR-011 are design
+only, and most test specifications in [testing](../testing.md) are not
+implemented. ADR states
 are in the [ADR decision map](../adr/README.md).
 
 Ownership integrity requirement: when a run is created, loaded, or referenced
@@ -71,9 +73,8 @@ resolved by comparing Run values with ==.
 
 - Cleanup-log pairing does not check `deleted_row_count` against the rows
   actually removed.
-- The [M1 protocol](../m1-protocol.md#per-service-database-roles-and-table-privileges)
-  both forbids deleting a finalized artifact's chunks and allows orphaned-chunk
-  cleanup under a finalized artifact. The migration forbids it.
+- No test forces the `Indeterminate` append result (lost commit
+  acknowledgement).
 - The domain `AdmissionRejection` type lacks `run_not_eligible`.
 - Accepted for M1: `NeedsReconciliation` is permanent and means unresolved;
   slot release appends no event.
@@ -82,7 +83,6 @@ resolved by comparing Run values with ==.
 
 | Item | Closed when | Needed before |
 |---|---|---|
-| Per-service database roles | The protocol and schema specify roles and table privileges for the control service, broker, and ingestion, so only the owning broker advances a claim, and the design is reviewed and accepted. Specified in [the M1 protocol](../m1-protocol.md#per-service-database-roles-and-table-privileges) | Gate A |
 | Worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed | Gate B |
 | Scope-model generalization (ADR-014) | Scope beyond a single fixture key — reviewed destination sets with deny rules and scope distance — is specified in versioned policy and reviewed | M2 web/API and recon work |
 | Authorization attestation (ADR-022) | The signed attestation format, its derivation from enforced policy and principal facts, and its place in the evidence bundle are specified and reviewed | Evidence export |
@@ -92,10 +92,9 @@ Other open design choices and their closure criteria are in the
 
 ## Next eligible task
 
-Record the PostgreSQL durability settings and add the lock-order and append
-tests Gate A needs. Pure-domain ADR-010 capture accounting (remaining run
-budget and artifact reservation size, yielding the `CaptureBudget` input of
-`decide_admission`) is also eligible.
+Admission and start idempotency in `crates/db`, with its lock-order tests.
+Then pure-domain ADR-010 capture accounting, artifact finalization, recovery,
+and replay.
 
 Other persistence work, broker/network, fixture execution, and frontend
 implementation are not started.

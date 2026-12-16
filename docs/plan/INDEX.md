@@ -21,9 +21,9 @@ A single dependency-ordered view of milestone gates and the design-decision work
 | Order | Scope | Item | Status | Depends on |
 |---|---|---|---|---|
 | 1 | M1 Gate A | Pure Rust domain slice, including the ADR-018 approving-principal id on approvals | Implemented and tested — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
-| 2 | M1 Gate A | Per-service database roles (design) | Open — see [deferred items](STATUS.md#deferred-items) | — |
-| 3 | M1 Gate A | ADR-010 pure-domain capture accounting | Not started | Item 2 reviewed; separate authorization |
-| 4 | M1 Gate A | Persistence and migrations | Not started | Gate A design closed; separate authorization |
+| 2 | M1 Gate A | Per-service database roles (design) | Closed — see [STATUS.md](STATUS.md#current-state) | — |
+| 3 | M1 Gate A | ADR-010 pure-domain capture accounting | Not started | Separate authorization |
+| 4 | M1 Gate A | Persistence and migrations | In progress — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
 | 5 | M1 Gate B | Worker-to-ingestion channel (design) | Open — see [deferred items](STATUS.md#deferred-items) | — |
 | 6 | M1 Gate B | Broker and network enforcement | Not started | Item 5 reviewed; separate authorization |
 | 7 | M1 Gate C | Controlled fixture execution | Blocked | Gate B complete |

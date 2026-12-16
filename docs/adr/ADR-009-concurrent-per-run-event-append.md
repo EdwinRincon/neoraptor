@@ -19,8 +19,9 @@ the actor/reference metadata required by that event kind. The expected
 revision is control metadata, not event content. Persistence-assigned
 recording metadata is not part of retry identity.
 
-Serialize append transactions per run by locking the corresponding `runs` row
-or using an equivalent mechanism. After acquiring serialization, read the
+Serialize append transactions per run with a transaction-scoped advisory lock
+keyed by run ID; a row lock on `runs` is unavailable because no application
+role holds `UPDATE` on it. After acquiring serialization, read the
 current authoritative stream revision: the highest accepted event sequence,
 or zero for an empty stream. Every append path must use this mechanism.
 PostgreSQL's default `READ COMMITTED` isolation is sufficient for M1 only

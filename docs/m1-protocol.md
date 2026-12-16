@@ -167,9 +167,10 @@ or client retry.
 ## PostgreSQL authorities and durability
 
 PostgreSQL 18 (the official `postgres:18-alpine` image) holds M1 metadata, accepted events,
-coordination, and bounded artifact chunks. Require synchronous commits for
-records that authorize execution, with `fsync` and full-page writes enabled;
-these prove neither that storage honors flushes nor provide backup, recovery,
+coordination, and bounded artifact chunks. A deployment sets
+`synchronous_commit = on`, `fsync = on`, `full_page_writes = on`, and data
+checksums; disposable test containers make no durability claim. These settings
+prove neither that storage honors flushes nor provide backup, recovery,
 replication, or tamper resistance.
 
 Keep three authority classes distinct:
@@ -319,7 +320,9 @@ meaning after the row it once named is gone.
 A deferred constraint trigger on each of the two tables rejects the commit
 unless the same transaction inserted a log row for that run, artifact, and
 table; it does not check `deleted_row_count`. The chunk trigger locks the parent
-artifact row, so a chunk write cannot race finalization.
+artifact row, so a chunk write cannot race finalization. Finalization is
+rejected unless the chunk bytes equal `retained_bytes`, and empty chunks are
+rejected.
 
 The two cleanup reasons map to the two cases the sections above describe, and
 each needs its own row because each is its own `DELETE` statement:
@@ -334,8 +337,9 @@ each needs its own row because each is its own `DELETE` statement:
 - **`orphaned_chunk`**: a chunk row that fails recovery verification (for
   example, a stray chunk number beyond what the verified retained-byte count
   and digest account for) is deleted on its own while its parent
-  `evidence_artifacts` row survives, staging or finalized. This is the case
-  where the artifact still exists after the `DELETE`: one
+  `evidence_artifacts` row survives. This is the case
+  where the artifact still exists after the `DELETE`, so it must still be
+  `staging`: one
   `artifact_cleanup_log` row, `table_name = 'artifact_chunks'`, naming the
   surviving artifact's id.
 
@@ -429,7 +433,13 @@ slot release. Lock only the relevant rows, in this order:
 
 Insert dependent rows only after acquiring locks in that order. A transaction
 may skip classes but must not acquire a later class and then return to an
-earlier one. **Commit each durable transition before calling Docker; never hold
+earlier one. PostgreSQL requires `UPDATE` privilege for a row lock, so a class
+is row-locked only where every transaction taking it holds `UPDATE` on the
+table. Otherwise all of them take the transaction-scoped advisory lock
+`pg_advisory_xact_lock(class, hashtext(key))`, with the class number above: the
+slot (class 1, the broker holds only `SELECT`), policy and revocation
+serialization (class 3, keyed by run ID), and event append (class 7, keyed by
+run ID). Immutable rows need no lock. **Commit each durable transition before calling Docker; never hold
 a database transaction open across a Docker operation.** A failed transaction
 or lost commit acknowledgement is not success: query by the original key or
 inspect the durable claim before any retry. Event append has its own retry
@@ -443,8 +453,8 @@ metadata the kind requires. The expected revision is append-control metadata,
 and persistence-assigned recording metadata is not part of event-content
 identity.
 
-In one transaction, require a valid run and serialize appends by locking its
-`runs` row (or an equivalent per-run mechanism), then read the current revision
+In one transaction, take the per-run advisory lock, require a valid run, then
+read the current revision
 (the highest accepted sequence, or zero). Resolve an existing event UUID first:
 if every caller-supplied immutable field matches, return the original accepted
 result even if the retry's expected revision is now stale; otherwise return
@@ -903,7 +913,7 @@ that task.
 |---|---|---|
 | Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
-| PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version and image (recorded: PostgreSQL 18, the official `postgres:18-alpine` image, pinned by digest, for both test containers and the eventual deployment image — chosen over the Debian-based `postgres:18` for a smaller image and because this schema has no locale-sensitive collation or text search to risk on musl's more limited locale support; revisit this choice if that changes), durability settings, backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings — version and image recorded, settings still open); Gate C (capacity) |
+| PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version and image (recorded: PostgreSQL 18, the official `postgres:18-alpine` image, pinned by digest, for both test containers and the eventual deployment image — chosen over the Debian-based `postgres:18` for a smaller image and because this schema has no locale-sensitive collation or text search to risk on musl's more limited locale support; revisit this choice if that changes), durability settings ([recorded](#postgresql-authorities-and-durability)), backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings — recorded); Gate C (capacity) |
 | Roles, constraints, and transaction design | This protocol and the schema specify the per-service database roles and their table privileges (control service, broker, ingestion; only the owning broker may advance a claim), the roles denying event update/delete, immutable revisions, the singleton slot, the one-attempt-per-run constraint, the lock order, and the append rules, and the design is reviewed and accepted | Gate A |
 | Authenticated worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed; the worker keeps no database, broker-socket, or host access | Gate B |
 | Roles, constraints, and transaction implementation evidence | The migration realizes those roles and constraints, and the lock-order and append tests in [testing.md](testing.md) pass on an isolated database; evidence recorded in STATUS | Gate A exit (after an authorized implementation task) |
