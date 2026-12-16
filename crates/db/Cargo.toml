@@ -1,8 +1,12 @@
 [package]
 name = "neoraptor-db"
 version = "0.1.0"
-edition = "2024"
-publish = false
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 sqlx = { version = "0.8", default-features = false, features = [
@@ -10,13 +14,12 @@ sqlx = { version = "0.8", default-features = false, features = [
     "tls-rustls",
     "postgres",
     "uuid",
-    "chrono",
-    "migrate",
-    "macros",
 ] }
-uuid = { version = "1", features = ["v4"] }
+uuid = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+sqlx = { version = "0.8", default-features = false, features = ["migrate", "macros"] }
+uuid = { version = "1", features = ["v4"] }
 testcontainers = "0.29"
 testcontainers-modules = { version = "0.16", features = ["postgres"] }
