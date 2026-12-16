@@ -180,3 +180,81 @@ async fn insert_and_delete_chunk_for_a_staging_artifact_succeeds() {
     .expect("log the chunk deletion");
     tx.commit().await.expect("commit cleanup");
 }
+
+async fn add_chunk(
+    env: &TestEnv,
+    run_id: Uuid,
+    artifact_id: Uuid,
+    bytes: &[u8],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO neoraptor.artifact_chunks (run_id, artifact_id, chunk_number, chunk_bytes, byte_count, created_at) \
+         VALUES ($1, $2, 0, $3, $4, now())",
+    )
+    .bind(run_id)
+    .bind(artifact_id)
+    .bind(bytes)
+    .bind(bytes.len() as i32)
+    .execute(&env.ingestion)
+    .await
+    .map(|_| ())
+}
+
+async fn finalize(env: &TestEnv, artifact_id: Uuid, retained: i64) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE neoraptor.evidence_artifacts \
+         SET lifecycle = 'finalized', capture_completeness = 'complete', reserved_bytes = 0, \
+             retained_bytes = $2, retained_digest = 'deadbeef', finalized_at = now() \
+         WHERE id = $1",
+    )
+    .bind(artifact_id)
+    .bind(retained)
+    .execute(&env.ingestion)
+    .await
+    .map(|_| ())
+}
+
+async fn staging_with_chunk(bytes: &[u8]) -> (TestEnv, Uuid, Uuid) {
+    let env = start_env().await;
+    let operator_id = seed_operator(&env).await;
+    let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
+    let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
+    let chain = seed_attempt_chain(&env, run_id, operator_id).await;
+    let artifact_id = seed_staging_artifact(&env, run_id, chain.attempt_id).await;
+    add_chunk(&env, run_id, artifact_id, bytes)
+        .await
+        .expect("add chunk");
+    (env, run_id, artifact_id)
+}
+
+/// A stray chunk must be cleaned up while the artifact is still staging.
+#[tokio::test]
+async fn finalizing_with_unaccounted_chunk_bytes_is_rejected() {
+    let (env, _run, artifact_id) = staging_with_chunk(b"abc").await;
+    let err = finalize(&env, artifact_id, 2)
+        .await
+        .expect_err("must be rejected");
+    assert_eq!(sqlstate(&err), "22023", "got {err}");
+}
+
+#[tokio::test]
+async fn finalizing_with_exactly_accounted_chunk_bytes_succeeds() {
+    let (env, _run, artifact_id) = staging_with_chunk(b"abc").await;
+    finalize(&env, artifact_id, 3).await.expect("finalize");
+}
+
+#[tokio::test]
+async fn an_empty_chunk_is_rejected() {
+    let (env, run_id, artifact_id) = staging_with_chunk(b"abc").await;
+    let err = sqlx::query(
+        "INSERT INTO neoraptor.artifact_chunks (run_id, artifact_id, chunk_number, chunk_bytes, byte_count, created_at) \
+         VALUES ($1, $2, 1, $3, 0, now())",
+    )
+    .bind(run_id)
+    .bind(artifact_id)
+    .bind(Vec::<u8>::new())
+    .execute(&env.ingestion)
+    .await
+    .expect_err("empty chunk must be rejected");
+    assert_eq!(sqlstate(&err), "23514", "got {err}");
+}

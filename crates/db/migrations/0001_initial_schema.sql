@@ -359,7 +359,7 @@ CREATE TABLE neoraptor.artifact_chunks (
   byte_count   INTEGER NOT NULL,
   created_at   TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (run_id, artifact_id, chunk_number),
-  CHECK (byte_count = octet_length(chunk_bytes))
+  CHECK (byte_count = octet_length(chunk_bytes) AND byte_count > 0)
 );
 
 CREATE TABLE neoraptor.artifact_event_links (
@@ -550,6 +550,30 @@ CREATE TRIGGER artifact_chunks_finalized_immutable
   BEFORE INSERT OR DELETE ON neoraptor.artifact_chunks
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.reject_chunk_write_when_artifact_finalized();
+
+-- A finalized artifact holds exactly its accounted bytes, so a stray chunk
+-- has to be cleaned up while the artifact is still staging.
+CREATE FUNCTION neoraptor.require_finalized_bytes_accounted()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  IF NEW.lifecycle = 'finalized' AND NEW.retained_bytes IS DISTINCT FROM (
+    SELECT coalesce(sum(byte_count), 0) FROM neoraptor.artifact_chunks
+    WHERE run_id = NEW.run_id AND artifact_id = NEW.id
+  ) THEN
+    RAISE EXCEPTION 'artifact % retained_bytes does not match its chunk bytes', NEW.id
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER evidence_artifacts_finalized_accounted
+  BEFORE INSERT OR UPDATE ON neoraptor.evidence_artifacts
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.require_finalized_bytes_accounted();
 
 -- Cleanup auditing: a DELETE commits only if the same transaction logged it.
 CREATE FUNCTION neoraptor.stamp_cleanup_log_xact()

@@ -449,7 +449,7 @@ Table artifact_chunks {
     (run_id, artifact_id, chunk_number) [pk, name: "pk_artifact_chunk_position"]
   }
 
-  Note: "Bound chunk size at the production read/write boundary and verify byte_count equals octet_length(chunk_bytes). Immutability: a BEFORE INSERT OR DELETE trigger must look up the parent evidence_artifacts row by (run_id, artifact_id) and reject the statement if its lifecycle is 'finalized'; no role is ever granted UPDATE on this table, so no UPDATE branch is needed. This is how finalized artifacts reject chunk insert/delete. Cleanup of abandoned staging or orphaned rows is bounded and audited (docs/m1-protocol.md#per-service-database-roles-and-table-privileges)."
+  Note: "Bound chunk size at the production read/write boundary and verify byte_count equals octet_length(chunk_bytes) and is positive. Finalization requires the chunk bytes to equal the artifact's retained_bytes. Immutability: a BEFORE INSERT OR DELETE trigger must look up the parent evidence_artifacts row by (run_id, artifact_id) and reject the statement if its lifecycle is 'finalized'; no role is ever granted UPDATE on this table, so no UPDATE branch is needed. This is how finalized artifacts reject chunk insert/delete. Cleanup of abandoned staging or orphaned rows is bounded and audited (docs/m1-protocol.md#per-service-database-roles-and-table-privileges)."
 }
 
 Table artifact_event_links {
