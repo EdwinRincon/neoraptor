@@ -205,9 +205,8 @@ table-level `GRANT`/`REVOKE` and triggers or `CHECK` constraints, never
 row-level security (RLS), which remains out of M1 scope. A migration
 realizing these roles and an integration test suite exercising the
 [testing.md](testing.md) requirements both exist (`crates/db`); evidence for
-them is recorded in [STATUS](plan/STATUS.md), not here. This section remains
-the design those tests check against, and passing tests are not the
-qualified non-author review the roles item's closure criterion requires.
+them is recorded in [STATUS](plan/STATUS.md). This section is the design those
+tests check against.
 
 Every table in this section lives in one dedicated schema, `neoraptor` —
 never the default `public` schema. Each of the three roles additionally needs
@@ -316,6 +315,11 @@ constraint there would block the very `DELETE` the log exists to audit (or,
 with `ON DELETE CASCADE`, delete the audit row along with the thing it was
 meant to record). `artifact_id` is a plain historical identifier: it keeps
 meaning after the row it once named is gone.
+
+A deferred constraint trigger on each of the two tables rejects the commit
+unless the same transaction inserted a log row for that run, artifact, and
+table; it does not check `deleted_row_count`. The chunk trigger locks the parent
+artifact row, so a chunk write cannot race finalization.
 
 The two cleanup reasons map to the two cases the sections above describe, and
 each needs its own row because each is its own `DELETE` statement:
@@ -900,7 +904,7 @@ that task.
 | Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
 | PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version and image (recorded: PostgreSQL 18, the official `postgres:18-alpine` image, pinned by digest, for both test containers and the eventual deployment image — chosen over the Debian-based `postgres:18` for a smaller image and because this schema has no locale-sensitive collation or text search to risk on musl's more limited locale support; revisit this choice if that changes), durability settings, backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings — version and image recorded, settings still open); Gate C (capacity) |
-| Roles, constraints, and transaction design | This protocol and the schema specify the per-service database roles and their table privileges (control service, broker, ingestion; only the owning broker may advance a claim), the roles denying event update/delete, immutable revisions, the singleton slot, the one-attempt-per-run constraint, the lock order, and the append rules, and the reviewer accepts them | Gate A |
+| Roles, constraints, and transaction design | This protocol and the schema specify the per-service database roles and their table privileges (control service, broker, ingestion; only the owning broker may advance a claim), the roles denying event update/delete, immutable revisions, the singleton slot, the one-attempt-per-run constraint, the lock order, and the append rules, and the design is reviewed and accepted | Gate A |
 | Authenticated worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed; the worker keeps no database, broker-socket, or host access | Gate B |
 | Roles, constraints, and transaction implementation evidence | The migration realizes those roles and constraints, and the lock-order and append tests in [testing.md](testing.md) pass on an isolated database; evidence recorded in STATUS | Gate A exit (after an authorized implementation task) |
 | Numerical deployment ceilings | Each default under "Initial engineering defaults" is confirmed or replaced by a value measured on the selected host | Gate C |

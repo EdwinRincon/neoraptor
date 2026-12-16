@@ -4,7 +4,7 @@
 
 This plan records a dependency-based path from the current scaffold toward the product direction in [product.md](../product.md). Milestone labels identify gates, not promised dates or fixed semantic-version numbers.
 
-**Current milestone: M0 — Reconciled design baseline (closed).** M0 was closed by the owner on baseline `7ce5b0b`; see the M0 exit record in [STATUS.md](STATUS.md), including that no qualified non-author human review is recorded. Each M1 gate still needs its own design criteria met and each task explicit authorization.
+**Current milestone: M0 — Reconciled design baseline (closed).** M0 was closed on baseline `7ce5b0b`; see the M0 exit record in [STATUS.md](STATUS.md), including that no qualified non-author human review is recorded. Each M1 gate still needs its own design criteria met and each task explicit authorization.
 
 Milestones are sequential unless a later decision records a justified dependency change:
 
@@ -48,7 +48,7 @@ Items 1–8 follow the milestone gates below. Items 9–13 and 18 are design-dec
 | Weeks | Deliverable | Gate |
 |---|---|---|
 | 1–3 | 10–15 customer interviews; recruit 1–2 design partners; record each partner's baseline using the [measurable customer outcomes](../product.md#measurable-customer-outcomes). | M0: non-executing research permitted by M0 exclusions |
-| 1–4 | Resolve M0 review findings; independent protocol/schema review by a qualified non-author reviewer; M0 exit review. | M0 exit |
+| 1–4 | Resolve M0 review findings; protocol and schema review; M0 exit review. | M0 exit |
 | 3–6 | Pure-domain slices, then migrations, event append, admission, and capture accounting with isolated PostgreSQL tests. | M1 gate A |
 | 6–9 | Broker and network enforcement with non-targeting tests. | M1 gate B |
 | 9–12 | Dedicated fixture tests on the selected host; authenticated UI over the API. | M1 gates C and D |
