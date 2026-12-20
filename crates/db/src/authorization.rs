@@ -37,6 +37,22 @@ pub(crate) async fn authorize(
         return Err(StartError::Revoked);
     }
 
+    // The current policy is the run's highest revision; an approval of any
+    // earlier revision no longer authorizes, revoked or not.
+    let current: bool = sqlx::query_scalar(
+        "SELECT p.revision = (SELECT max(revision) FROM neoraptor.scope_policies \
+                              WHERE run_id = $1) \
+         FROM neoraptor.scope_policies p WHERE p.id = $2 AND p.run_id = $1",
+    )
+    .bind(request.run_id)
+    .bind(policy_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(StartError::Inconsistent)?;
+    if !current {
+        return Err(StartError::PolicySuperseded);
+    }
+
     let probe = load_probe_request(conn, request).await?;
     let fixture_key: String = sqlx::query_scalar(
         "SELECT fixture_key FROM neoraptor.fixture_config_revisions WHERE id = $1",

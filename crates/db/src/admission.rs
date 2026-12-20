@@ -42,6 +42,8 @@ pub enum StartError {
     /// No such request or approval in this run.
     NotFound,
     Revoked,
+    /// The approval's policy revision is not the run's highest revision.
+    PolicySuperseded,
     Denied(AuthorizationDenial),
     /// Stored state is missing or unreadable.
     Inconsistent,
@@ -58,6 +60,7 @@ impl std::fmt::Display for StartError {
             Self::OperatorNotActive => f.write_str("operator is not active"),
             Self::NotFound => f.write_str("request or approval not found"),
             Self::Revoked => f.write_str("policy is revoked"),
+            Self::PolicySuperseded => f.write_str("policy revision is superseded"),
             Self::Denied(denial) => write!(f, "authorization denied: {denial:?}"),
             Self::Inconsistent => f.write_str("stored state is inconsistent"),
             Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),

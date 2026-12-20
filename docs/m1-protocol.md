@@ -117,9 +117,12 @@ before fixture tests; they evidence only the tested paths.
 
 The control API binds only to loopback and accepts one named operator identity
 authenticated with a high-entropy bearer credential. The credential is
-provisioned outside the repository, held in a protected local secret file owned
-by the control-service account with restrictive permissions, and has an
-explicit expiry value checked by the service (no lifetime is selected here).
+provisioned outside the repository and has an explicit expiry value checked by
+the service (no lifetime is selected here). The service stores only a hash of
+the credential, in a protected local file owned by the control-service account
+with restrictive permissions, and compares a presented credential's hash
+against it in constant time. Rotation issues a new credential and replaces the
+stored hash before expiry, through the replacement procedure below.
 Missing, invalid, or expired credential configuration blocks service
 readiness. There is no default token or unauthenticated fallback. Authenticate
 every API read (run history, readiness, configuration/policy inspection,
@@ -518,7 +521,9 @@ at the first failing step:
 
 1. Validate the request and its binding to the existing run, request, and
    referenced immutable configuration.
-2. Check the exact approval and current policy/revocation. A failure at step 1
+2. Check the exact approval and current policy/revocation. The current policy
+   is the run's highest revision: an approval of an earlier revision is denied
+   as superseded, whether or not that revision was revoked. A failure at step 1
    or 2 is a non-durable denial: persist no idempotency result and consume no
    key; a later request, with the same or a new key, is evaluated afresh.
 3. Check run eligibility: the run is `Created` and has no attempt. Otherwise
@@ -618,6 +623,18 @@ defensive `capture_budget_exhausted`. Enforce these with composite unique and
 foreign keys and CHECK/transaction rules; normalized-value or run-ID equality
 alone does not establish exact approval.
 
+**Policy revision creation and supersession (Proposed).** Neither path exists
+yet. When they are written:
+
+- the broker's final permission check denies an approval whose policy revision
+  is not the run's highest, as admission does;
+- a new revision is numbered `max + 1` for its run;
+- creating a revision takes the run authorization lock, so it serializes
+  against admission and final authorization;
+- the same transaction revokes the previous revision with reason
+  `superseded_by_new_revision`, and the whole transaction fails if that
+  revocation cannot be written.
+
 Run lifecycle changes only as defined in
 [Run lifecycle derivation](domain-model.md#run-lifecycle-derivation): busy,
 rejected, denied, and cancelled results leave an `Active` run `Active` until
@@ -704,13 +721,13 @@ not another runtime call.
 | Admission and slot reservation | Authenticated, valid new start; control service | One idempotency result with its outcome-specific writes (canonical outcomes above) | Same-key request returns the stored result; mismatch conflicts | Resolve ambiguity by original key; never repeat dispatch blindly; fail closed if unresolved |
 | Broker claim | Reserved attempt and claim; slot points to attempt; broker holds the host lock and assigns itself owner once | Set owner and claimed progress; append claim fact | Same owner returns current claim; other owner rejected; no second launch | Owner mismatch or unresolved prior broker keeps dispatch disabled; no lease takeover |
 | Launch authorization | Claimed, not cancelled, no create/start request, final permission valid; owning broker | Commit final check and launch-authorized fact | Returns the recorded result; authorizes nothing new | Denial prevents create; ambiguous commit is queried first |
-| Policy revocation | Policy revision exists, revocation not committed; operator/control service | Append revocation; if launch is authorized, request cancellation independently | Existing revocation returns its recorded result; conflicting payload does not overwrite | Lock order serializes against final authorization; persistence failure blocks dispatch and triggers bounded cancellation |
+| Policy revocation | Policy revision exists, revocation not committed; operator (the `policy_revoked` event requires `actor = operator`) | Append revocation; if launch is authorized, request cancellation independently | Existing revocation returns its recorded result; conflicting payload does not overwrite | Lock order serializes against final authorization; persistence failure blocks dispatch and triggers bounded cancellation |
 | Container creation | Launch authorized, no cancellation; owning broker | Commit `create_requested`, call Docker outside the transaction, then record container ID and created state | Inspect persisted identity; never create again blindly | Timeout/error is ambiguous: inspect owned resources; if absence is unproven, mark presence unknown and keep the slot |
 | Container start | Creation confirmed, no cancellation; owning broker | Before the Docker call establish monotonic deadlines; commit start-requested and a wall-clock report timestamp; call Docker; record a confirmed result | Inspect; no second start | Lost acknowledgement or timeout is ambiguous: timer continues; inspect and cancel/reconcile; no unconditional repeat |
 | Cancellation | Progress not conclusively stopped; control service records, owning broker acts | Set cancellation requested and append the fact; broker checks before create/start and signals stop | Idempotent; returns current state | Does not wait for the runtime deadline; an unavailable broker keeps cleanup unresolved and the slot held |
 | Stop confirmation | Cancellation or launch failure, worker may exist; owning broker | Record stopped/absent only from trusted inspection evidence; append stop fact | Returns recorded state; never restarts | May coexist with an unknown outcome; uncertain presence keeps the slot |
 | Artifact/result finalization | Staging exists, or a no-artifact observation is ready; outcome recorded independently; control-plane ingestion (worker data untrusted) | Atomically finalize metadata/chunks, update accounting, record observation and event linkage; unavailable creates no artifact | Same finalization identity returns the committed result; finalized content immutable | Interrupted transaction leaves staging for verification, never exposed as final; reconciliation appends facts without editing finalized evidence |
-| Reconciliation | Prior broker absent, state inspected, slot occupied or `recovery_disabled`; new broker with host lock plus attributed operator/control-plane action | Append reconciliation and independently established facts; preserve old events and artifacts | Same evidence reference returns the existing result; changed evidence conflicts | Ambiguous ownership or cleanup keeps dispatch disabled; no fresh launch from a historical attempt |
+| Reconciliation | Prior broker absent, state inspected, slot occupied or `recovery_disabled`; new broker with host lock plus attributed operator/control-plane action (an operator is attributed when `actor_operator_id` is set; the `run_events_execution_reconciliation` constraint enforces it) | Append an `execution_reconciliation_recorded` event and independently established facts; preserve old events and artifacts | Same evidence reference returns the existing result; changed evidence conflicts | Ambiguous ownership or cleanup keeps dispatch disabled; no fresh launch from a historical attempt |
 | Slot release | Stop/absence and cleanup established, reservation resolved, attempt state consistent; broker reports, coordinator commits | Clear the active attempt on the slot row and update live claim state (no event); outcome may remain unknown | Free slot is a no-op; mismatched attempt rejected | Failure leaves the slot held; unknown outcome never frees a slot while the worker may run |
 
 ## Artifact staging and bounded storage
@@ -792,8 +809,8 @@ and digest, and compare the accounting row with the artifact records:
 `retained_bytes` equals the retained bytes of finalized artifacts, counters are
 nonnegative, and `reserved_bytes + retained_bytes <= capture_limit`. If every
 artifact and reservation is independently verifiable, reconcile the counters in
-a serialized transaction and append a `reconciliation_recorded` event with
-actor, evidence references, prior and reconciled counters, and affected
+a serialized transaction and append an `accounting_reconciliation_recorded`
+event with actor, evidence references, prior and reconciled counters, and affected
 artifact/attempt references (never artifact bytes). Accepted events and
 finalized artifacts are never silently rewritten or deleted. Replay is not
 reconciliation (see the replay rule).
@@ -806,8 +823,8 @@ consistent. Orphaned chunks without a trustworthy artifact/accounting
 association are not automatically deleted.
 
 Remove abandoned staging chunks only in bounded cleanup transactions. Each
-successful one atomically records a `reconciliation_recorded` event with actor
-and evidence references, affected run/attempt/artifact identifiers, the reason,
+successful one atomically records an `artifact_cleanup_reconciliation_recorded`
+event with actor and evidence references, affected run/attempt/artifact identifiers, the reason,
 verified chunk and byte counts removed, reservation released, and the cleanup
 result (no artifact bytes). An interrupted cleanup leaves its accounting and
 audit transaction wholly committed or wholly rolled back.

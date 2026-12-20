@@ -74,7 +74,8 @@ CREATE TYPE neoraptor.event_kind AS ENUM (
   'worker_started', 'observation_recorded', 'capture_incomplete',
   'cancellation_requested', 'worker_stopped', 'launch_failed',
   'attempt_outcome_recorded', 'attempt_interrupted', 'run_aborted',
-  'reconciliation_recorded', 'artifact_finalized'
+  'execution_reconciliation_recorded', 'accounting_reconciliation_recorded',
+  'artifact_cleanup_reconciliation_recorded', 'artifact_finalized'
 );
 
 -- ============================================================
@@ -285,10 +286,45 @@ CREATE TABLE neoraptor.run_events (
   CONSTRAINT uniq_run_event_sequence UNIQUE (run_id, event_sequence),
   CONSTRAINT uniq_run_event_id UNIQUE (run_id, id),
   CHECK (
-    kind NOT IN ('approval_recorded', 'policy_revoked', 'run_aborted')
+    kind NOT IN ('run_created', 'approval_recorded', 'policy_revoked', 'run_aborted')
     OR (actor = 'operator' AND actor_operator_id IS NOT NULL)
   ),
-  CHECK (kind <> 'cancellation_requested' OR actor <> 'worker_report')
+  CHECK (kind <> 'cancellation_requested' OR actor <> 'worker_report'),
+  -- Event-kind ownership (docs/domain-model.md#event-ownership). Kinds not
+  -- named here have no documented owner yet and are constrained only by the
+  -- actor-kind trigger.
+  CONSTRAINT run_events_broker_kinds CHECK (
+    kind NOT IN ('execution_claimed', 'launch_authorized', 'launch_denied',
+                 'worker_created', 'worker_started', 'worker_stopped', 'launch_failed')
+    OR actor = 'broker'
+  ),
+  CONSTRAINT run_events_control_service_kinds CHECK (
+    kind NOT IN ('attempt_prepared', 'dispatch_intent', 'start_busy')
+    OR actor = 'control_service'
+  ),
+  CONSTRAINT run_events_outcome_kinds CHECK (
+    kind <> 'attempt_outcome_recorded' OR actor IN ('broker', 'control_service')
+  ),
+  -- Kinds about captured bytes and their accounting: only ingestion.
+  CONSTRAINT run_events_worker_report_owned_kinds CHECK (
+    kind NOT IN ('artifact_finalized', 'observation_recorded', 'capture_incomplete',
+                 'accounting_reconciliation_recorded',
+                 'artifact_cleanup_reconciliation_recorded')
+    OR actor = 'worker_report'
+  ),
+  -- Execution reconciliation is never written by the role that processes
+  -- untrusted bytes; an operator must be attributed.
+  CONSTRAINT run_events_execution_reconciliation CHECK (
+    kind <> 'execution_reconciliation_recorded'
+    OR actor IN ('broker', 'control_service')
+    OR (actor = 'operator' AND actor_operator_id IS NOT NULL)
+  ),
+  CONSTRAINT run_events_worker_report_kinds CHECK (
+    actor <> 'worker_report'
+    OR kind IN ('artifact_finalized', 'observation_recorded', 'capture_incomplete',
+                'accounting_reconciliation_recorded',
+                'artifact_cleanup_reconciliation_recorded')
+  )
 );
 CREATE INDEX idx_run_event_time ON neoraptor.run_events (run_id, recorded_at);
 

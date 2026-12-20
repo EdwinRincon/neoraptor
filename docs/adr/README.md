@@ -30,6 +30,7 @@ evidence. See [project status](../plan/STATUS.md) for current gates.
 | [ADR-020: Untrusted, Pluggable Agent Runtime](./ADR-020-untrusted-pluggable-agent-runtime.md) | Deferred | M3 planning | Not implemented. | Run agents behind an adapter as untrusted proposal sources; underpins autonomous-mode safety. |
 | [ADR-021: Approval Modes Over One Enforced Core](./ADR-021-approval-modes.md) | Proposed | M2 policy / M3 autonomy | Not implemented. | Supervised and autonomous use as policy profiles over one enforced core; mode never relaxes enforcement. |
 | [ADR-022: Authorization Attestation](./ADR-022-authorization-attestation.md) | Proposed | Evidence export | Not implemented. | Signed, verifiable proof that a run was authorized, derived from enforced policy and principal facts. |
+| [ADR-023: Event Ownership and Scoped Reconciliation Events](./ADR-023-event-ownership-and-scoped-reconciliation.md) | Accepted | M1 persistence/events | Implemented as `run_events` check constraints in `crates/db`; see [STATUS](../plan/STATUS.md). | Each documented event kind has one allowed writer; ingestion never writes an execution fact; reconciliation is three scoped kinds. |
 
 Statuses mean: **Accepted** records an agreed decision, not implementation;
 **Accepted — narrower scope** accepts only the scope stated in the ADR;

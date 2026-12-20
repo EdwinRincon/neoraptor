@@ -2,7 +2,10 @@
 
 mod common;
 
-use common::{TestEnv, seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env};
+use common::{
+    Phases, TestEnv, commit_acknowledgement_losing_control_pool, seed_deployment_identity,
+    seed_operator, seed_run, sqlstate, start_env,
+};
 use neoraptor_db::events::{AppendError, NewEvent, append_events};
 use uuid::Uuid;
 
@@ -53,20 +56,65 @@ async fn appends_take_consecutive_sequences() {
 #[tokio::test]
 async fn every_application_role_can_append() {
     let (env, op, run) = seeded().await;
-    let as_role = |actor: &str| NewEvent {
+    // Each role records a kind it owns (docs/domain-model.md#event-ownership).
+    let as_role = |actor: &str, kind: &str| NewEvent {
+        kind: kind.into(),
         actor: actor.into(),
         actor_operator_id: None,
         ..event(op)
     };
-    append_events(&env.control, run, 0, &[as_role("control_service")])
+    append_events(
+        &env.control,
+        run,
+        0,
+        &[as_role("control_service", "attempt_prepared")],
+    )
+    .await
+    .unwrap();
+    append_events(
+        &env.broker,
+        run,
+        1,
+        &[as_role("broker", "execution_claimed")],
+    )
+    .await
+    .unwrap();
+    append_events(
+        &env.ingestion,
+        run,
+        2,
+        &[as_role("worker_report", "observation_recorded")],
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_lost_commit_acknowledgement_is_indeterminate_and_a_retry_returns_the_original_result() {
+    let t = Phases::start();
+    let (env, op, run) = seeded().await;
+    t.mark("environment seeded");
+    let original = event(op);
+    let lossy = commit_acknowledgement_losing_control_pool(&env, t).await;
+    t.mark("lossy pool built");
+    let err = append_events(&lossy, run, 0, std::slice::from_ref(&original))
         .await
-        .unwrap();
-    append_events(&env.broker, run, 1, &[as_role("broker")])
+        .unwrap_err();
+    t.mark(format!(
+        "lossy append returned {err:?} (pool size {}, idle {})",
+        lossy.size(),
+        lossy.num_idle()
+    ));
+    assert!(
+        matches!(err, AppendError::Indeterminate(_)),
+        "lossy append: {err:?}"
+    );
+    let retry = append_events(&env.control, run, 0, &[original])
         .await
-        .unwrap();
-    append_events(&env.ingestion, run, 2, &[as_role("worker_report")])
-        .await
-        .unwrap();
+        .expect("retry with identical events");
+    t.mark("retry returned");
+    assert_eq!(retry.sequences, [1]);
+    assert_eq!(event_count(&env, run).await, 1);
 }
 
 #[tokio::test]

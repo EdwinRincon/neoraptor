@@ -54,7 +54,8 @@ Only one predefined read-only HTTP observation check is permitted. The worker re
 
 The M1 protocol selects a rootful Docker worker backend on the dedicated Linux VM, subject to validation on the intended host. Proposed restrictions are:
 
-- run the tool process as non-root; drop unnecessary capabilities; no privileged mode;
+- run the tool process as non-root; drop unnecessary capabilities; no privileged mode; `no-new-privileges`; a seccomp profile (Docker's default or stricter, never `unconfined`);
+- no shared IPC namespace (`--ipc=none`);
 - no Docker socket from the tool container; no host namespaces; no broad host filesystem mounts;
 - read-only root filesystem and bounded writable temporary storage;
 - bounded CPU, memory, process count, storage, and wall-clock runtime;

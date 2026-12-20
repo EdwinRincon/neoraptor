@@ -2,7 +2,10 @@
 
 mod common;
 
-use common::{TestEnv, seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env};
+use common::{
+    Phases, TestEnv, commit_acknowledgement_losing_control_pool, seed_deployment_identity,
+    seed_operator, seed_run, sqlstate, start_env,
+};
 use neoraptor::domain::{AdmissionRejection, ApprovalBindingError, AuthorizationDenial};
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
 use std::time::{Duration, SystemTime};
@@ -145,14 +148,17 @@ impl Ctx {
         key: &str,
         at: SystemTime,
     ) -> Result<StartResult, StartError> {
-        let request = StartRequest {
+        start_run(&self.env.control, &self.request(p, key), at).await
+    }
+
+    fn request<'a>(&self, p: Prepared, key: &'a str) -> StartRequest<'a> {
+        StartRequest {
             operator_id: self.operator_id,
             run_id: p.run_id,
             request_id: p.request_id,
             approval_id: p.approval_id,
             idempotency_key: key,
-        };
-        start_run(&self.env.control, &request, at).await
+        }
     }
 
     async fn count(&self, table: &str) -> i64 {
@@ -279,6 +285,56 @@ async fn a_revoked_policy_is_denied_and_stores_nothing() {
     .expect("revoke");
     let err = ctx.start(p, "k").await.unwrap_err();
     assert!(matches!(err, StartError::Revoked), "{err}");
+    assert_eq!(ctx.footprint().await, (0, 0, 0));
+}
+
+#[tokio::test]
+async fn a_lost_commit_acknowledgement_is_indeterminate_and_a_retry_returns_the_committed_result() {
+    let t = Phases::start();
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare(1).await;
+    t.mark("environment prepared");
+    let lossy = commit_acknowledgement_losing_control_pool(&ctx.env, t).await;
+    t.mark("lossy pool built");
+    let err = start_run(&lossy, &ctx.request(p, "k"), SystemTime::now())
+        .await
+        .unwrap_err();
+    t.mark(format!(
+        "lossy start returned {err:?} (pool size {}, idle {})",
+        lossy.size(),
+        lossy.num_idle()
+    ));
+    assert!(
+        matches!(err, StartError::Indeterminate(_)),
+        "lossy start: {err:?}"
+    );
+    let retry = ctx.start(p, "k").await.expect("retry with the same key");
+    t.mark("retry returned");
+    assert!(matches!(retry, StartResult::Accepted { .. }), "{retry:?}");
+    assert_eq!(ctx.footprint().await, (1, 1, 2));
+}
+
+#[tokio::test]
+async fn a_superseded_policy_is_denied_and_stores_nothing() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare(1).await;
+    // A later revision of the same run, with no revocation of the first.
+    sqlx::query(
+        "INSERT INTO neoraptor.scope_policies \
+         (id, run_id, revision, fixture_config_revision_id, execution_config_revision_id, \
+          policy_document, valid_from, valid_until, created_by, created_at) \
+         SELECT $1, run_id, revision + 1, fixture_config_revision_id, \
+                execution_config_revision_id, policy_document, valid_from, valid_until, \
+                created_by, now() \
+         FROM neoraptor.scope_policies WHERE id = $2",
+    )
+    .bind(Uuid::now_v7())
+    .bind(p.policy_id)
+    .execute(&ctx.env.control)
+    .await
+    .expect("insert a later policy revision");
+    let err = ctx.start(p, "k").await.unwrap_err();
+    assert!(matches!(err, StartError::PolicySuperseded), "{err}");
     assert_eq!(ctx.footprint().await, (0, 0, 0));
 }
 
