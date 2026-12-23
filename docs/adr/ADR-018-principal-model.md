@@ -26,18 +26,26 @@ human principal so that approvals, including the standing authorization of hybri
 and auto modes ([ADR-021](ADR-021-approval-modes.md)), are attributable and can
 anchor an [authorization attestation](ADR-022-authorization-attestation.md).
 
+### Signed approvals
+
+**Needed before M4; not implemented.** Today the control service stores approvals and
+policies, so if it were compromised it could insert an approval in an operator's name.
+To close that gap:
+
+- The operator signs each approval and standing authorization with a passkey
+  (WebAuthn). The signature covers the exact request or scope, its limits, and its
+  expiry.
+- The broker verifies the signature before `launch_authorized`. It reads operator
+  public keys from its own configuration, which the control service cannot change.
+- Hybrid and auto modes need one signature per standing authorization, not one per
+  action.
+
 ## Consequences
 
-- Any future service-account or agent principal must be rejected by approval
-  and policy authorization checks.
+- The database enforces the rule. An approval must reference a row in `operators`,
+  which holds only humans. Agents and service accounts will get a table of their own,
+  so they cannot approve even if application code has a bug.
 - M1 needs no identity-model change.
-
-## Alternatives considered
-
-- **Treat agents as service accounts with configurable rights:** rejected; it
-  makes agent approval possible by configuration.
-- **Define human, service-account, and agent types now:** deferred; nothing in
-  M1 uses them.
 
 ## What can change later
 

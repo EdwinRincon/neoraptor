@@ -41,7 +41,8 @@ The mechanics are in the
   distinction between admission failure, unavailable/incomplete observation,
   and unknown execution outcome.
 - An unresolved accounting discrepancy blocks capture and dispatch rather
-  than guessing or silently rewriting accepted facts.
+  than guessing or silently rewriting accepted facts. The way out is
+  [closing the run's capture](ADR-023-event-ownership-and-scoped-reconciliation.md#closing-a-runs-capture).
 
 ## References
 

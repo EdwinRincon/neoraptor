@@ -35,7 +35,10 @@ denial is recorded is decided in
 - Retrying a busy or rejected key cannot turn it into future work.
 - The result, attempt, and intent commit together. Dispatch stays outside the
   transaction.
-- This does not provide exactly-once delivery.
+- Each new key on a busy deployment stores a row. The API limits start requests to 10
+  per minute per operator (starting value), which bounds that growth.
+- A start is not delivered exactly once. The broker's execution claim is what prevents
+  a second launch.
 
 ## References
 

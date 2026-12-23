@@ -50,9 +50,9 @@ Do not perform blocking/asynchronous shutdown fallback in `Drop`, and do not pan
 
 ### Trade-offs
 
-- Time budgets and resource limits must be validated on the selected host.
-- Forced termination can leave an unknown execution outcome and lost diagnostics.
-- Startup checks cannot guarantee ongoing availability.
+- Time budgets differ by machine, so they are measured on the selected host before Gate C and stored in its execution configuration.
+- Forced termination can leave an unknown outcome. From M2 the [egress gateway](ADR-030-egress-gateway.md#record-of-what-was-sent) shows whether any request left, which limits what a person has to investigate.
+- A dependency can fail after startup. Admission and the final check use the database themselves, so losing it stops new work without a separate health signal.
 
 ## Revision note
 

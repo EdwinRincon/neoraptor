@@ -73,15 +73,8 @@ scope requires a new authorization.
   report. Confirming and submitting stay human, which also protects the
   researcher's standing on the platform.
 - Mode and authorization are versioned policy, so each run shows which applied.
-
-## Alternatives considered
-
-- **Separate autonomous and supervised engines:** duplicates the enforcement
-  boundary and tends to weaken the autonomous side.
-- **An "autonomous" flag on the agent:** puts a trust decision inside the
-  untrusted component.
-- **Automatic submission:** conflicts with platform rules and sends unverified
-  reports to program owners.
+- Reviewing findings one by one takes time. [Validation](ADR-029-finding-validation.md)
+  runs first, and proven findings are shown before inconclusive ones.
 
 ## What can change later
 

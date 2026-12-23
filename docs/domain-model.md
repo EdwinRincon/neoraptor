@@ -22,7 +22,7 @@ implemented. Sections and concepts marked `Proposed` are not.
 | `ExecutionAttempt` | One attempt, bound to its request and approval. Only the identity is implemented; its lifecycle is `Proposed`. |
 | `ArtifactMetadata` | `Proposed`. Describes stored evidence: identifiers, byte count and limit, digest, lifecycle, completeness and reason, capture time, tool version, and redaction status. Never holds a live stream. |
 | `CheckObservation` | The HTTP status that was observed. It is not a vulnerability. |
-| `FindingValidation` | `Proposed`, after M1. Applies explicit criteria to evidence; confirmed, rejected, or inconclusive. |
+| `FindingValidation` | `Proposed`, after M1. Tries to prove a candidate finding; confirmed, rejected, or inconclusive ([ADR-029](adr/ADR-029-finding-validation.md)). It is not the human verdict. |
 
 The fixture-key syntax and request-equality rules are in the
 [fixed request](m1-protocol.md#fixed-request-and-observation) section.
@@ -137,6 +137,7 @@ Created -> Active -> Completed | Aborted | NeedsReconciliation
 
 ## Deferred
 
-Domain and CIDR targets need a separate design for canonicalization, DNS
-resolution, address binding, redirects, and rebinding. Snapshots, recursive event
+Domain and CIDR targets wait for the
+[egress gateway](adr/ADR-030-egress-gateway.md), which covers DNS, address binding, and
+redirects. Snapshots, recursive event
 migrations, coverage models, and attack-chain models are also deferred.

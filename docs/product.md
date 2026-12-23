@@ -8,7 +8,7 @@
 
 **Basis of competition (hypothesis):** NEORAPTOR leads with governance: scope enforced in code outside the model, and verifiable proof of what was authorized and done. Buyers choose it for that trust.
 
-**Capability ambition:** governance is the reason to choose NEORAPTOR, not an excuse for weaker testing. The goal is to match and then exceed leading tools at finding and proving real vulnerabilities, with fewer false positives. Progress is measured on held-out lab targets and public benchmarks, not asserted.
+**Capability ambition:** governance is the reason to choose NEORAPTOR, not an excuse for weaker testing. The goal is to match and then exceed leading tools at finding and proving real vulnerabilities, with fewer false positives. Progress is measured on sealed lab targets, not asserted.
 
 **Initial wedge:** a self-hosted workspace that turns an authorized web/API assessment into a reviewer-acceptable evidence pack and report draft, while keeping every action, including later AI-proposed actions, within approved scope.
 
@@ -65,9 +65,9 @@ separate authorization, and security/reliability review, include:
 - identity and cloud assessment;
 - network topology, routing, segmentation, and management-plane validation;
 - evidence-backed cross-layer investigation;
-- reporting, remediation, and retest;
-- live views that improve understanding and review;
-- learning from reviewed runs without reusing customer data.
+- [reporting](adr/ADR-026-assessment-report.md), remediation, and retest;
+- [live views](adr/ADR-027-live-run-visualization.md) that improve understanding and review;
+- [learning from every reviewed run](adr/ADR-025-run-learning-and-data-retention.md), measured on sealed labs, without reusing customer data.
 
 These are product directions, not M1 requirements, approved capabilities, or
 execution permissions. Do not design a separate speculative architecture for

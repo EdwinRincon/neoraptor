@@ -53,10 +53,11 @@ The ingestion contract is:
 - Capture truncation does not erase or redefine known execution outcomes.
 
 **Negative:**
-- A partial artifact may be insufficient for later interpretation.
-- Staging, finalization, event linkage, and crash recovery require correct
-  persistence implementation and verification.
-- Per-run reservation must remain correct under concurrent ingestion.
+- A partial artifact may not show enough. It keeps its reason code and is never used
+  as proof that something is absent. A new run with a higher approved limit can
+  capture it again.
+- Concurrent captures compete for one budget. Every reservation locks the run's
+  accounting row, and a database check refuses a total above the limit.
 
 **Deferred:**
 

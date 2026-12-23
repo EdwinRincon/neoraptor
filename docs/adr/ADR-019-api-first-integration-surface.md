@@ -31,15 +31,12 @@ M1 adds no outbox, webhooks, or integration code.
 - An integration added later reuses the authentication and authorization
   already applied to the UI.
 - The server and client can be built in parallel against one reviewed contract.
-- Notification delivery needs a separate decision before the first external
-  integration.
-
-## Alternatives considered
-
-- **Private UI endpoints:** faster initially, but duplicates authorization
-  paths; rejected.
-- **Transactional outbox and webhooks now:** deferred until an integration is
-  needed.
+- **Webhooks**, when the first integration needs them, read `run_events` with a saved
+  position per subscriber and run. The events are already durable and ordered per run,
+  so no outbox table is needed. Each delivery is signed, retried with increasing
+  delays, and carries the event ID so the receiver can ignore repeats.
+- **AI assistants** connect through an MCP server that is one more client of this API.
+  It can read and propose, never approve ([ADR-018](ADR-018-principal-model.md)).
 
 ## What can change later
 

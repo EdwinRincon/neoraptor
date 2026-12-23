@@ -42,8 +42,9 @@ For M1:
    successful acceptance have explicit outcomes. A successful in-memory send
    does not promise processing, persistence, or delivery across a crash.
 8. Capacity exhaustion in a future human-review workflow must not silently
-   turn a pending item into a substantive security rejection. That workflow
-   requires a separate design.
+   turn a pending item into a substantive security rejection. Items waiting for
+   a person are database rows, not queue entries. When too many wait, the run
+   pauses; nothing is approved, rejected, or dropped.
 
 **Consequences:**
 
@@ -55,11 +56,12 @@ For M1:
   reconstructable UI updates.
 
 **Negative:**
-- Busy rejection can require an operator to retry after checking the active
-  attempt; M1 does not wait in an execution backlog.
-- Choosing capacities, send deadlines, and termination behavior requires
-  workload and deployment evidence.
-- In-memory channels alone cannot provide durable delivery or recovery.
+- A busy rejection makes the operator retry. The response names the active attempt,
+  and the client offers the start again when the slot is free.
+- Capacities and deadlines are configuration with a safe default and a hard maximum.
+  Startup refuses a missing, zero, or larger value.
+- A crash loses whatever is in a channel. No fact depends on one: it is committed to
+  PostgreSQL before anyone is told it happened.
 
 **Deferred:**
 

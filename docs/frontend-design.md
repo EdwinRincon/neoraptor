@@ -68,6 +68,29 @@ Use semantic, keyboard-accessible controls with visible focus. Never convey
 status by color alone. Announce only critical changes, and never move focus or
 the reading position of someone who paused auto-follow.
 
+## Live run view
+
+`Proposed` for M2 onward. In M1, live updates appear in the event history above.
+
+| Panel | Question | Content |
+|---|---|---|
+| Status bar | Is it safe and on track? | Mode, scope, time and request budget used, request rate, and a stop button that is always visible |
+| Run flow | What is it doing now? | Steps from left to right with state and duration; a waiting approval is a step with its buttons |
+| Timeline | What happened? | Events, filterable by host, check, and result, including denied actions and the rule that stopped them |
+| Assets | What did it discover? | Table and map of domains, hosts, services, and endpoints, with source and scope status |
+| Findings | What matters? | Drafts and confirmed findings; each opens its attack path, replayed step by step, and the finding review |
+
+- Selecting a step, node, or row selects the same item in every panel.
+- Put approvals waiting for a human first in supervised and hybrid modes.
+- Mark out-of-scope assets clearly; they are listed but never tested.
+- Show aliases by default. Showing a real value is a deliberate action and is
+  recorded ([ADR-025](adr/ADR-025-run-learning-and-data-retention.md)).
+- Do not show raw packet streams or model reasoning. Show actions, results, and
+  evidence.
+
+Libraries, limits, and stability rules are in
+[ADR-027](adr/ADR-027-live-run-visualization.md).
+
 ## Out of scope
 
 For M1: findings, assets, coverage, planner views, graphs, and signed exports.

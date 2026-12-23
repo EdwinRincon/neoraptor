@@ -30,10 +30,11 @@ the [M1 protocol](../m1-protocol.md#per-run-event-append).
 
 - One run has one event order, and a caller with a stale revision gets an explicit
   conflict instead of a silent rebase.
-- A lost acknowledgement can be resolved without duplicating an event, provided
-  the caller keeps the event content until it is resolved.
-- JSONB equality is a retry rule. It proves nothing about provenance or integrity.
-- This does not provide exactly-once delivery.
+- A lost acknowledgement is resolved without a duplicate while the caller still holds
+  the event. If the caller crashes, recovery reads the run's history and continues
+  from what was committed; it does not need the lost content.
+- Delivery is not exactly-once. It does not have to be: a repeated append returns the
+  original result, and no append triggers target-facing work.
 
 ## References
 

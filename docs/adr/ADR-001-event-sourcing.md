@@ -30,10 +30,9 @@ This decision does not guarantee append-only storage, establish tamper resistanc
 
 ### Trade-offs
 
-- Event schema and consistency rules must be maintained as the model evolves.
-- Recovery cost depends on the events and projection state that must be read and applied.
-- A stored event history alone does not establish truth, completeness, provenance, or tamper resistance.
-- Database permissions, transaction enforcement, deployment durability assumptions, retention, and audit requirements require implementation design and verification.
+- **Old event versions stay readable forever.** Each kind has a pure function that converts an old version to the current one, tested against a stored example of every version ever written.
+- **Recovery stays short** because it reads only unfinished runs and starts each projection from its `last_event_sequence`. A full replay is a consistency check, not a startup step.
+- **History can be altered by a database administrator.** Signed checkpoints make that detectable ([ADR-017](ADR-017-evidence-format.md)).
 
 ## M1 persistence selection
 
@@ -41,9 +40,9 @@ PostgreSQL is selected for M1 event history, metadata, operational coordination,
 
 ## Snapshots and projections
 
-Snapshots are deferred until measured recovery cost justifies them. A **query projection** is a derived view optimized for inspection; it may be rebuilt and is not authoritative. A **recovery snapshot**, if introduced later, is a checkpoint of state used to reduce replay work; it does not replace the authoritative event history or make recovery cost independent of snapshot size and subsequent events.
+Snapshots are added only if recovery takes more than 5 seconds for the largest run on the selected host. A **query projection** is a derived view optimized for inspection; it may be rebuilt and is not authoritative. A **recovery snapshot**, if introduced later, is a checkpoint of state used to reduce replay work; it does not replace the authoritative event history or make recovery cost independent of snapshot size and subsequent events.
 
-A snapshot reference such as the last included event ID can identify a replay boundary. It is not an integrity proof. Integrity requires a separately designed mechanism and trusted reference.
+A snapshot reference such as the last included event ID can identify a replay boundary. It is not an integrity proof.
 
 ## Migration
 

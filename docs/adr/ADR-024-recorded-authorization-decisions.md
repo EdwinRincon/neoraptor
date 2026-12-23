@@ -49,25 +49,13 @@ commits while holding the deployment-wide slot lock.
 - `policy_not_current` is split into `policy_not_yet_valid` and
   `policy_expired`. Otherwise an early denial would hide a later expiry.
 - Events hold identifiers and codes only: no names, addresses, or free text.
-  Operator identifiers can still be personal data; retention is undecided.
-- A compromised control service can still write false decisions. This record is
-  not tamper-evident; that is [ADR-017](./ADR-017-evidence-format.md).
-- `Busy` results still write rows for every new key. Request rate limiting
-  belongs to the API and is not decided here.
-
-## Alternatives considered
-
-- **Broker as owner:** a denied admission never reaches the broker, so those
-  denials would be lost.
-- **Separate audit writer:** it could fail or disagree independently of the
-  decision, and needs another privileged role.
-- **Record every denial:** complete, but storage growth is controlled by the
-  caller.
-- **Sample denials:** bounded, but a missing record would no longer mean that
-  no such denial occurred.
-- **Rate limiting only:** slows growth without bounding it, and no API exists
-  to enforce it.
-- **Separate decision table:** creates a second authority beside `run_events`.
+  Operator identifiers can still be personal data; their removal is in
+  [ADR-025](./ADR-025-run-learning-and-data-retention.md#6-retention).
+- A compromised control service can write a false `allowed`. The broker evaluates the
+  stored policy and approval again and records its own decision, and the offline
+  verifier reports any run where the two disagree
+  ([ADR-017](./ADR-017-evidence-format.md)). Forging the approval as well is stopped by
+  [signed approvals](./ADR-018-principal-model.md#signed-approvals).
 
 ## References
 

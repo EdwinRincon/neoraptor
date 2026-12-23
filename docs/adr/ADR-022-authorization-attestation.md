@@ -37,16 +37,12 @@ scope; that remains the job of enforcement and recorded evidence.
 
 - Clients, their vendors, and third parties can verify that a run was
   authorized, reducing "was this traffic us?" disputes.
-- Key management, rotation, and revocation are shared with ADR-017 and still
-  need a separate design.
+- **A copied reference does not help an attacker.** The statement lists the source
+  addresses and time window of the run, so traffic from elsewhere or at another time
+  does not match it.
+- Keys, rotation, and revocation are those of
+  [ADR-017](ADR-017-evidence-format.md).
 - The attestation format is a versioned part of the evidence bundle.
-
-## Alternatives considered
-
-- **Unsigned authorization metadata in logs:** rejected; forgeable and not
-  independently verifiable.
-- **A static "authorized" marker on requests:** rejected; it carries no proof
-  and invites spoofing.
 
 ## What can change later
 

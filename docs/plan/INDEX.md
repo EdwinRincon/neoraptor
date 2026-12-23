@@ -35,20 +35,26 @@ Milestone gates and the design decisions tied to them, in dependency order. Evid
 | 15 | M3 | Governed AI planning; hybrid and auto mode | Entry gated on M2 exit | Item 14; items 10, 11 |
 | 16 | M4 | Authorized non-lab pilots, including the author's bug-bounty research in auto mode | Entry gated on M3 exit | Item 15 |
 | 17 | M5 | Continuous assessment and integrations | Entry gated on M4 exit | Item 16 |
+| 18 | [ADR-025](../adr/ADR-025-run-learning-and-data-retention.md) | Learning from reviewed runs; aliases; retention | Decided; not started | Aliases, verdicts, and lessons: part of M2. Sealed labs: M2 exit. Retention: before M4 |
+| 19 | [ADR-026](../adr/ADR-026-assessment-report.md) | Assessment report | Decided; not started | Part of M2 |
+| 20 | [ADR-027](../adr/ADR-027-live-run-visualization.md) | Live run view: run flow, attack path, asset map | Decided; not started | Item 8; part of M2 |
+| 21 | [ADR-030](../adr/ADR-030-egress-gateway.md) | Egress gateway: scope checked on every request | Decided; not started | Item 9; before any M2 target beyond the fixture |
+| 22 | [ADR-029](../adr/ADR-029-finding-validation.md) | Finding validation | Decided; not started | Item 21; part of M2 |
+| 23 | [ADR-018](../adr/ADR-018-principal-model.md#signed-approvals) | Approvals signed by the operator, verified by the broker | Decided; not started | Item 6; before M4 |
 
-Items 1–8 follow the milestone gates below. Items 9–13 are sequenced by dependency; none of them authorizes skipping a gate.
+Items 1–8 follow the milestone gates below. Items 9–13 and 18–23 are sequenced by dependency; none of them authorizes skipping a gate.
 
 **Read before starting.** These decisions bind the work in each milestone:
 
 | Work | Decisions |
 |---|---|
 | Any API endpoint | [ADR-019](../adr/ADR-019-api-first-integration-surface.md): contract before code |
-| M1 Gate A | ADR-001, 002, 003, 005, 008 to 012, 018, 023, 024 |
-| M1 Gates B and C | ADR-003, 004, 005, 006, 010, 013 |
+| M1 Gate A | ADR-001, 002, 003, 005, 008 to 012, 018, 023, 024, 028 |
+| M1 Gates B and C | ADR-003, 004, 005, 006, 010, 013, 028 |
 | M1 Gate D | ADR-019, and the [frontend contract](../frontend.md) |
-| M2 | ADR-002 (risk tier), 014, 021 |
-| M3 | ADR-016, 020, 021 |
-| M4 | ADR-016, 017, 021, 022 |
+| M2 | ADR-002 (risk tier), 014, 016, 021, 025, 026, 027, 029, 030 |
+| M3 | ADR-016, 020, 021, 025, 029, 030 |
+| M4 | ADR-016, 017, 018, 021, 022, 025, 030 |
 
 ## Proposed 90-day plan
 
@@ -138,7 +144,8 @@ D. **Full M1 acceptance**
 **Exit criteria**
 - Supported discovery/modeling and approved checks operate only against explicitly authorized lab targets.
 - Findings distinguish observed facts from conclusions, support inconclusive outcomes, and receive human review.
-- The report links accepted findings to evidence and records remediation and retest outcomes.
+- The report meets [ADR-026](../adr/ADR-026-assessment-report.md), and the live view passes the acceptance tests in [ADR-027](../adr/ADR-027-live-run-visualization.md#acceptance-tests).
+- Verdicts produce lessons, and one lesson set has been compared on sealed labs ([ADR-025](../adr/ADR-025-run-learning-and-data-retention.md)).
 - Lab boundaries, failures, duplicate behavior, and retest semantics have acceptance evidence.
 
 **Required evidence**

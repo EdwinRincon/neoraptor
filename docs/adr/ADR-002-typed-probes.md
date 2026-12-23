@@ -41,8 +41,9 @@ design review.
 
 **Limitations:**
 
-- An explicit schema version does not define future migration policy or
-  guarantee compatibility.
+- An explicit schema version does not guarantee compatibility. A stored request is
+  never upgraded or run under a newer schema: an unsupported version is refused, and
+  the operator creates a new request that needs fresh approval.
 - A type distinction may prevent selected accidental substitutions but
   cannot prove that a request is authorized or semantically safe.
 - A const parameter alone does not define fingerprint fields, normalization,
