@@ -174,12 +174,10 @@ async fn stored_result(
     request: &StartRequest<'_>,
 ) -> Result<Option<StartResult>, StartError> {
     let row: Option<(bool, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT k.run_id = $3 AND k.request_id = $4 \
-                    AND k.normalized_request_data = r.normalized_request_data, \
-                k.outcome::text, k.rejection_code::text, k.attempt_id \
-         FROM neoraptor.start_idempotency k \
-         JOIN neoraptor.probe_requests r ON r.run_id = k.run_id AND r.id = k.request_id \
-         WHERE k.operator_id = $1 AND k.operation = 'start' AND k.idempotency_key = $2",
+        "SELECT run_id = $3 AND request_id = $4, \
+                outcome::text, rejection_code::text, attempt_id \
+         FROM neoraptor.start_idempotency \
+         WHERE operator_id = $1 AND operation = 'start' AND idempotency_key = $2",
     )
     .bind(request.operator_id)
     .bind(request.idempotency_key)
@@ -407,11 +405,10 @@ async fn store_result(
     };
     sqlx::query(
         "INSERT INTO neoraptor.start_idempotency \
-         (id, operator_id, idempotency_key, normalized_request_data, outcome, rejection_code, \
+         (id, operator_id, idempotency_key, outcome, rejection_code, \
           run_id, request_id, approval_id, attempt_id, created_at) \
-         SELECT $1, $2, $3, normalized_request_data, $4::neoraptor.idempotency_outcome, \
-                $5::neoraptor.idempotency_rejection_code, run_id, id, $8, $9, now() \
-         FROM neoraptor.probe_requests WHERE run_id = $6 AND id = $7",
+         VALUES ($1, $2, $3, $4::neoraptor.idempotency_outcome, \
+                 $5::neoraptor.idempotency_rejection_code, $6, $7, $8, $9, now())",
     )
     .bind(Uuid::now_v7())
     .bind(request.operator_id)

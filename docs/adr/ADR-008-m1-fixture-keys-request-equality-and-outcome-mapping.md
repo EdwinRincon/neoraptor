@@ -25,8 +25,9 @@ invalid key fails structural validation, before policy evaluation or persistence
 
 Compare the complete normalized value by exact field equality: `schema_version`,
 `fixture_key`, `method`, and `fixed_path`. This compares typed values, so no byte
-encoding is defined, and no request digest is stored. Any mismatch on an
-idempotency key fails closed.
+encoding is defined, and no request digest is stored. An idempotency key compares
+run and request IDs instead, because a stored request cannot change
+([ADR-028](ADR-028-data-formats.md#schema-changes)). Any mismatch fails closed.
 
 Approval stays bound to the exact request identity. Equal content or the same run
 does not establish approval, and a changed value needs a new request, evaluation,
@@ -51,21 +52,11 @@ The recording rules are in the
 
 ## Consequences
 
-- Fixture keys can be validated identically everywhere, at the cost of rejecting
-  Unicode and other punctuation.
-- Comparison has no serialization or digest-version dependency, but the full
-  normalized value must be stored.
-- Neither equality nor a digest would establish provenance or integrity.
-
-## Alternatives considered
-
-- **Arbitrary UTF-8 keys:** leaves canonical syntax unresolved for storage and
-  the API.
-- **A versioned request digest:** needs an encoding, algorithm, version, and
-  collision handling that a four-field value does not justify.
-- **Mapping `NotStarted` to `unknown` or `not_established`:** loses the known fact
-  that execution did not start.
-- **Authoritative projections:** conflicts with [ADR-001](ADR-001-event-sourcing.md).
+- Fixture keys are validated identically everywhere. Unicode names belong in a display
+  label, not in the key.
+- Comparison does not depend on serialization. It uses the typed columns, so no second
+  copy of the request is needed ([ADR-028](ADR-028-data-formats.md#schema-changes)).
+- Equality says nothing about who created a value; the approval record does.
 
 ## References
 

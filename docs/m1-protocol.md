@@ -227,8 +227,8 @@ untrusted worker output). Each gets only the grants in the table below.
 
 **Append-only tables.** No role has `UPDATE` or `DELETE` on `run_events`,
 `scope_policies`, `probe_requests`, `approvals`, `policy_revocations`,
-`fixture_config_revisions`, `execution_config_revisions`, `start_idempotency`,
-`broker_instances`, `attempt_observations`, `artifact_event_links`, or
+`fixture_config_revisions`, `execution_config_revisions`, `resource_limits`,
+`start_idempotency`, `broker_instances`, `attempt_observations`, `artifact_event_links`, or
 `artifact_cleanup_log`.
 
 **Actor binding.** A `SECURITY INVOKER` trigger limits which `actor` each role may
@@ -269,6 +269,7 @@ artifact, so they cannot race finalization.
 | `operators` | SELECT | — | — |
 | `fixture_config_revisions` | SELECT, INSERT | SELECT | — |
 | `execution_config_revisions` | SELECT, INSERT | SELECT | — |
+| `resource_limits` | SELECT, INSERT | SELECT | — |
 | `deployment_identity` | SELECT | — | — |
 | `runs` | SELECT, INSERT | SELECT | SELECT |
 | `scope_policies` | SELECT, INSERT | SELECT | — |
@@ -375,9 +376,10 @@ The decisions behind this section are in
 [ADR-024](adr/ADR-024-recorded-authorization-decisions.md).
 
 **Key scope.** A key is 1 to 128 bytes and is scoped to
-`(operator_id, operation, idempotency_key)`. A lookup compares the `run_id`, the
-`request_id`, and the complete normalized value exactly; reuse for a different
-run or request is a mismatch even when the value is identical. Keys and their
+`(operator_id, operation, idempotency_key)`. A lookup compares the `run_id` and the
+`request_id`. A stored request never changes, so the same identifiers mean the same
+content; reuse for a different run or request is a mismatch even when the content is
+identical. Keys and their
 results are kept for the deployment lifetime and are never reused.
 
 **Operator status.** The API authenticates the caller. Admission then requires
@@ -423,7 +425,7 @@ run serialize and the later one re-reads state.
 
 | Submission | Result and side effects |
 |---|---|
-| Same key, same run, request, and value | The original stored result, even if the slot or budget has since changed. |
+| Same key, same run and request | The original stored result, even if the slot or budget has since changed. |
 | Same key, any difference | `Conflict`; the original record is unchanged. |
 | New key, policy denied | The denial; appends `policy_evaluated` (`denied`) if it is the first identical one. |
 | New key, run not eligible | Stores `Rejected(run_not_eligible)`; appends no event. |
@@ -446,11 +448,12 @@ the run's `run_capture_accounting` row, with `capture_limit` set to the per-run 
 and both counters at zero. Admission only reads it; a missing row or non-positive
 limit fails closed.
 
-**Resource limits.** A stored limit document is a JSON object with exactly these
-integer keys: `execution_runtime_ms`, `connect_timeout_ms`,
+**Resource limits.** Configurations, policies, and approvals each reference one
+immutable `resource_limits` row with these required integer columns:
+`execution_runtime_ms`, `connect_timeout_ms`,
 `response_header_bytes`, `artifact_capture_bytes`, `run_capture_bytes`,
 `worker_memory_bytes`, `worker_cpu_cores`, `worker_processes`, and
-`writable_temp_bytes`. A missing or unknown key fails closed.
+`writable_temp_bytes`. Check constraints refuse an invalid value when it is written.
 
 ## Idempotency, claims, launch, and revocation ordering
 
@@ -459,12 +462,11 @@ the fixture and execution configuration revisions selected by that policy, and
 approved resource limits that satisfy the policy and execution-configuration
 ceilings. An attempt must reference the same request as its approval. An
 accepted idempotency result references that consistent request, approval, and
-attempt, its normalized data equals the referenced immutable request data, and
-it has no rejection code; busy and rejected results have null approval/attempt,
+attempt, and it has no rejection code; busy and rejected results have null approval/attempt,
 busy has no rejection code, and rejected has `run_not_eligible` or the
 defensive `capture_budget_exhausted`. Enforce these with composite unique and
-foreign keys and CHECK/transaction rules; normalized-value or run-ID equality
-alone does not establish exact approval.
+foreign keys and CHECK/transaction rules; equal content or run ID alone does not
+establish exact approval.
 
 **Policy revision creation and supersession (Proposed).** Neither path exists
 yet. When they are written:

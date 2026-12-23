@@ -154,6 +154,43 @@ pub async fn seed_run(
     id
 }
 
+/// Valid limits, by `resource_limits` column.
+pub const LIMITS: [(&str, i64); 9] = [
+    ("execution_runtime_ms", 30_000),
+    ("connect_timeout_ms", 5_000),
+    ("response_header_bytes", 16_384),
+    ("artifact_capture_bytes", 1_048_576),
+    ("run_capture_bytes", 4_194_304),
+    ("worker_memory_bytes", 268_435_456),
+    ("worker_cpu_cores", 1),
+    ("worker_processes", 16),
+    ("writable_temp_bytes", 1_048_576),
+];
+
+/// Stores [`LIMITS`] with `overrides` applied by column; `None` is NULL.
+pub async fn insert_limits(
+    pool: &PgPool,
+    overrides: &[(&str, Option<i64>)],
+) -> Result<Uuid, sqlx::Error> {
+    let columns = LIMITS.map(|(column, _)| column).join(", ");
+    let sql = format!(
+        "INSERT INTO neoraptor.resource_limits (id, {columns}) \
+         VALUES ($1, $2::bigint, $3::bigint, $4::bigint, $5::bigint, $6::bigint, $7::bigint, \
+                 $8::bigint, $9::bigint, $10::bigint)"
+    );
+    let id = Uuid::now_v7();
+    let mut query = sqlx::query(&sql).bind(id);
+    for (column, default) in LIMITS {
+        let value = overrides
+            .iter()
+            .find(|(name, _)| *name == column)
+            .map_or(Some(default), |(_, value)| *value);
+        query = query.bind(value);
+    }
+    query.execute(pool).await?;
+    Ok(id)
+}
+
 /// Every identifier needed to reach a legitimate `execution_attempts` row,
 /// chained through the composite foreign keys the migration enforces
 /// (probe_requests -> approvals -> execution_attempts, with approvals also
@@ -167,6 +204,7 @@ pub struct AttemptChain {
 }
 
 pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) -> AttemptChain {
+    let limits_id = insert_limits(&env.control, &[]).await.expect("seed limits");
     let fixture_config_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.fixture_config_revisions \
@@ -185,11 +223,12 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     sqlx::query(
         "INSERT INTO neoraptor.execution_config_revisions \
          (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
-          resource_limits, config_digest, created_by, created_at) \
-         VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', '{}'::jsonb, $3, $4, now())",
+          resource_limits_id, config_digest, created_by, created_at) \
+         VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', $3, $4, $5, now())",
     )
     .bind(execution_config_id)
     .bind(rand_revision())
+    .bind(limits_id)
     .bind(Uuid::now_v7().to_string())
     .bind(operator_id)
     .execute(&env.control)
@@ -200,13 +239,14 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     sqlx::query(
         "INSERT INTO neoraptor.scope_policies \
          (id, run_id, revision, fixture_config_revision_id, execution_config_revision_id, \
-          policy_document, valid_from, valid_until, created_by, created_at) \
-         VALUES ($1, $2, 1, $3, $4, '{}'::jsonb, now() - interval '1 minute', now() + interval '1 hour', $5, now())",
+          resource_limits_id, valid_from, valid_until, created_by, created_at) \
+         VALUES ($1, $2, 1, $3, $4, $5, now() - interval '1 minute', now() + interval '1 hour', $6, now())",
     )
     .bind(policy_id)
     .bind(run_id)
     .bind(fixture_config_id)
     .bind(execution_config_id)
+    .bind(limits_id)
     .bind(operator_id)
     .execute(&env.control)
     .await
@@ -215,8 +255,8 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     let request_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.probe_requests \
-         (id, run_id, schema_version, fixture_key, normalized_request_data, created_by, created_at) \
-         VALUES ($1, $2, 1, 'fixture', '{}'::jsonb, $3, now())",
+         (id, run_id, schema_version, fixture_key, created_by, created_at) \
+         VALUES ($1, $2, 1, 'fixture', $3, now())",
     )
     .bind(request_id)
     .bind(run_id)
@@ -229,8 +269,8 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     sqlx::query(
         "INSERT INTO neoraptor.approvals \
          (id, run_id, request_id, policy_revision_id, fixture_config_revision_id, \
-          execution_config_revision_id, operator_id, approved_at, resource_limits) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now(), '{}'::jsonb)",
+          execution_config_revision_id, operator_id, approved_at, resource_limits_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8)",
     )
     .bind(approval_id)
     .bind(run_id)
@@ -239,6 +279,7 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     .bind(fixture_config_id)
     .bind(execution_config_id)
     .bind(operator_id)
+    .bind(limits_id)
     .execute(&env.control)
     .await
     .expect("seed approval");

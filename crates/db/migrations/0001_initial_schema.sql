@@ -101,13 +101,28 @@ CREATE TABLE neoraptor.fixture_config_revisions (
   created_at    TIMESTAMPTZ NOT NULL
 );
 
+-- The checks match ResourceLimits::try_new in src/domain.rs.
+CREATE TABLE neoraptor.resource_limits (
+  id                     UUID PRIMARY KEY,
+  execution_runtime_ms   BIGINT NOT NULL CHECK (execution_runtime_ms > 0),
+  connect_timeout_ms     BIGINT NOT NULL CHECK (connect_timeout_ms > 0),
+  response_header_bytes  BIGINT NOT NULL CHECK (response_header_bytes >= 0),
+  artifact_capture_bytes BIGINT NOT NULL CHECK (artifact_capture_bytes >= 0),
+  run_capture_bytes      BIGINT NOT NULL CHECK (run_capture_bytes >= 0),
+  worker_memory_bytes    BIGINT NOT NULL CHECK (worker_memory_bytes > 0),
+  worker_cpu_cores       INTEGER NOT NULL CHECK (worker_cpu_cores > 0),
+  worker_processes       INTEGER NOT NULL CHECK (worker_processes > 0),
+  writable_temp_bytes    BIGINT NOT NULL CHECK (writable_temp_bytes >= 0),
+  CHECK (connect_timeout_ms <= execution_runtime_ms)
+);
+
 CREATE TABLE neoraptor.execution_config_revisions (
   id                   UUID PRIMARY KEY,
   revision             INTEGER NOT NULL UNIQUE,
   worker_image_digest  TEXT NOT NULL,
   fixture_image_digest TEXT NOT NULL,
   firewall_profile     TEXT NOT NULL,
-  resource_limits      JSONB NOT NULL,
+  resource_limits_id   UUID NOT NULL REFERENCES neoraptor.resource_limits (id),
   config_digest        TEXT NOT NULL UNIQUE,
   created_by           UUID NOT NULL REFERENCES neoraptor.operators (id),
   created_at           TIMESTAMPTZ NOT NULL
@@ -139,7 +154,7 @@ CREATE TABLE neoraptor.scope_policies (
   revision                      INTEGER NOT NULL,
   fixture_config_revision_id    UUID NOT NULL REFERENCES neoraptor.fixture_config_revisions (id),
   execution_config_revision_id  UUID NOT NULL REFERENCES neoraptor.execution_config_revisions (id),
-  policy_document               JSONB NOT NULL,
+  resource_limits_id            UUID NOT NULL REFERENCES neoraptor.resource_limits (id),
   valid_from                    TIMESTAMPTZ NOT NULL,
   valid_until                   TIMESTAMPTZ NOT NULL,
   created_by                    UUID NOT NULL REFERENCES neoraptor.operators (id),
@@ -158,7 +173,6 @@ CREATE TABLE neoraptor.probe_requests (
   fixture_key             TEXT NOT NULL,
   method                  TEXT NOT NULL DEFAULT 'GET',
   fixed_path              TEXT NOT NULL DEFAULT '/',
-  normalized_request_data JSONB NOT NULL,
   created_by              UUID NOT NULL REFERENCES neoraptor.operators (id),
   created_at              TIMESTAMPTZ NOT NULL,
   CONSTRAINT uniq_request_run_id UNIQUE (run_id, id)
@@ -173,7 +187,7 @@ CREATE TABLE neoraptor.approvals (
   execution_config_revision_id  UUID NOT NULL,
   operator_id                   UUID NOT NULL REFERENCES neoraptor.operators (id),
   approved_at                   TIMESTAMPTZ NOT NULL,
-  resource_limits               JSONB NOT NULL,
+  resource_limits_id            UUID NOT NULL REFERENCES neoraptor.resource_limits (id),
   CONSTRAINT uniq_approval_run_id UNIQUE (run_id, id),
   CONSTRAINT uniq_approval_exact_request UNIQUE (run_id, request_id, id)
 );
@@ -209,7 +223,6 @@ CREATE TABLE neoraptor.start_idempotency (
   operator_id             UUID NOT NULL REFERENCES neoraptor.operators (id),
   operation               TEXT NOT NULL DEFAULT 'start',
   idempotency_key         TEXT NOT NULL,
-  normalized_request_data JSONB NOT NULL,
   outcome                 neoraptor.idempotency_outcome NOT NULL,
   rejection_code          neoraptor.idempotency_rejection_code,
   run_id                  UUID NOT NULL REFERENCES neoraptor.runs (id),
@@ -390,7 +403,9 @@ CREATE TABLE neoraptor.evidence_artifacts (
   reserved_bytes       BIGINT NOT NULL,
   retained_bytes       BIGINT NOT NULL,
   content_type         TEXT NOT NULL,
-  response_metadata    JSONB NOT NULL,
+  http_status          INTEGER NOT NULL CHECK (http_status BETWEEN 100 AND 599),
+  -- As declared by the response; NULL when it declared none.
+  content_length       BIGINT CHECK (content_length >= 0),
   retained_digest      TEXT,
   created_at           TIMESTAMPTZ NOT NULL,
   finalized_at         TIMESTAMPTZ,
@@ -739,6 +754,9 @@ GRANT SELECT ON neoraptor.operators TO neoraptor_control;
 GRANT SELECT, INSERT ON neoraptor.fixture_config_revisions TO neoraptor_control;
 GRANT SELECT ON neoraptor.fixture_config_revisions TO neoraptor_broker;
 
+GRANT SELECT, INSERT ON neoraptor.resource_limits TO neoraptor_control;
+GRANT SELECT ON neoraptor.resource_limits TO neoraptor_broker;
+
 GRANT SELECT, INSERT ON neoraptor.execution_config_revisions TO neoraptor_control;
 GRANT SELECT ON neoraptor.execution_config_revisions TO neoraptor_broker;
 
@@ -805,6 +823,7 @@ REVOKE UPDATE, DELETE ON
   neoraptor.policy_revocations,
   neoraptor.fixture_config_revisions,
   neoraptor.execution_config_revisions,
+  neoraptor.resource_limits,
   neoraptor.start_idempotency,
   neoraptor.broker_instances,
   neoraptor.attempt_observations,

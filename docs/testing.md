@@ -25,8 +25,8 @@ is not evidence that a test exists.
 - Precedence of `run_not_eligible`, `Busy`, and capture budget. A `Busy` start
   leaves the run eligible under a new key.
 - One attempt per run, including under concurrent starts.
-- Key reuse: an identical request returns the original result; a different run,
-  request, or value conflicts; concurrent first use commits one result; recovery
+- Key reuse: an identical request returns the original result; a different run
+  or request conflicts; concurrent first use commits one result; recovery
   after a lost acknowledgement and after restart.
 - Recorded decisions: one `allowed` event per accepted admission, referencing its
   attempt; the first of identical denials recorded and repeats not; a denial

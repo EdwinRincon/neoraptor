@@ -14,8 +14,8 @@ left open how that rejection survives retries and how it differs from `busy`.
 - Store `accepted`, `busy`, and `rejected` results in one `start_idempotency`
   record scoped to the operator and operation.
 - Authenticate and validate the request before looking up the key. Compare the
-  run, the request, and the normalized value exactly
-  ([ADR-008](ADR-008-m1-fixture-keys-request-equality-and-outcome-mapping.md)).
+  run and request identifiers; a stored request never changes, so they stand for its
+  content ([ADR-028](ADR-028-data-formats.md#schema-changes)).
 - `rejected` has two codes. `run_not_eligible` means the run is not `Created` or
   already has an attempt, and is checked before the slot.
   `capture_budget_exhausted` is defensive in M1 and kept for a future
