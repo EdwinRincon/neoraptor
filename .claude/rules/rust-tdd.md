@@ -45,6 +45,23 @@ Wait for explicit approval before creating or modifying implementation code.
 - Keep error variants specific enough to identify the failed invariant.
 - Do not use equality checks as authorization, integrity, or security checks.
 
+## Clean code and SOLID
+
+- One reason to change: a function does one thing, and a module owns one concept. Split a function when its steps need comments to follow.
+- Name things after the domain model. Comments explain why, not what.
+- Keep domain code free of I/O. Database, clock, network, and process access stay at the edges and are passed in.
+- Extend a closed set with an enum and an exhaustive `match`, without a wildcard arm. Add a trait only when two real implementations exist.
+- Keep traits small, and make every implementation honor the same documented contract.
+- Remove duplication of knowledge, not code that only looks similar.
+
+## Performance
+
+- Correct and clear first. Choose a suitable algorithm and data structure up front; optimize further only from a measurement.
+- State the time and memory cost (Big O) in the proposal when input size is controlled by a caller, a target, or stored history.
+- Bound every input, queue, buffer, page, and retry. Stream large data instead of collecting it.
+- Avoid nested scans over growing data and one query per row. A query on a growing table needs a limit and a supporting index; check it with `EXPLAIN`.
+- Hold locks and transactions for as little work as possible.
+
 ## Verification
 
 After implementation, run:

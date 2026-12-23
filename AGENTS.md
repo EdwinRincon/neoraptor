@@ -8,6 +8,8 @@
 - Distinguish proposed, implemented, and tested behavior. Make claims only from repository evidence; never infer completion from conversation memory.
 - Validate only what can actually be validated, then update [status](docs/plan/STATUS.md) with evidence and unresolved blockers.
 - Recommend the next eligible task. Do not autonomously skip gates or begin the next milestone.
+- Before starting work in a milestone, read the decisions listed for it under [Read before starting](docs/plan/INDEX.md#roadmap-overview), and name in your proposal the ones that apply.
+- Before adding an API endpoint or a screen that needs one, write and review its contract first ([ADR-019](docs/adr/ADR-019-api-first-integration-surface.md)).
 - For docs under docs/, README.md, or ADRs, use the `project-docs` skill.
 - For Rust implementation work, follow `.claude/rules/rust-tdd.md`.
 

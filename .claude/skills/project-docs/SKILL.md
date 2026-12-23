@@ -1,36 +1,58 @@
 ---
 name: project-docs
-description: Create or update project documentation in docs/, README.md, or docs/adr/. Use when writing or editing Markdown documentation, README files, technical contracts, plans, status notes, or architecture decision records.
+description: Create, update, or review project documentation. Use when editing docs/, README.md, ADRs, plans, status evidence, or crates/db/schema.dbml notes, and after a code change that makes any of them inaccurate.
 ---
 
-Read `.claude/rules/docs.md` before making any documentation change. Follow it exactly.
+Follow `.claude/rules/docs.md`. This skill is the procedure; that file is the rules.
 
-1. Identify the owning document before writing:
-   - Product direction: `docs/product.md`
-   - Milestones and gates: `docs/plan/INDEX.md`
-   - Status and evidence: `docs/plan/STATUS.md`
-   - Technical contracts: `docs/*.md`
-   - Decisions: `docs/adr/`; maintain the index in `docs/adr/README.md`
+## 1. Find the owner
 
-2. Search existing documentation for coverage of the change. Update the existing section rather than creating a duplicate one.
+The documentation table in `README.md` lists every document and its scope. Search
+for the concept first. If it is already covered, edit it there.
 
-3. Do not create a new documentation file unless the user explicitly asks for one. Exception: create a new ADR when recording a new decision that requires one.
+| Change | Owner |
+|---|---|
+| Who it is for, and why | `docs/product.md` |
+| What a milestone permits or requires | `docs/plan/INDEX.md` |
+| What works, evidence, open items | `docs/plan/STATUS.md` |
+| Current technical rules | The matching `docs/*.md` contract |
+| Why a choice was made, and what was rejected | `docs/adr/` |
 
-4. Use exactly these states:
-   - `Proposed`: design or plan exists; implementation does not.
-   - `Implemented`: the relevant code exists.
-   - `Tested`: a command was run and passed.
+Create a file only for a new ADR or when the user asks for one.
 
-5. For status entries, record:
-   - The exact verification command.
-   - The observed result, including a passing summary or relevant output.
-   - Replace stale evidence rather than appending duplicate entries.
+## 2. Check the facts
 
-6. For ADRs, follow the format of existing ADRs. When an ADR’s status or implementation state changes, update its corresponding row in `docs/adr/README.md`.
+Read the code, migration, or command output behind each claim. Do not rely on an
+older document or the conversation. For external facts, such as versions,
+licenses, laws, or platform rules, use the primary source and link it.
 
-7. Before finishing:
-   - Run `git diff --check` and resolve any reported whitespace errors.
-   - Verify every changed relative link resolves to an existing file.
-   - Confirm the documentation describes only implemented behavior, except content explicitly marked `Proposed`.
+## 3. Write
 
-8. In the final message, list each changed documentation file and summarize its change in one line. Do not include line counts unless the user asks for them.
+- Lead with what the reader needs. Give the reason for a decision, not a
+  description of obvious code.
+- Use short sentences, common words, and one idea per bullet. Use a table for
+  comparisons.
+- Cut any sentence that helps nobody complete a task or understand a decision.
+- Before deleting text, check that each requirement in it exists in its owner.
+  Move it there first if it does not.
+
+**ADRs** use: Status, Context, Decision, Consequences, Alternatives considered,
+References. Status is Proposed until the user accepts it. Do not put
+implementation evidence in an ADR. A new or changed ADR also needs its row in
+`docs/adr/README.md` and, if it binds a milestone, its entry under "Read before
+starting" in `docs/plan/INDEX.md`.
+
+## 4. Verify
+
+```sh
+python3 .claude/skills/project-docs/check_links.py
+git diff --check
+```
+
+Fix every reported link or anchor. Then reread the diff and confirm that anything
+not in the code is marked `Proposed`.
+
+## 5. Report
+
+List each changed document with one line on what changed. Name any requirement you
+removed, and any claim you could not verify.
