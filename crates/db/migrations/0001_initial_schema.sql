@@ -73,7 +73,7 @@ CREATE TYPE neoraptor.event_kind AS ENUM (
   'execution_claimed', 'launch_authorized', 'launch_denied', 'worker_created',
   'worker_started', 'observation_recorded', 'capture_incomplete',
   'cancellation_requested', 'worker_stopped', 'launch_failed',
-  'attempt_outcome_recorded', 'attempt_interrupted', 'run_aborted',
+  'attempt_outcome_recorded', 'run_aborted', 'capture_closed_unverified',
   'execution_reconciliation_recorded', 'accounting_reconciliation_recorded',
   'artifact_cleanup_reconciliation_recorded', 'artifact_finalized'
 );
@@ -299,20 +299,20 @@ CREATE TABLE neoraptor.run_events (
   CONSTRAINT uniq_run_event_sequence UNIQUE (run_id, event_sequence),
   CONSTRAINT uniq_run_event_id UNIQUE (run_id, id),
   CHECK (
-    kind NOT IN ('run_created', 'approval_recorded', 'policy_revoked', 'run_aborted')
+    kind NOT IN ('run_created', 'approval_recorded', 'policy_revoked', 'run_aborted',
+                 'capture_closed_unverified')
     OR (actor = 'operator' AND actor_operator_id IS NOT NULL)
   ),
   CHECK (kind <> 'cancellation_requested' OR actor <> 'worker_report'),
-  -- Event-kind ownership (docs/domain-model.md#event-ownership). Kinds not
-  -- named here have no documented owner yet and are constrained only by the
-  -- actor-kind trigger.
+  -- Event-kind ownership (docs/domain-model.md#event-ownership).
   CONSTRAINT run_events_broker_kinds CHECK (
     kind NOT IN ('execution_claimed', 'launch_authorized', 'launch_denied',
                  'worker_created', 'worker_started', 'worker_stopped', 'launch_failed')
     OR actor = 'broker'
   ),
   CONSTRAINT run_events_control_service_kinds CHECK (
-    kind NOT IN ('policy_evaluated', 'attempt_prepared', 'dispatch_intent', 'start_busy')
+    kind NOT IN ('request_proposed', 'policy_evaluated', 'attempt_prepared', 'dispatch_intent',
+                 'start_busy')
     OR actor = 'control_service'
   ),
   CONSTRAINT run_events_outcome_kinds CHECK (
@@ -371,6 +371,9 @@ CREATE INDEX idx_run_event_time ON neoraptor.run_events (run_id, recorded_at);
 CREATE UNIQUE INDEX uniq_run_event_denial ON neoraptor.run_events
   (run_id, (payload ->> 'approval_id'), (payload ->> 'requested_by'), (payload ->> 'reason'))
   WHERE kind = 'policy_evaluated' AND payload ->> 'decision' = 'denied';
+-- A run's capture closes once. Also serves the capture_open triggers.
+CREATE UNIQUE INDEX uniq_run_event_capture_closure ON neoraptor.run_events (run_id)
+  WHERE kind = 'capture_closed_unverified';
 
 CREATE TABLE neoraptor.run_projections (
   run_id              UUID PRIMARY KEY REFERENCES neoraptor.runs (id),
@@ -567,6 +570,64 @@ CREATE TRIGGER run_events_actor_kind_binding
   BEFORE INSERT ON neoraptor.run_events
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.enforce_run_events_actor_kind();
+
+-- Closed capture: once an operator closes a run's capture, nothing more is
+-- captured for it. Both functions take lock class 5 (run capture,
+-- docs/m1-protocol.md), so a write and a closure never overlap. Callers take
+-- the lock first, before any row; retaking it here is then free.
+CREATE FUNCTION neoraptor.lock_run_capture_for_closure()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(5, hashtext(NEW.run_id::text));
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER run_events_capture_closure_lock
+  BEFORE INSERT ON neoraptor.run_events
+  FOR EACH ROW
+  WHEN (NEW.kind = 'capture_closed_unverified')
+  EXECUTE FUNCTION neoraptor.lock_run_capture_for_closure();
+
+CREATE FUNCTION neoraptor.reject_write_when_capture_closed()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(5, hashtext(NEW.run_id::text));
+  -- A separate statement, so it sees a closure committed during the wait.
+  IF EXISTS (
+    SELECT 1 FROM neoraptor.run_events
+    WHERE run_id = NEW.run_id AND kind = 'capture_closed_unverified'
+  ) THEN
+    RAISE EXCEPTION 'run % capture is closed', NEW.run_id
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+-- DELETE stays possible, so staging data can still be cleaned up. Triggers
+-- fire in name order: capture_open must sort before the triggers that lock
+-- the parent artifact row.
+CREATE TRIGGER run_capture_accounting_capture_open
+  BEFORE UPDATE ON neoraptor.run_capture_accounting
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.reject_write_when_capture_closed();
+
+CREATE TRIGGER evidence_artifacts_capture_open
+  BEFORE INSERT OR UPDATE ON neoraptor.evidence_artifacts
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.reject_write_when_capture_closed();
+
+CREATE TRIGGER artifact_chunks_capture_open
+  BEFORE INSERT ON neoraptor.artifact_chunks
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.reject_write_when_capture_closed();
 
 -- Finalized-row immutability: evidence_artifacts.
 CREATE FUNCTION neoraptor.reject_finalized_artifact_change()

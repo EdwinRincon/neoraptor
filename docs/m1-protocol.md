@@ -313,7 +313,7 @@ but never return to an earlier one.
 | 2 | The scoped `start_idempotency` key, through its unique constraint |
 | 3 | Run authorization: policy and revocation (advisory, by run) |
 | 4 | Attempt, claim, and broker-incarnation rows |
-| 5 | Per-run capture-accounting row |
+| 5 | Run capture: accounting, and closing the run's capture (advisory, by run) |
 | 6 | Artifact and chunk rows |
 | 7 | Run event append (advisory, by run) |
 
@@ -663,10 +663,48 @@ reconciliation (see the replay rule).
 
 If accounting disagrees and the evidence cannot establish safe totals, do not
 expose or finalize unverifiable staging data, create reservations, release the
-slot, or re-enable dispatch. Surface the inconsistency for operator
-reconciliation and keep capture and dispatch disabled until the state is
-consistent. Orphaned chunks without a trustworthy artifact/accounting
+slot, or re-enable dispatch. Surface the inconsistency, and keep capture and
+dispatch disabled until the state is consistent or an operator closes the run's
+capture. Orphaned chunks without a trustworthy artifact/accounting
 association are not automatically deleted.
+
+#### Closing a run's capture
+
+**Partly implemented.** The database enforces who may close a run's capture, that it
+happens once, and that nothing is captured afterwards. The operator command and the
+conditions it checks are `Proposed`. Decided in
+[ADR-023](adr/ADR-023-event-ownership-and-scoped-reconciliation.md#closing-a-runs-capture).
+Nobody can correct counters whose true values are unknown, so an operator may only
+stop that run from capturing anything more.
+
+The control service appends one `capture_closed_unverified` event, with
+`actor = operator` and `actor_operator_id` set. Its transaction takes the operator
+status, run capture, and run append locks, and is refused unless:
+
+- the operator is active;
+- the broker has recorded the worker stopped or absent, and no capture owner can
+  resume;
+- recovery has found an accounting mismatch that it could not reconcile;
+- the run has no earlier `capture_closed_unverified` event (a unique index enforces
+  this).
+
+The payload holds the counters as found, the totals recomputed from artifact records,
+the affected artifact IDs, and a reason code. It holds no artifact bytes.
+
+After it commits:
+
+- **No more capture.** Every reservation, chunk write, and finalization takes the run
+  capture lock (class 5) before any artifact row, and fails if the event exists.
+  Database triggers take the same lock and enforce the same rule.
+- **Counters stay as they were.** The run's whole `capture_limit` counts as used, and
+  recovery no longer compares or changes its accounting.
+- **Evidence stays honest.** Unverifiable staging is never shown as evidence.
+  Finalized artifacts keep their digests and stay readable. If the attempt has no
+  observation, ingestion records `Unavailable(reason)` without changing a counter.
+- **The slot can be released.** The accounting and the reservation count as resolved.
+  Every other [slot release](#broker-transition-contract) condition still applies.
+- **Nothing else changes.** The event sets no execution outcome or run state, and does
+  not permit another attempt.
 
 Remove abandoned staging chunks only in bounded cleanup transactions. Each
 successful one atomically records an `artifact_cleanup_reconciliation_recorded`
@@ -753,7 +791,7 @@ established.
 | Crash before container creation | Intent/claim/authorization may exist | No worker if absence is established | Inspect ownership and Docker inventory; record launch failure, or unknown if uncertain | After ownership and cleanup reconciliation |
 | Crash after creation, or after start before acknowledgement | Durable worker identity; container ID may be missing | Worker may contact fixture | Reconcile by trusted identifiers; stop survivor; preserve unknown outcome | No until stop/cleanup is established |
 | Persistence failure during capture | Prior accepted facts only; failure may be unpersistable | Worker may already have contacted fixture | Stop dispatch; cancel active work; bounded stream cleanup; preserve known facts and uncertainty | No until persistence and recovery are healthy |
-| Run capture accounting disagrees with artifacts | Counters, staging, or finalized records disagree | None authorized | Stop new reservations; do not expose unverifiable staging; reconcile verified totals with an attributed event or surface the discrepancy | No until consistent; slot not released while unresolved |
+| Run capture accounting disagrees with artifacts | Counters, staging, or finalized records disagree | None authorized | Stop new reservations; do not expose unverifiable staging; reconcile verified totals with an attributed event; otherwise an operator may [close the run's capture](#closing-a-runs-capture) | No until consistent or closed; slot not released while unresolved |
 | Capture cap exceeded | Retained bytes up to cap | Request may have completed or been interrupted | Retain no excess; mark incomplete; terminate and clean stream boundedly | After worker stop and cleanup |
 | Policy expiry/revocation | Approval/revocation and authorization-ordering facts as committed | Effects before cancellation may exist | Before launch deny; after authorization cancel and stop boundedly | Only after current policy and slot are valid |
 | Artifact finalization interrupted | Staging chunks; no finalization link unless the final transaction committed | Outcome independent | Verify chunks, count, reservation, digest; atomically finalize verified bytes as incomplete(reason) or record unavailable(reason) without an artifact; clean orphans boundedly | After artifact and attempt reconciliation |
