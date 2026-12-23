@@ -1,13 +1,13 @@
 //! Admission and start idempotency (docs/m1-protocol.md).
 
-use crate::authorization::authorize;
+use crate::authorization::{Denial, Evaluation, authorize};
 use crate::events::{NewEvent, current_revision, insert_event};
 use crate::locks::{LockClass, lock, lock_operator_status};
 use neoraptor::domain::{
     AdmissionOutcome, AdmissionRejection, AuthorizationDenial, CaptureBudget, ExecutionSlotState,
     RunEligibility, decide_admission,
 };
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::time::SystemTime;
 use uuid::Uuid;
 
@@ -86,10 +86,13 @@ impl From<sqlx::Error> for StartError {
 
 /// Resolves `request` to one durable result in one transaction. The caller has
 /// already authenticated `operator_id`; this checks that it is still active.
+///
+/// A policy denial is an error that consumes no key; it is recorded before it
+/// is returned (docs/adr/ADR-024-recorded-authorization-decisions.md).
 pub async fn start_run(
     pool: &PgPool,
     request: &StartRequest<'_>,
-    evaluated_at: SystemTime,
+    clock: fn() -> SystemTime,
 ) -> Result<StartResult, StartError> {
     if !(1..=MAX_IDEMPOTENCY_KEY_BYTES).contains(&request.idempotency_key.len()) {
         return Err(StartError::InvalidKey);
@@ -103,35 +106,50 @@ pub async fn start_run(
     }
 
     lock(&mut tx, LockClass::RunAuthorization, Some(request.run_id)).await?;
-    let policy_id = authorize(&mut tx, request, evaluated_at).await?;
-    let budget = capture_budget(&mut tx, request.run_id).await?;
-
     lock(&mut tx, LockClass::RunAppend, Some(request.run_id)).await?;
+    // Read the clock only after the last lock: a policy may expire during any
+    // wait before this point.
+    let evaluation = authorize(&mut tx, request, clock()).await?;
+    if let Err(denial) = evaluation.verdict {
+        if !denial_recorded(&mut tx, request, denial).await? {
+            record_decision(&mut tx, request, &evaluation, None).await?;
+            commit(tx).await?;
+        }
+        return Err(denial.into());
+    }
+    let policy_id = evaluation.policy_id;
+
+    let budget = capture_budget(&mut tx, request.run_id).await?;
     let eligibility = run_eligibility(&mut tx, request.run_id).await?;
     let slot = slot_state(&mut tx).await?;
 
     let result = match decide_admission(eligibility, slot, budget) {
         AdmissionOutcome::Accepted => {
             let attempt_id = reserve_attempt(&mut tx, request).await?;
+            record_decision(&mut tx, request, &evaluation, Some(attempt_id)).await?;
             for kind in ["attempt_prepared", "dispatch_intent"] {
-                record_event(&mut tx, request, policy_id, kind, Some(attempt_id)).await?;
+                record_event(&mut tx, request, policy_id, kind, Some(attempt_id), "{}").await?;
             }
             StartResult::Accepted { attempt_id }
         }
         AdmissionOutcome::Busy => {
-            record_event(&mut tx, request, policy_id, "start_busy", None).await?;
+            record_event(&mut tx, request, policy_id, "start_busy", None, "{}").await?;
             StartResult::Busy
         }
         AdmissionOutcome::Rejected(reason) => StartResult::Rejected(reason),
     };
     store_result(&mut tx, request, result).await?;
 
+    commit(tx).await?;
+    Ok(result)
+}
+
+async fn commit(tx: Transaction<'_, Postgres>) -> Result<(), StartError> {
     tx.commit().await.map_err(|e| match e {
         // The server answered, so the transaction did not commit.
         sqlx::Error::Database(_) => StartError::Database(e),
         _ => StartError::Indeterminate(e),
-    })?;
-    Ok(result)
+    })
 }
 
 /// Authentication proves who is calling; whether that operator may still act
@@ -286,6 +304,61 @@ async fn reserve_attempt(
     Ok(attempt_id)
 }
 
+/// Whether an identical denial is already in the run's history. Hold the run
+/// append lock.
+async fn denial_recorded(
+    conn: &mut PgConnection,
+    request: &StartRequest<'_>,
+    denial: Denial,
+) -> Result<bool, StartError> {
+    let recorded = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM neoraptor.run_events \
+         WHERE run_id = $1 AND kind = 'policy_evaluated' AND payload ->> 'decision' = 'denied' \
+           AND payload ->> 'approval_id' = $2::text AND payload ->> 'requested_by' = $3::text \
+           AND payload ->> 'reason' = $4)",
+    )
+    .bind(request.run_id)
+    .bind(request.approval_id)
+    .bind(request.operator_id)
+    .bind(denial.reason())
+    .fetch_one(conn)
+    .await?;
+    Ok(recorded)
+}
+
+/// Appends the `policy_evaluated` event for `evaluation`. An allowed decision
+/// references the attempt it admitted. Hold the run append lock.
+async fn record_decision(
+    conn: &mut PgConnection,
+    request: &StartRequest<'_>,
+    evaluation: &Evaluation,
+    attempt_id: Option<Uuid>,
+) -> Result<(), StartError> {
+    let verdict = match evaluation.verdict {
+        Ok(()) => r#""decision":"allowed""#.to_string(),
+        Err(denial) => format!(r#""decision":"denied","reason":"{}""#, denial.reason()),
+    };
+    // Every value is a fixed code, a UUID, or an integer, so none needs
+    // escaping.
+    let payload = format!(
+        r#"{{{verdict},"approval_id":"{}","requested_by":"{}","fixture_config_revision_id":"{}","execution_config_revision_id":"{}","evaluated_at_unix_us":{}}}"#,
+        request.approval_id,
+        request.operator_id,
+        evaluation.fixture_config_id,
+        evaluation.execution_config_id,
+        evaluation.evaluated_at_us,
+    );
+    record_event(
+        conn,
+        request,
+        evaluation.policy_id,
+        "policy_evaluated",
+        attempt_id,
+        &payload,
+    )
+    .await
+}
+
 /// Appends one control-service event. Hold the run append lock.
 async fn record_event(
     conn: &mut PgConnection,
@@ -293,6 +366,7 @@ async fn record_event(
     policy_id: Uuid,
     kind: &str,
     attempt_id: Option<Uuid>,
+    payload: &str,
 ) -> Result<(), StartError> {
     let sequence = current_revision(conn, request.run_id).await? + 1;
     let event = NewEvent {
@@ -305,7 +379,7 @@ async fn record_event(
         request_id: Some(request.request_id),
         policy_revision_id: Some(policy_id),
         attempt_id,
-        payload: "{}".into(),
+        payload: payload.into(),
     };
     insert_event(conn, request.run_id, sequence, &event).await?;
     Ok(())

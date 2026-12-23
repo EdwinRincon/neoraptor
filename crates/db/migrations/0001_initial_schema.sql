@@ -299,7 +299,7 @@ CREATE TABLE neoraptor.run_events (
     OR actor = 'broker'
   ),
   CONSTRAINT run_events_control_service_kinds CHECK (
-    kind NOT IN ('attempt_prepared', 'dispatch_intent', 'start_busy')
+    kind NOT IN ('policy_evaluated', 'attempt_prepared', 'dispatch_intent', 'start_busy')
     OR actor = 'control_service'
   ),
   CONSTRAINT run_events_outcome_kinds CHECK (
@@ -324,9 +324,40 @@ CREATE TABLE neoraptor.run_events (
     OR kind IN ('artifact_finalized', 'observation_recorded', 'capture_incomplete',
                 'accounting_reconciliation_recorded',
                 'artifact_cleanup_reconciliation_recorded')
+  ),
+  -- Recorded authorization decisions (docs/adr/ADR-024). coalesce: a missing
+  -- field makes the expression NULL, which a CHECK would otherwise accept.
+  CONSTRAINT run_events_policy_evaluated_payload CHECK (
+    kind <> 'policy_evaluated'
+    OR coalesce(
+      request_id IS NOT NULL
+      AND policy_revision_id IS NOT NULL
+      AND payload - ARRAY['decision', 'reason', 'approval_id', 'requested_by',
+                          'fixture_config_revision_id', 'execution_config_revision_id',
+                          'evaluated_at_unix_us'] = '{}'::jsonb
+      AND payload ->> 'approval_id' IS NOT NULL
+      AND payload ->> 'requested_by' IS NOT NULL
+      AND payload ->> 'fixture_config_revision_id' IS NOT NULL
+      AND payload ->> 'execution_config_revision_id' IS NOT NULL
+      AND jsonb_typeof(payload -> 'evaluated_at_unix_us') = 'number'
+      AND (
+        (payload ->> 'decision' = 'allowed' AND NOT payload ? 'reason' AND attempt_id IS NOT NULL)
+        OR (payload ->> 'decision' = 'denied' AND attempt_id IS NULL
+            AND payload ->> 'reason' IN (
+              'policy_revoked', 'policy_superseded', 'policy_not_yet_valid', 'policy_expired',
+              'run_mismatch', 'request_mismatch', 'policy_revision_mismatch',
+              'fixture_config_mismatch', 'execution_config_mismatch', 'fixture_key_mismatch',
+              'resource_limits_exceeded'))
+      ),
+      false)
   )
 );
 CREATE INDEX idx_run_event_time ON neoraptor.run_events (run_id, recorded_at);
+-- Bounds denials: a caller cannot grow this append-only table by repeating a
+-- refused start.
+CREATE UNIQUE INDEX uniq_run_event_denial ON neoraptor.run_events
+  (run_id, (payload ->> 'approval_id'), (payload ->> 'requested_by'), (payload ->> 'reason'))
+  WHERE kind = 'policy_evaluated' AND payload ->> 'decision' = 'denied';
 
 CREATE TABLE neoraptor.run_projections (
   run_id              UUID PRIMARY KEY REFERENCES neoraptor.runs (id),

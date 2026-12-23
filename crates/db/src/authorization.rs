@@ -7,12 +7,73 @@ use sqlx::PgConnection;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-/// Returns the policy revision that authorizes `request` at `evaluated_at`.
+/// A completed evaluation of one stored policy revision.
+#[derive(Debug)]
+pub(crate) struct Evaluation {
+    pub policy_id: Uuid,
+    pub fixture_config_id: Uuid,
+    pub execution_config_id: Uuid,
+    /// The evaluation time, in microseconds since the Unix epoch.
+    pub evaluated_at_us: i64,
+    pub verdict: Result<(), Denial>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Denial {
+    Revoked,
+    Superseded,
+    Domain(AuthorizationDenial),
+}
+
+impl Denial {
+    /// The stored `reason` code. Listed in the payload constraint on
+    /// `run_events`.
+    pub(crate) fn reason(self) -> &'static str {
+        use ApprovalBindingError as Binding;
+        match self {
+            Self::Revoked => "policy_revoked",
+            Self::Superseded => "policy_superseded",
+            Self::Domain(AuthorizationDenial::PolicyNotYetValid) => "policy_not_yet_valid",
+            Self::Domain(AuthorizationDenial::PolicyExpired) => "policy_expired",
+            Self::Domain(AuthorizationDenial::Binding(error)) => match error {
+                Binding::RunMismatch => "run_mismatch",
+                Binding::RequestMismatch => "request_mismatch",
+                Binding::PolicyRevisionMismatch => "policy_revision_mismatch",
+                Binding::FixtureConfigRevisionMismatch => "fixture_config_mismatch",
+                Binding::ExecutionConfigRevisionMismatch => "execution_config_mismatch",
+                Binding::FixtureKeyMismatch => "fixture_key_mismatch",
+                Binding::ResourceLimitsExceeded => "resource_limits_exceeded",
+            },
+        }
+    }
+}
+
+impl From<Denial> for StartError {
+    fn from(denial: Denial) -> Self {
+        match denial {
+            Denial::Revoked => Self::Revoked,
+            Denial::Superseded => Self::PolicySuperseded,
+            Denial::Domain(denial) => Self::Denied(denial),
+        }
+    }
+}
+
+/// Evaluates `request` against its approval's policy revision at `now`. An
+/// error means no evaluation was completed; it is never a denial.
 pub(crate) async fn authorize(
     conn: &mut PgConnection,
     request: &StartRequest<'_>,
-    evaluated_at: SystemTime,
-) -> Result<Uuid, StartError> {
+    now: SystemTime,
+) -> Result<Evaluation, StartError> {
+    // The stored time is the time evaluated: both have microsecond precision,
+    // which is also the precision of the policy's validity bounds.
+    let evaluated_at_us = now
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_micros()).ok())
+        .ok_or(StartError::Inconsistent)?;
+    let evaluated_at = timestamp(evaluated_at_us)?;
+
     let (policy_id, fixture_id, execution_id, approver): (Uuid, Uuid, Uuid, Uuid) = sqlx::query_as(
         "SELECT policy_revision_id, fixture_config_revision_id, \
                     execution_config_revision_id, operator_id \
@@ -24,6 +85,13 @@ pub(crate) async fn authorize(
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(StartError::NotFound)?;
+    let evaluation = |verdict| Evaluation {
+        policy_id,
+        fixture_config_id: fixture_id,
+        execution_config_id: execution_id,
+        evaluated_at_us,
+        verdict,
+    };
 
     let revoked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM neoraptor.policy_revocations \
@@ -34,7 +102,7 @@ pub(crate) async fn authorize(
     .fetch_one(&mut *conn)
     .await?;
     if revoked {
-        return Err(StartError::Revoked);
+        return Ok(evaluation(Err(Denial::Revoked)));
     }
 
     // The current policy is the run's highest revision; an approval of any
@@ -50,7 +118,7 @@ pub(crate) async fn authorize(
     .await?
     .ok_or(StartError::Inconsistent)?;
     if !current {
-        return Err(StartError::PolicySuperseded);
+        return Ok(evaluation(Err(Denial::Superseded)));
     }
 
     let probe = load_probe_request(conn, request).await?;
@@ -79,7 +147,7 @@ pub(crate) async fn authorize(
     )
     .await?;
 
-    let approval = ApprovalBinding::try_new(
+    let approval = match ApprovalBinding::try_new(
         domain_id(request.approval_id),
         domain_id(approver),
         &probe,
@@ -87,8 +155,13 @@ pub(crate) async fn authorize(
         &fixture_config,
         &execution_config,
         approved_limits,
-    )
-    .map_err(|e| StartError::Denied(AuthorizationDenial::Binding(e)))?;
+    ) {
+        Ok(approval) => approval,
+        Err(error) => {
+            let denial = Denial::Domain(AuthorizationDenial::Binding(error));
+            return Ok(evaluation(Err(denial)));
+        }
+    };
     let decision = AuthorizationDecision::evaluate(
         AuthorizationInput {
             request: &probe,
@@ -99,10 +172,10 @@ pub(crate) async fn authorize(
         },
         evaluated_at,
     );
-    match decision.outcome() {
-        AuthorizationOutcome::Allowed => Ok(policy_id),
-        AuthorizationOutcome::Denied(denial) => Err(StartError::Denied(denial)),
-    }
+    Ok(evaluation(match decision.outcome() {
+        AuthorizationOutcome::Allowed => Ok(()),
+        AuthorizationOutcome::Denied(denial) => Err(Denial::Domain(denial)),
+    }))
 }
 
 fn domain_id<T: From<[u8; 16]>>(id: Uuid) -> T {

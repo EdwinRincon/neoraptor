@@ -657,7 +657,8 @@ pub struct AuthorizationInput<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthorizationDenial {
-    PolicyNotCurrent,
+    PolicyNotYetValid,
+    PolicyExpired,
     Binding(ApprovalBindingError),
 }
 
@@ -688,8 +689,11 @@ impl AuthorizationDecision {
 
         let outcome = match approval.validate(request, policy, fixture_config, execution_config) {
             Err(error) => AuthorizationOutcome::Denied(AuthorizationDenial::Binding(error)),
+            Ok(()) if evaluated_at < policy.valid_from => {
+                AuthorizationOutcome::Denied(AuthorizationDenial::PolicyNotYetValid)
+            }
             Ok(()) if !policy.is_valid_at(evaluated_at) => {
-                AuthorizationOutcome::Denied(AuthorizationDenial::PolicyNotCurrent)
+                AuthorizationOutcome::Denied(AuthorizationDenial::PolicyExpired)
             }
             Ok(()) => AuthorizationOutcome::Allowed,
         };

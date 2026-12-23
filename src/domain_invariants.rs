@@ -510,7 +510,18 @@ fn rejects_expired_policy_authorization() {
 
     assert_eq!(
         decision.outcome(),
-        AuthorizationOutcome::Denied(AuthorizationDenial::PolicyNotCurrent)
+        AuthorizationOutcome::Denied(AuthorizationDenial::PolicyExpired)
+    );
+}
+
+#[test]
+fn rejects_authorization_before_the_policy_is_valid() {
+    let fixture = fixture();
+    let decision = AuthorizationDecision::evaluate(authorization_input(&fixture), time(9));
+
+    assert_eq!(
+        decision.outcome(),
+        AuthorizationOutcome::Denied(AuthorizationDenial::PolicyNotYetValid)
     );
 }
 

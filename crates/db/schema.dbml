@@ -1,6 +1,6 @@
 Project Neoraptor {
   database_type: "PostgreSQL"
-  Note: "Proposed M1 schema only. No migration or database implementation exists. See docs/m1-protocol.md for transaction, privilege, recovery, and constraint requirements that DBML notes do not enforce."
+  Note: "Readable overview of the M1 schema. The enforced definition is migrations/0001_initial_schema.sql; DBML notes enforce nothing. Transactions, privileges, and recovery are in docs/m1-protocol.md."
 }
 
 Enum actor_kind {
@@ -284,9 +284,10 @@ Table execution_attempts {
     (run_id, id) [unique, name: "uniq_attempt_run_id"]
     (run_id, request_id, approval_id, id) [unique, name: "uniq_attempt_approval_binding"]
     (run_id, attempt_number) [unique, name: "uniq_attempt_run_number"]
+    run_id [unique, name: "uniq_attempt_one_per_run"]
   }
 
-  Note: "The composite approval reference must authorize this exact request identity; normalized-value equality or sharing its run is not sufficient. Authoritative lifecycle/outcome facts remain events. M1 allows one attempt per run: the migration must also enforce a unique constraint on run_id (attempt_number is retained for a future multi-attempt design), and a second attempt for a run is rejected. A manual retry is a new run with a separately approved request and its own attempt."
+  Note: "The composite approval reference must authorize this exact request identity; normalized-value equality or sharing its run is not sufficient. Authoritative lifecycle/outcome facts remain events. M1 allows one attempt per run; attempt_number is retained for a future multi-attempt design."
 }
 
 Table start_idempotency {
@@ -373,7 +374,7 @@ Table run_events {
     (run_id, recorded_at) [name: "idx_run_event_time"]
   }
 
-  Note: "Explicit schema version from first persisted event. Payload excludes artifact bytes. Events are immutable accepted facts; database roles/constraints must deny update/delete. Pre-approval events may have null policy/request/attempt references. An attempt_outcome_recorded event must reference an existing attempt in the same run and carry outcome_knowledge (not_started, completed, interrupted, or unknown); not_started requires exactly one outcome_reason (denied, cancelled, launch_failed), and other outcomes require no reason. not_established is an initial claim mirror state, not an outcome event. This event is the sole event kind that records an attempt outcome; launch_failed and attempt_interrupted remain supporting facts. Accepted outcome events are authoritative; execution_claims mirrors them non-authoritatively. Outcome does not derive from attempt_observations availability or artifact completeness. Replay/projection rebuild applies recorded facts only and cannot create/change outcomes, authorize execution, or launch a worker. Enforce actor-kind identity requirements: run_created, approval_recorded, policy_revoked, and run_aborted require actor = operator and actor_operator_id set; execution_claimed, launch_authorized, launch_denied, worker_created, worker_started, worker_stopped, and launch_failed require actor = broker; attempt_prepared, dispatch_intent, and start_busy require actor = control_service; attempt_outcome_recorded requires actor = broker or control_service; artifact_finalized, observation_recorded, capture_incomplete, accounting_reconciliation_recorded, and artifact_cleanup_reconciliation_recorded require actor = worker_report; execution_reconciliation_recorded requires actor = broker, control_service, or operator with actor_operator_id set, never worker_report; worker_report may record only those five kinds (docs/domain-model.md#event-ownership); run_aborted records an operator decision about the run. It does not cancel a worker, release a slot, or change an attempt outcome. It is accepted only when every attempt of the run has an accepted outcome event and none holds the execution slot. cancellation_requested is recorded by actor = operator with actor_operator_id set for an operator request, or by control_service or broker for system-initiated cancellation (expiry, revocation, deadline, persistence failure, shutdown); never by worker_report. Append next sequence under expected-revision transaction locking."
+  Note: "Append-only. Payload excludes artifact bytes. Pre-approval events may have null policy/request/attempt references. Which actor may record each kind: docs/domain-model.md#event-ownership. policy_evaluated payload: docs/domain-model.md#policy_evaluated-payload; the partial unique index uniq_run_event_denial on (run_id, approval_id, requested_by, reason) keeps one event per distinct denial. attempt_outcome_recorded is the only kind that records an outcome and must reference an attempt; launch_failed and attempt_interrupted are supporting facts. Append rules: docs/m1-protocol.md#per-run-event-append."
 }
 
 Table run_projections {
@@ -503,16 +504,5 @@ Ref: artifact_chunks.(run_id, artifact_id) > evidence_artifacts.(run_id, id)
 Ref: artifact_event_links.(run_id, artifact_id) > evidence_artifacts.(run_id, id)
 Ref: artifact_event_links.(run_id, event_id) > run_events.(run_id, id)
 
-// Historical context: the prior proposal included findings, escalations,
-// coverage maps, snapshots, and object-storage options. Those structures are
-// not part of the active M1 model. Findings, escalations, coverage, recovery
-// snapshots, and object storage are deferred pending separate design review
-// and demonstrated need.
-//
-// DBML is descriptive. Its notes do not enforce append-only facts, immutable
-// configuration, singleton rows, state transitions, byte ceilings, approval/
-// request/attempt identity, outcome/event/reason/mirror consistency, artifact
-// lifecycle/completeness combinations, actor checks, serialization, or
-// transactional finalization. The eventual PostgreSQL migration/application
-// must implement and test these constraints, privileges, locking order, and
-// failure semantics. No parser or SQL migration validation is claimed here.
+// Findings, escalations, coverage, recovery snapshots, and object storage are
+// deferred and have no tables here.

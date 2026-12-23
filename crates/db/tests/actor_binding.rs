@@ -1,18 +1,21 @@
-//! Gate A: actor-kind binding and event-kind ownership on `run_events`, and
-//! the connection-identity check every service connection must pass
+//! Gate A: actor-kind binding, event-kind ownership, and the recorded-decision
+//! constraints on `run_events`, and the connection-identity check every service connection must pass
 //! (docs/m1-protocol.md#per-service-database-roles-and-table-privileges,
 //! docs/domain-model.md#event-ownership, docs/testing.md).
 
 mod common;
 
-use common::{TestEnv, seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env};
+use common::{
+    TestEnv, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, sqlstate,
+    start_env,
+};
 use uuid::Uuid;
 
 const ACTORS: [&str; 4] = ["operator", "control_service", "broker", "worker_report"];
 
 /// Event kinds with documented writers, and the actors allowed to record
 /// each. Kinds absent here have no documented owner yet.
-const OWNED_KINDS: [(&str, &[&str]); 22] = [
+const OWNED_KINDS: [(&str, &[&str]); 23] = [
     ("run_created", &["operator"]),
     ("approval_recorded", &["operator"]),
     ("policy_revoked", &["operator"]),
@@ -20,6 +23,7 @@ const OWNED_KINDS: [(&str, &[&str]); 22] = [
     ("attempt_prepared", &["control_service"]),
     ("dispatch_intent", &["control_service"]),
     ("start_busy", &["control_service"]),
+    ("policy_evaluated", &["control_service"]),
     ("execution_claimed", &["broker"]),
     ("launch_authorized", &["broker"]),
     ("launch_denied", &["broker"]),
@@ -51,11 +55,7 @@ const OWNED_KINDS: [(&str, &[&str]); 22] = [
 
 /// Kinds with no documented owner: only the `worker_report` allowlist
 /// constrains them.
-const UNOWNED_KINDS: [&str; 3] = [
-    "request_proposed",
-    "policy_evaluated",
-    "attempt_interrupted",
-];
+const UNOWNED_KINDS: [&str; 2] = ["request_proposed", "attempt_interrupted"];
 
 async fn seeded() -> (TestEnv, Uuid, Uuid) {
     let env = start_env().await;
@@ -112,6 +112,13 @@ async fn insert_as(
     operator_id: Uuid,
 ) -> Result<(), sqlx::Error> {
     let actor_operator_id = (actor == "operator").then_some(operator_id);
+    if kind == "policy_evaluated" {
+        // Its payload is constrained too, so it needs a valid one here.
+        let decision = Decision::denied(env, run_id).await;
+        return decision
+            .insert(pool_for(env, actor), sequence, actor, actor_operator_id)
+            .await;
+    }
     insert_event(
         pool_for(env, actor),
         run_id,
@@ -121,6 +128,74 @@ async fn insert_as(
         actor_operator_id,
     )
     .await
+}
+
+/// A `policy_evaluated` event for the run's approval. The run needs
+/// `seed_attempt_chain`.
+struct Decision {
+    run_id: Uuid,
+    request_id: Uuid,
+    policy_id: Uuid,
+    attempt_id: Option<Uuid>,
+    /// JSON text.
+    payload: String,
+}
+
+impl Decision {
+    async fn denied(env: &TestEnv, run_id: Uuid) -> Self {
+        let (request_id, policy_id, payload): (Uuid, Uuid, String) = sqlx::query_as(
+            "SELECT request_id, policy_revision_id, \
+                    jsonb_build_object('decision', 'denied', 'reason', 'policy_expired', \
+                        'approval_id', id, 'requested_by', operator_id, \
+                        'fixture_config_revision_id', fixture_config_revision_id, \
+                        'execution_config_revision_id', execution_config_revision_id, \
+                        'evaluated_at_unix_us', 1)::text \
+             FROM neoraptor.approvals WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&env.migrator)
+        .await
+        .expect("read the approval");
+        Self {
+            run_id,
+            request_id,
+            policy_id,
+            attempt_id: None,
+            payload,
+        }
+    }
+
+    async fn insert(
+        &self,
+        pool: &sqlx::PgPool,
+        sequence: i64,
+        actor: &str,
+        actor_operator_id: Option<Uuid>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO neoraptor.run_events \
+             (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
+              actor_reference, request_id, policy_revision_id, attempt_id, payload, recorded_at) \
+             VALUES ($1, $2, $3, 1, 'policy_evaluated', $4::neoraptor.actor_kind, $5, 'test', \
+                     $6, $7, $8, $9::jsonb, now())",
+        )
+        .bind(Uuid::now_v7())
+        .bind(self.run_id)
+        .bind(sequence)
+        .bind(actor)
+        .bind(actor_operator_id)
+        .bind(self.request_id)
+        .bind(self.policy_id)
+        .bind(self.attempt_id)
+        .bind(&self.payload)
+        .execute(pool)
+        .await
+        .map(|_| ())
+    }
+}
+
+fn constraint(err: &sqlx::Error) -> Option<&str> {
+    err.as_database_error().and_then(|e| e.constraint())
 }
 
 /// Every actor/kind pair the ownership rules forbid.
@@ -345,8 +420,9 @@ async fn the_unscoped_reconciliation_kind_does_not_exist() {
 #[tokio::test]
 async fn every_forbidden_actor_kind_pair_is_rejected() {
     let (env, operator_id, run_id) = seeded().await;
+    seed_attempt_chain(&env, run_id, operator_id).await;
     let pairs = forbidden_pairs();
-    assert_eq!(pairs.len(), 64, "forbidden-pair table changed");
+    assert_eq!(pairs.len(), 66, "forbidden-pair table changed");
 
     for (kind, actor) in pairs {
         let err = insert_as(&env, run_id, 1, kind, actor, operator_id)
@@ -357,6 +433,13 @@ async fn every_forbidden_actor_kind_pair_is_rejected() {
             "23514",
             "{actor} recording {kind}: expected a check violation, got {err}"
         );
+        if kind == "policy_evaluated" {
+            assert_eq!(
+                constraint(&err),
+                Some("run_events_control_service_kinds"),
+                "{actor} must be refused for ownership, not payload"
+            );
+        }
     }
 }
 
@@ -365,6 +448,7 @@ async fn every_forbidden_actor_kind_pair_is_rejected() {
 #[tokio::test]
 async fn every_owner_can_record_its_event_kinds() {
     let (env, operator_id, run_id) = seeded().await;
+    seed_attempt_chain(&env, run_id, operator_id).await;
     let mut sequence = 0_i64;
 
     for (kind, owners) in OWNED_KINDS {
@@ -375,6 +459,89 @@ async fn every_owner_can_record_its_event_kinds() {
                 .unwrap_or_else(|e| panic!("{actor} recording {kind} must succeed: {e}"));
         }
     }
+}
+
+/// Negative: a recorded decision has exactly the documented fields, and only
+/// an allowed one references an attempt.
+#[tokio::test]
+async fn a_malformed_decision_is_rejected() {
+    let (env, operator_id, run_id) = seeded().await;
+    let chain = seed_attempt_chain(&env, run_id, operator_id).await;
+    let valid = Decision::denied(&env, run_id).await.payload;
+    let without_reason = valid.replace("\"reason\": \"policy_expired\", ", "");
+    assert_ne!(without_reason, valid);
+    let allowed = without_reason.replace("\"denied\"", "\"allowed\"");
+    let attempt = Some(chain.attempt_id);
+
+    let cases = [
+        ("an empty payload", "{}".to_string(), None),
+        ("a non-object payload", "[]".to_string(), None),
+        ("a denial without a reason", without_reason, None),
+        (
+            "an unknown reason",
+            valid.replace("policy_expired", "because"),
+            None,
+        ),
+        (
+            "an unknown field",
+            valid.replacen('{', "{\"note\": \"text\", ", 1),
+            None,
+        ),
+        (
+            "a time that is not a number",
+            valid.replace("_unix_us\": 1", "_unix_us\": \"1\""),
+            None,
+        ),
+        ("a denial with an attempt", valid.clone(), attempt),
+        ("an allow without an attempt", allowed.clone(), None),
+        (
+            "an allow with a reason",
+            valid.replace("\"denied\"", "\"allowed\""),
+            attempt,
+        ),
+    ];
+    for (name, payload, attempt_id) in cases {
+        let decision = Decision {
+            payload,
+            attempt_id,
+            ..Decision::denied(&env, run_id).await
+        };
+        let err = decision
+            .insert(&env.control, 1, "control_service", None)
+            .await
+            .expect_err(name);
+        assert_eq!(
+            constraint(&err),
+            Some("run_events_policy_evaluated_payload"),
+            "{name}: {err}"
+        );
+    }
+
+    Decision {
+        payload: allowed,
+        attempt_id: attempt,
+        ..Decision::denied(&env, run_id).await
+    }
+    .insert(&env.control, 1, "control_service", None)
+    .await
+    .expect("a well-formed allow must succeed");
+}
+
+/// Negative: the database bounds denials even if the application does not.
+#[tokio::test]
+async fn a_duplicate_denial_is_rejected() {
+    let (env, operator_id, run_id) = seeded().await;
+    seed_attempt_chain(&env, run_id, operator_id).await;
+    let decision = Decision::denied(&env, run_id).await;
+    decision
+        .insert(&env.control, 1, "control_service", None)
+        .await
+        .expect("first denial");
+    let err = decision
+        .insert(&env.control, 2, "control_service", None)
+        .await
+        .expect_err("the same denial again");
+    assert_eq!(constraint(&err), Some("uniq_run_event_denial"), "{err}");
 }
 
 /// Connection-identity check (F6): on a plain per-role login connection
