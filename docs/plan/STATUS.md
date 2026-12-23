@@ -34,24 +34,29 @@ authorization.
 - The initial migration: schema, three service roles, grants, and the triggers and
   constraints for actor binding, event ownership, finalized-row immutability, byte
   accounting, and cleanup logging.
+- Resource limits, requests, and response metadata in typed columns, checked by the
+  database ([ADR-028](../adr/ADR-028-data-formats.md#schema-changes)).
+- Refusal of any reservation, artifact write, or chunk write after a run's capture is
+  closed, including one that races the closure
+  ([ADR-023](../adr/ADR-023-event-ownership-and-scoped-reconciliation.md#closing-a-runs-capture)).
 - Per-run event append (ADR-009).
 - Admission with start idempotency (ADR-011), including active-operator and
   current-policy checks.
 - Recorded authorization decisions (ADR-024). The clock is read after the last
   lock, so a policy that expires during a lock wait is denied.
 
-**Evidence**, 2026-12-23, cargo 1.95.0, Docker 29.10.2, clean build of the code
-that records authorization decisions:
+**Evidence**, 2026-12-23, cargo 1.95.0, Docker 29.10.2, clean build with the
+typed columns and capture closure:
 
 | Command | Result |
 |---|---|
-| `cargo test --workspace --locked --no-fail-fast` | 138 passed, 0 failed: 49 domain, 88 against `postgres:18-alpine`, 1 container-free. Single run. |
+| `cargo test --workspace --locked --no-fail-fast` | 156 passed, 0 failed: 49 domain, 106 against `postgres:18-alpine`, 1 container-free. Single run. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
 
-The two lock-wait expiry tests were also run against deliberately broken copies:
-both fail if the clock is read before the locks, and the append-lock test fails if
+Before the typed columns, the two lock-wait expiry tests were also run against
+deliberately broken copies: both fail if the clock is read before the locks, and the append-lock test fails if
 it is read between them.
 
 Lost-commit handling was repeated on 2026-12-20, before ADR-024, with
@@ -63,7 +68,7 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-Run creation, revocation and abort commands, capture accounting, artifact
+Run creation, revocation, abort, and close-capture commands, capture accounting, artifact
 finalization, recovery, replay, API and authentication, broker, worker, network
 enforcement, and client.
 
@@ -82,15 +87,15 @@ engagement match the authorized context and fail closed on a mismatch. Comparing
   container logs when the connection fails.
 - **Cleanup log.** The database does not check `deleted_row_count` against the rows
   actually removed.
-- **Undecided.** Owners for `request_proposed` and `attempt_interrupted`, and how
-  an operator reconciles accounting that ingestion cannot verify
-  ([ADR-023](../adr/ADR-023-event-ownership-and-scoped-reconciliation.md#pending-decisions)).
+- **Approvals are not signed.** A compromised control service could insert one in an
+  operator's name ([ADR-018](../adr/ADR-018-principal-model.md#signed-approvals)).
 - **Broker.** Its final permission check must require an active operator, but its
   role has no `SELECT` on `operators` yet.
 - **Revocation.** The command, when written, must take the run authorization lock.
   Its race with admission is untested until then.
-- **Retention.** Nothing deletes data yet, and how operator identifiers are
-  removed from append-only events is undecided.
+- **Retention.** Decided in
+  [ADR-025](../adr/ADR-025-run-learning-and-data-retention.md#6-retention), but
+  nothing deletes data yet.
 
 Accepted for M1: `NeedsReconciliation` is permanent, and slot release appends no
 event.
@@ -99,7 +104,7 @@ event.
 
 | Item | Closed when | Needed before |
 |---|---|---|
-| Worker-to-ingestion channel | Criterion in the [M1 protocol](../m1-protocol.md#design-and-verification-boundary) | Gate B |
+| Worker-to-ingestion channel: path and authentication ([format decided](../adr/ADR-028-data-formats.md#worker-output)) | Criterion in the [M1 protocol](../m1-protocol.md#design-and-verification-boundary) | Gate B |
 | Claim transitions and fencing | `execution_claims` updates are forward-only, enforced in the database, and every broker write and Docker call carries a monotonic fencing epoch that a superseded broker incarnation cannot use; specified, reviewed, and tested | Gate B |
 | Slot release guard | Clearing `deployment_execution_slot.active_attempt_id`, or leaving `recovery_disabled`, is refused unless the claim records the worker stopped or absent and cleanup established; enforced in the database; specified, reviewed, and tested | Gate B |
 | Scope-model generalization ([ADR-014](../adr/ADR-014-declarative-versioned-policy.md)) | Reviewed destination sets with deny rules and scope distance are specified in versioned policy | M2 |
@@ -108,6 +113,6 @@ event.
 ## Next eligible task
 
 Pure-domain capture accounting
-([ADR-010](../adr/ADR-010-artifact-lifecycle-and-capture-accounting.md)). After
-that: run creation with its accounting row, artifact finalization, recovery, and
-replay.
+([ADR-010](../adr/ADR-010-artifact-lifecycle-and-capture-accounting.md)). After that:
+run creation with its accounting row, artifact finalization, recovery with the
+close-capture command, and replay.
