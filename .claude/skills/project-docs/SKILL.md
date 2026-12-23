@@ -16,7 +16,7 @@ for the concept first. If it is already covered, edit it there.
 | What a milestone permits or requires | `docs/plan/INDEX.md` |
 | What works, evidence, open items | `docs/plan/STATUS.md` |
 | Current technical rules | The matching `docs/*.md` contract |
-| Why a choice was made, and what was rejected | `docs/adr/` |
+| Why a choice was made | `docs/adr/` |
 
 Create a file only for a new ADR or when the user asks for one.
 
@@ -36,8 +36,15 @@ licenses, laws, or platform rules, use the primary source and link it.
 - Before deleting text, check that each requirement in it exists in its owner.
   Move it there first if it does not.
 
-**ADRs** use: Status, Context, Decision, Consequences, Alternatives considered,
-References. Status is Proposed until the user accepts it. Do not put
+**ADRs** use: Status, Context, Decision, Consequences, References.
+
+- A consequence that names a problem also gives its solution, or says who resolves it
+  and when.
+- Add "Alternatives considered" only for an option that would be better than the
+  decision in a specific situation this project may meet. Name that situation. If there
+  is none, leave the section out.
+
+In every ADR, Status is Proposed until the user accepts it. Do not put
 implementation evidence in an ADR. A new or changed ADR also needs its row in
 `docs/adr/README.md` and, if it binds a milestone, its entry under "Read before
 starting" in `docs/plan/INDEX.md`.
