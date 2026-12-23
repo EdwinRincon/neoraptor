@@ -47,15 +47,12 @@ No particular authentication mechanism, storage mechanism, or builder/typestate 
 - Cancellation cannot reverse target-side effects already produced.
 - Every implementation path to target-facing execution must enforce the same checks; type signatures and ownership patterns do not prove this.
 
-## Verification requirements
-
-Before controlled fixture execution, define and verify tests for malformed and unsupported requests, exact request/policy/fixture-configuration binding, configuration revision changes, expiry and revocation before dispatch, and destination/capability restrictions at the execution boundary. These are requirements, not claimed tests or implementation results.
-
 ## Revision note
 
 This revision supersedes planning-only enforcement, the fixed startup `ScopeContract`, the claim that `Clone`/`Arc` prevents bypass, and compile-time typestate guarantees as the security boundary. It retains fail-closed authorization as the design intent and the historical decision date.
 
 ## References
 
-- [Security architecture](../security.md) — proposed policy and execution controls.
+- [Security architecture](../security.md) — policy and execution controls.
 - [Domain model](../domain-model.md) — `ScopePolicy`, `ProbeRequest`, and authorization decisions.
+- [Testing strategy](../testing.md) — required coverage.

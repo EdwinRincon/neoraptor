@@ -19,9 +19,9 @@ agent output.
 
 This representation is the intended home for scope beyond a single fixture key
 (for example reviewed destination sets with deny rules and scope distance) and
-for the supervised and autonomous approval modes of
+for the supervised, hybrid, and auto approval modes of
 [ADR-021](ADR-021-approval-modes.md), including the standing-authorization
-envelope that autonomous mode evaluates against. Those remain deferred design
+envelope that hybrid and auto modes evaluate against. Those remain deferred design
 work; M1 keeps the Rust `ScopePolicy`.
 
 Cedar is the candidate engine. Do not commit to it until alternatives are

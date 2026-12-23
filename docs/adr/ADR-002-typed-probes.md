@@ -63,11 +63,9 @@ Keep these cases distinct:
   command and needs an execution-claim/dispatch protocol.
 
 Request idempotency and broker execution claims are separate mechanisms;
-fingerprint typing or schema versioning does not resolve either. ADR-008 and
-the M1 protocol define request comparison as exact equality of the complete
-normalized typed value, without a request digest; a mismatch fails closed.
-Durable idempotency implementation, dispatch claims, and their failure and
-recovery behavior remain readiness gates.
+fingerprint typing or schema versioning does not resolve either. Request
+comparison is decided in
+[ADR-008](ADR-008-m1-fixture-keys-request-equality-and-outcome-mapping.md).
 
 **Revision note:**
 
@@ -84,23 +82,18 @@ macro-generated probe-type examples. It defers vulnerability-class phantom
 parameters, const-generic fingerprint versions, macro generation, and
 multi-schema deduplicators while retaining structured requests, explicit
 schemas, runtime parameter validation, immutable execution-relevant request
-content, and persisted schema versioning. The original decision date is
-preserved. Acceptance records a design decision, not an implemented
-capability.
+content, and persisted schema versioning.
 
 **Future amendment (Proposed, merged from ADR-015):**
 
 A later revision may extend structured requests with a contract version and a
 risk tier ordered by potential impact. The risk tier is the threshold an
-autonomous approval mode uses to decide which actions a standing authorization
+hybrid or auto mode uses to decide which actions a standing authorization
 may self-approve and which require per-action human approval
 ([ADR-021](ADR-021-approval-modes.md)). Approval, cleanup, and evidence-plan
 requirements per action remain M2 design work. M1 adds neither field.
 
 **References:**
 
-- [Domain model](../domain-model.md) — proposed request and authorization
-  semantics.
-- [Security architecture](../security.md) — runtime authorization and final
-  execution permission.
-- [Testing strategy](../testing.md) — proposed M1 test specifications.
+- [Domain model](../domain-model.md) — request and authorization concepts.
+- [Security architecture](../security.md) — the four authorization checks.

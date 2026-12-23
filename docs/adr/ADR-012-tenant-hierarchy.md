@@ -23,9 +23,7 @@ cross-tenant access control.
 
 ## Consequences
 
-- The proposed M1 schema and the pure-domain run value need run ownership
-  identifiers before persistence is implemented. That change is a separate
-  task; this decision adds no column or migration.
+- The `runs` table and the domain `Run` value both carry the two identifiers.
 - Later multi-tenant work can scope runs without rewriting accepted history.
 
 ## Alternatives considered

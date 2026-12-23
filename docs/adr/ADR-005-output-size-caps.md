@@ -7,8 +7,7 @@
 **Context:**
 
 Worker output can exhaust memory or storage if it is buffered or retained
-without limits. NEORAPTOR is a scaffold; this ADR records a design decision,
-not an implemented storage or crash-consistency guarantee.
+without limits.
 
 **Decision:**
 
@@ -32,9 +31,8 @@ The ingestion contract is:
 5. Record explicit observation-completeness metadata, including whether the
    capture completed normally or became incomplete and why.
 6. Finalize artifacts through a controlled storage operation and establish
-   the required event-to-artifact linkage. The canonical
-   [M1 protocol](../m1-protocol.md) specifies atomic finalization and recovery
-   behavior; these remain unimplemented and unverified.
+   the required event-to-artifact linkage, as specified in the
+   [M1 protocol](../m1-protocol.md#artifact-staging-and-bounded-storage).
 7. On storage failure, cancellation, or termination, perform bounded cleanup
    and preserve known execution facts independently from capture completeness.
    Do not claim that cleanup or a failure event can always be persisted.
@@ -63,27 +61,18 @@ The ingestion contract is:
 **Deferred:**
 
 Numeric timeout/resource ceilings, retention, and any policy for changing
-limits require applicable design and deployment evidence. The PostgreSQL
-staging, atomic finalization/linkage, reservation accounting, and recovery
-contract is specified in the canonical [M1 protocol](../m1-protocol.md);
-implementation, database enforcement, crash testing, and operational
-verification remain open.
+limits require applicable design and deployment evidence.
 
 **Revision note:**
 
 This revision supersedes the earlier full-artifact `Vec` buffering,
 cap-sized preallocation, `Bytes`-based storage-safety claims, deferred-event
 return pattern, and claim that returning events ensures durability. The
-historical goal of streaming size enforcement is retained. No storage
-implementation or crash-consistency guarantee is implied.
+historical goal of streaming size enforcement is retained.
 
 **References:**
 
-- [Security architecture](../security.md) — proposed worker and evidence
-  boundaries.
-- [Domain model](../domain-model.md) — artifact metadata and observation
-  completeness.
-- [Runtime architecture](../runtime.md) — cancellation and recovery.
-- [Testing strategy](../testing.md) — proposed verification requirements.
-- [M1 protocol](../m1-protocol.md) — canonical transaction, recovery, and
-  accounting mechanics.
+- [M1 protocol](../m1-protocol.md) — transaction, recovery, and accounting
+  mechanics.
+- [ADR-010](ADR-010-artifact-lifecycle-and-capture-accounting.md) — reservation
+  and reconciliation.

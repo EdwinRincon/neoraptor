@@ -8,13 +8,13 @@
 
 Runtime startup and shutdown depend on required services and resources. Missing configuration, unavailable persistence, worker cleanup, or incomplete shutdown can affect whether target-facing work is safe to admit.
 
-The original proposal required typestate builders and an actor registry, and claimed compile-time and `Drop`-based enforcement of shutdown ordering. NEORAPTOR is currently a scaffold; these mechanisms and the associated tests are not implemented.
+The original proposal required typestate builders and an actor registry, and claimed compile-time and `Drop`-based enforcement of shutdown ordering.
 
 ## Decision
 
 Startup must construct required dependencies, perform fallible configuration and dependency checks, and expose readiness separately from the ability to admit or dispatch work. A successful startup check is a point-in-time result; it does not guarantee ongoing dependency availability.
 
-Before M1 dispatch admission is enabled, recovery must inspect workers belonging to this deployment. The system needs trustworthy worker ownership identifiers, an inspection process, and orphan handling. Unresolved cleanup prevents new target execution. The specific broker protocol and deployment topology remain open design decisions.
+Before M1 dispatch admission is enabled, recovery must inspect workers belonging to this deployment. The system needs trustworthy worker ownership identifiers, an inspection process, and orphan handling. Unresolved cleanup prevents new target execution. The broker protocol is in the [M1 protocol](../m1-protocol.md#broker-transition-contract).
 
 Shutdown is an explicit, bounded asynchronous operation coordinated by a live task, not a destructor guarantee:
 
@@ -50,7 +50,7 @@ Do not perform blocking/asynchronous shutdown fallback in `Drop`, and do not pan
 
 ### Trade-offs
 
-- Timeouts, resource limits, deployment topology, and worker ownership rules remain to be selected and validated.
+- Time budgets and resource limits must be validated on the selected host.
 - Forced termination can leave an unknown execution outcome and lost diagnostics.
 - Startup checks cannot guarantee ongoing availability.
 
@@ -60,5 +60,5 @@ This revision supersedes compile-time startup/shutdown guarantees, the requireme
 
 ## References
 
-- [Runtime architecture](../runtime.md) — proposed readiness, worker recovery, and bounded shutdown.
+- [Runtime architecture](../runtime.md) — readiness, worker recovery, and bounded shutdown.
 - [ADR-003](ADR-003-fail-closed-governance.md) — authorization and execution-time enforcement.

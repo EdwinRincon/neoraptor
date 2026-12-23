@@ -23,7 +23,7 @@ structured requests of [ADR-002](ADR-002-typed-probes.md).
   policy and runners can reject.
 - Agent and model identity and version are recorded with each proposal.
 - Third-party agents can be supported without granting them trust.
-- This rule is what makes an autonomous approval mode safe: the agent may run a
+- This rule is what makes hybrid and auto modes safe: the agent may run a
   bounded loop to completion, but it never approves, authorizes, or holds
   credentials ([ADR-021](ADR-021-approval-modes.md)).
 
