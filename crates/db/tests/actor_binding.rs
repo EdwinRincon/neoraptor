@@ -13,13 +13,14 @@ use uuid::Uuid;
 
 const ACTORS: [&str; 4] = ["operator", "control_service", "broker", "worker_report"];
 
-/// Event kinds with documented writers, and the actors allowed to record
-/// each. Kinds absent here have no documented owner yet.
-const OWNED_KINDS: [(&str, &[&str]); 23] = [
+/// Every event kind, and the actors allowed to record it.
+const OWNED_KINDS: [(&str, &[&str]); 25] = [
     ("run_created", &["operator"]),
     ("approval_recorded", &["operator"]),
     ("policy_revoked", &["operator"]),
     ("run_aborted", &["operator"]),
+    ("capture_closed_unverified", &["operator"]),
+    ("request_proposed", &["control_service"]),
     ("attempt_prepared", &["control_service"]),
     ("dispatch_intent", &["control_service"]),
     ("start_busy", &["control_service"]),
@@ -52,10 +53,6 @@ const OWNED_KINDS: [(&str, &[&str]); 23] = [
         &["operator", "control_service", "broker"],
     ),
 ];
-
-/// Kinds with no documented owner: only the `worker_report` allowlist
-/// constrains them.
-const UNOWNED_KINDS: [&str; 2] = ["request_proposed", "attempt_interrupted"];
 
 async fn seeded() -> (TestEnv, Uuid, Uuid) {
     let env = start_env().await;
@@ -207,9 +204,6 @@ fn forbidden_pairs() -> Vec<(&'static str, &'static str)> {
                 pairs.push((kind, actor));
             }
         }
-    }
-    for kind in UNOWNED_KINDS {
-        pairs.push((kind, "worker_report"));
     }
     pairs
 }
@@ -415,6 +409,40 @@ async fn the_unscoped_reconciliation_kind_does_not_exist() {
     );
 }
 
+/// Negative: closing a run's capture must name the operator who did it.
+#[tokio::test]
+async fn a_capture_closure_requires_attribution() {
+    let (env, _operator_id, run_id) = seeded().await;
+    let err = insert_event(
+        &env.control,
+        run_id,
+        1,
+        "capture_closed_unverified",
+        "operator",
+        None,
+    )
+    .await
+    .expect_err("an unattributed closure must be rejected");
+    assert_eq!(sqlstate(&err), "23514", "{err}");
+}
+
+/// Negative: `attempt_outcome_recorded` is the only record of an interruption.
+#[tokio::test]
+async fn the_attempt_interrupted_kind_does_not_exist() {
+    let (env, _operator_id, run_id) = seeded().await;
+    let err = insert_event(
+        &env.control,
+        run_id,
+        1,
+        "attempt_interrupted",
+        "control_service",
+        None,
+    )
+    .await
+    .expect_err("the kind must not exist");
+    assert_eq!(sqlstate(&err), "22P02", "{err}");
+}
+
 /// Negative: every pair the ownership rules forbid is rejected by a check
 /// constraint, even when asserted through the actor's own role.
 #[tokio::test]
@@ -422,7 +450,7 @@ async fn every_forbidden_actor_kind_pair_is_rejected() {
     let (env, operator_id, run_id) = seeded().await;
     seed_attempt_chain(&env, run_id, operator_id).await;
     let pairs = forbidden_pairs();
-    assert_eq!(pairs.len(), 66, "forbidden-pair table changed");
+    assert_eq!(pairs.len(), 70, "forbidden-pair table changed");
 
     for (kind, actor) in pairs {
         let err = insert_as(&env, run_id, 1, kind, actor, operator_id)

@@ -3,19 +3,14 @@
 mod common;
 
 use common::{
-    Phases, TestEnv, commit_acknowledgement_losing_control_pool, seed_deployment_identity,
-    seed_operator, seed_run, sqlstate, start_env,
+    Phases, TestEnv, commit_acknowledgement_losing_control_pool, insert_limits,
+    seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
 };
 use neoraptor::domain::{AdmissionRejection, ApprovalBindingError, AuthorizationDenial};
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
-
-const LIMITS: &str = r#"{"execution_runtime_ms":30000,"connect_timeout_ms":5000,
-    "response_header_bytes":16384,"artifact_capture_bytes":1048576,"run_capture_bytes":4194304,
-    "worker_memory_bytes":268435456,"worker_cpu_cores":1,"worker_processes":16,
-    "writable_temp_bytes":1048576}"#;
 
 /// Start of the fixed validity window used by clock-driven tests, in
 /// microseconds since the Unix epoch.
@@ -73,10 +68,18 @@ impl Ctx {
     }
 
     async fn prepare(&self, revision: i32) -> Prepared {
-        self.prepare_with(revision, LIMITS).await
+        self.prepare_with(revision, &[]).await
     }
 
-    async fn prepare_with(&self, revision: i32, approved_limits: &str) -> Prepared {
+    /// `approved` overrides the approval's limits; the policy and
+    /// configuration keep the defaults.
+    async fn prepare_with(&self, revision: i32, approved: &[(&str, Option<i64>)]) -> Prepared {
+        let ceilings = insert_limits(&self.env.control, &[])
+            .await
+            .expect("seed ceilings");
+        let approved = insert_limits(&self.env.control, approved)
+            .await
+            .expect("seed approved limits");
         let run_id = seed_run(&self.env, self.operator_id, self.tenant.0, self.tenant.1).await;
         let p = Prepared {
             run_id,
@@ -100,12 +103,12 @@ impl Ctx {
         sqlx::query(
             "INSERT INTO neoraptor.execution_config_revisions \
              (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
-              resource_limits, config_digest, created_by, created_at) \
-             VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', $3::jsonb, $4, $5, now())",
+              resource_limits_id, config_digest, created_by, created_at) \
+             VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', $3, $4, $5, now())",
         )
         .bind(config_id)
         .bind(revision)
-        .bind(LIMITS)
+        .bind(ceilings)
         .bind(config_id.to_string())
         .bind(self.operator_id)
         .execute(&self.env.control)
@@ -114,23 +117,23 @@ impl Ctx {
         sqlx::query(
             "INSERT INTO neoraptor.scope_policies \
              (id, run_id, revision, fixture_config_revision_id, execution_config_revision_id, \
-              policy_document, valid_from, valid_until, created_by, created_at) \
-             VALUES ($1, $2, 1, $3, $4, jsonb_build_object('resource_limits', $5::jsonb), \
+              resource_limits_id, valid_from, valid_until, created_by, created_at) \
+             VALUES ($1, $2, 1, $3, $4, $5, \
                      now() - interval '1 minute', now() + interval '1 hour', $6, now())",
         )
         .bind(p.policy_id)
         .bind(run_id)
         .bind(fixture_id)
         .bind(config_id)
-        .bind(LIMITS)
+        .bind(ceilings)
         .bind(self.operator_id)
         .execute(&self.env.control)
         .await
         .expect("seed policy");
         sqlx::query(
             "INSERT INTO neoraptor.probe_requests \
-             (id, run_id, schema_version, fixture_key, normalized_request_data, created_by, created_at) \
-             VALUES ($1, $2, 1, 'fixture', '{\"fixture_key\":\"fixture\"}'::jsonb, $3, now())",
+             (id, run_id, schema_version, fixture_key, created_by, created_at) \
+             VALUES ($1, $2, 1, 'fixture', $3, now())",
         )
         .bind(p.request_id)
         .bind(run_id)
@@ -141,8 +144,8 @@ impl Ctx {
         sqlx::query(
             "INSERT INTO neoraptor.approvals \
              (id, run_id, request_id, policy_revision_id, fixture_config_revision_id, \
-              execution_config_revision_id, operator_id, approved_at, resource_limits) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8::jsonb)",
+              execution_config_revision_id, operator_id, approved_at, resource_limits_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8)",
         )
         .bind(p.approval_id)
         .bind(run_id)
@@ -151,7 +154,7 @@ impl Ctx {
         .bind(fixture_id)
         .bind(config_id)
         .bind(self.operator_id)
-        .bind(approved_limits)
+        .bind(approved)
         .execute(&self.env.control)
         .await
         .expect("seed approval");
@@ -397,8 +400,7 @@ async fn a_policy_is_expired_exactly_at_valid_until() {
 #[tokio::test]
 async fn limits_above_the_policy_are_denied_and_recorded() {
     let ctx = Ctx::new().await;
-    let excessive = LIMITS.replace("\"worker_processes\":16", "\"worker_processes\":17");
-    let p = ctx.prepare_with(1, &excessive).await;
+    let p = ctx.prepare_with(1, &[("worker_processes", Some(17))]).await;
     let err = ctx.start(p, "k").await.unwrap_err();
     assert!(
         matches!(
@@ -481,9 +483,13 @@ async fn a_request_that_is_not_evaluated_records_no_decision() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare(1).await;
     let other = ctx.prepare(2).await;
-    let unreadable = ctx
-        .prepare_with(3, &LIMITS.replace('}', ",\"extra\":1}"))
-        .await;
+    let unreadable = ctx.prepare(3).await;
+    // A request version that this build does not support.
+    ctx.exec(&format!(
+        "UPDATE neoraptor.probe_requests SET schema_version = 999 WHERE id = '{}'",
+        unreadable.request_id
+    ))
+    .await;
     ctx.start(p, "k").await.expect("start");
 
     let err = ctx.start(other, "k").await.unwrap_err();
@@ -539,16 +545,6 @@ async fn a_lost_commit_on_a_denial_is_indeterminate_and_a_retry_is_denied() {
 }
 
 #[tokio::test]
-async fn an_unknown_limit_field_fails_closed() {
-    let ctx = Ctx::new().await;
-    let extra = LIMITS.replace('}', ",\"extra\":1}");
-    let p = ctx.prepare_with(1, &extra).await;
-    let err = ctx.start(p, "k").await.unwrap_err();
-    assert!(matches!(err, StartError::Inconsistent), "{err}");
-    assert_eq!(ctx.footprint().await, (0, 0, 0));
-}
-
-#[tokio::test]
 async fn a_revoked_policy_is_denied_and_recorded() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare(1).await;
@@ -592,9 +588,9 @@ async fn a_superseded_policy_is_denied_and_recorded() {
     sqlx::query(
         "INSERT INTO neoraptor.scope_policies \
          (id, run_id, revision, fixture_config_revision_id, execution_config_revision_id, \
-          policy_document, valid_from, valid_until, created_by, created_at) \
+          resource_limits_id, valid_from, valid_until, created_by, created_at) \
          SELECT $1, run_id, revision + 1, fixture_config_revision_id, \
-                execution_config_revision_id, policy_document, valid_from, valid_until, \
+                execution_config_revision_id, resource_limits_id, valid_from, valid_until, \
                 created_by, now() \
          FROM neoraptor.scope_policies WHERE id = $2",
     )
@@ -749,8 +745,8 @@ async fn the_database_rejects_an_oversized_key() {
     let p = ctx.prepare(1).await;
     let err = sqlx::query(
         "INSERT INTO neoraptor.start_idempotency \
-         (id, operator_id, idempotency_key, normalized_request_data, outcome, run_id, request_id, created_at) \
-         VALUES ($1, $2, repeat('k', 129), '{}'::jsonb, 'busy', $3, $4, now())",
+         (id, operator_id, idempotency_key, outcome, run_id, request_id, created_at) \
+         VALUES ($1, $2, repeat('k', 129), 'busy', $3, $4, now())",
     )
     .bind(Uuid::now_v7())
     .bind(ctx.operator_id)

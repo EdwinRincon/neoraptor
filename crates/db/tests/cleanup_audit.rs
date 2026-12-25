@@ -17,8 +17,8 @@ async fn seed_staging_artifact_with_chunk(env: &TestEnv, run_id: Uuid, attempt_i
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
-          retained_bytes, content_type, response_metadata, created_at) \
-         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', '{}'::jsonb, now())",
+          retained_bytes, content_type, http_status, created_at) \
+         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', 200, now())",
     )
     .bind(artifact_id)
     .bind(run_id)
@@ -308,8 +308,8 @@ async fn artifact_delete_without_a_cleanup_log_row_is_rejected_at_commit() {
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
-          retained_bytes, content_type, response_metadata, created_at) \
-         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', '{}'::jsonb, now())",
+          retained_bytes, content_type, http_status, created_at) \
+         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', 200, now())",
     )
     .bind(artifact_id)
     .bind(run_id)

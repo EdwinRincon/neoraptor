@@ -90,15 +90,15 @@ recorded only by the listed actor, in addition to the
 
 | Event kind | Allowed actor |
 |---|---|
-| `run_created`, `approval_recorded`, `policy_revoked`, `run_aborted` | `operator`, with `actor_operator_id` set |
-| `policy_evaluated`, `attempt_prepared`, `dispatch_intent`, `start_busy` | `control_service` |
+| `run_created`, `approval_recorded`, `policy_revoked`, `run_aborted`, `capture_closed_unverified` ([effects](m1-protocol.md#closing-a-runs-capture)) | `operator`, with `actor_operator_id` set |
+| `request_proposed`, `policy_evaluated`, `attempt_prepared`, `dispatch_intent`, `start_busy` | `control_service` |
 | `execution_claimed`, `launch_authorized`, `launch_denied`, `worker_created`, `worker_started`, `worker_stopped`, `launch_failed` | `broker` |
 | `attempt_outcome_recorded` | `broker` or `control_service` |
 | `artifact_finalized`, `observation_recorded`, `capture_incomplete`, `accounting_reconciliation_recorded`, `artifact_cleanup_reconciliation_recorded` | `worker_report` (the ingestion role), which may record no other kind |
 | `execution_reconciliation_recorded` | `broker`, `control_service`, or `operator` with `actor_operator_id` set |
 | `cancellation_requested` | `operator` for an operator request; `control_service` or `broker` for system-initiated cancellation |
 
-The rationale and the kinds without an owner are in
+The rationale is in
 [ADR-023](adr/ADR-023-event-ownership-and-scoped-reconciliation.md).
 
 ## Run lifecycle derivation

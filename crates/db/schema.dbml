@@ -130,8 +130,8 @@ Enum event_kind {
   worker_stopped
   launch_failed
   attempt_outcome_recorded
-  attempt_interrupted
   run_aborted
+  capture_closed_unverified
   execution_reconciliation_recorded
   accounting_reconciliation_recorded
   artifact_cleanup_reconciliation_recorded
@@ -161,13 +161,28 @@ Table fixture_config_revisions {
   Note: "Immutable deployment configuration. fixture_key uses the M1 ASCII rule [A-Za-z0-9][A-Za-z0-9._-]{0,127}, case-sensitive, without trimming or normalization; request keys use the same validation and must match exactly. Database/application constraints must reject changes after creation. IPv4 syntax, port range, endpoint allowlist, and fixed path are validated before readiness."
 }
 
+Table resource_limits {
+  id                      uuid [pk]
+  execution_runtime_ms    bigint [not null]
+  connect_timeout_ms      bigint [not null]
+  response_header_bytes   bigint [not null]
+  artifact_capture_bytes  bigint [not null]
+  run_capture_bytes       bigint [not null]
+  worker_memory_bytes     bigint [not null]
+  worker_cpu_cores        integer [not null]
+  worker_processes        integer [not null]
+  writable_temp_bytes     bigint [not null]
+
+  Note: "Insert-only limits, referenced by execution configurations, policies, and approvals. CHECK constraints match the domain rules: runtime, connect timeout, memory, CPU, and processes are positive; the connect timeout does not exceed the runtime; byte limits are not negative."
+}
+
 Table execution_config_revisions {
   id                    uuid [pk]
   revision              integer [not null, unique]
   worker_image_digest   text [not null]
   fixture_image_digest  text [not null]
   firewall_profile      text [not null]
-  resource_limits       jsonb [not null]
+  resource_limits_id    uuid [not null, ref: > resource_limits.id]
   config_digest         text [not null, unique]
   created_by            uuid [not null, ref: > operators.id]
   created_at            timestamptz [not null]
@@ -204,7 +219,7 @@ Table scope_policies {
   revision                      integer [not null]
   fixture_config_revision_id    uuid [not null, ref: > fixture_config_revisions.id]
   execution_config_revision_id  uuid [not null, ref: > execution_config_revisions.id]
-  policy_document               jsonb [not null]
+  resource_limits_id            uuid [not null, ref: > resource_limits.id]
   valid_from                    timestamptz [not null]
   valid_until                   timestamptz [not null]
   created_by                    uuid [not null, ref: > operators.id]
@@ -216,7 +231,7 @@ Table scope_policies {
     (run_id, id, fixture_config_revision_id, execution_config_revision_id) [unique, name: "uniq_policy_approved_configuration"]
   }
 
-  Note: "Immutable policy revision. Enforce valid_from < valid_until and prevent update/delete through database constraints/roles in the eventual migration. policy_document is a versioned, validated policy document; its schema version and resource-limit ceilings are part of the documented policy schema, and approvals are checked against those ceilings."
+  Note: "Immutable policy revision. Enforce valid_from < valid_until and prevent update/delete through database constraints/roles in the eventual migration. resource_limits_id names the policy's ceilings, and approvals are checked against them."
 }
 
 Table probe_requests {
@@ -226,7 +241,6 @@ Table probe_requests {
   fixture_key       text [not null]
   method            text [not null, default: 'GET']
   fixed_path        text [not null, default: '/']
-  normalized_request_data jsonb [not null]
   created_by        uuid [not null, ref: > operators.id]
   created_at        timestamptz [not null]
 
@@ -234,7 +248,7 @@ Table probe_requests {
     (run_id, id) [unique, name: "uniq_request_run_id"]
   }
 
-  Note: "Execution-relevant normalized request data is immutable and consists exactly of schema_version, fixture_key, method, and fixed_path. Compare the complete normalized value exactly; M1 has no request digest. fixture_key uses the M1 ASCII rule [A-Za-z0-9][A-Za-z0-9._-]{0,127}, case-sensitive, without trimming or normalization. The schema_version, fixture_key, method, and fixed_path columns must equal the same fields in normalized_request_data. This is not an HTTP request body. Validation permits only the fixed M1 request shape; no caller headers, cookies, credentials, query, body, proxy, URL, or path override."
+  Note: "Execution-relevant normalized request data is immutable and consists exactly of schema_version, fixture_key, method, and fixed_path. M1 has no request digest. fixture_key uses the M1 ASCII rule [A-Za-z0-9][A-Za-z0-9._-]{0,127}, case-sensitive, without trimming or normalization. This is not an HTTP request body. Validation permits only the fixed M1 request shape; no caller headers, cookies, credentials, query, body, proxy, URL, or path override."
 }
 
 Table approvals {
@@ -246,7 +260,7 @@ Table approvals {
   execution_config_revision_id  uuid [not null]
   operator_id         uuid [not null, ref: > operators.id]
   approved_at         timestamptz [not null]
-  resource_limits     jsonb [not null]
+  resource_limits_id  uuid [not null, ref: > resource_limits.id]
 
   Indexes {
     (run_id, id) [unique, name: "uniq_approval_run_id"]
@@ -295,7 +309,6 @@ Table start_idempotency {
   operator_id              uuid [not null, ref: > operators.id]
   operation                text [not null, default: 'start']
   idempotency_key          text [not null, note: "1 to 128 bytes (CHECK)"]
-  normalized_request_data  jsonb [not null]
   outcome                  idempotency_outcome [not null]
   rejection_code           idempotency_rejection_code
   run_id                   uuid [not null, ref: > runs.id]
@@ -308,7 +321,7 @@ Table start_idempotency {
     (operator_id, operation, idempotency_key) [unique, name: "uniq_idempotency_scope_key"]
   }
 
-  Note: "Authenticate before lookup. Retain the scoped key, run and request identifiers, complete normalized request value, and final result without silent expiry or reuse; no request digest is used. A same-key lookup compares run_id, request_id, and the normalized value; any mismatch is a conflict. normalized_request_data must equal the referenced immutable request data. Accepted requires null rejection_code and non-null approval_id/attempt_id; busy requires null rejection_code/approval_id/attempt_id; rejected requires non-null rejection_code and null approval_id/attempt_id. Enforce these conditions and relationships with database constraints/transactions; DBML does not enforce them."
+  Note: "Authenticate before lookup. Retain the scoped key, run and request identifiers, and final result without silent expiry or reuse. A same-key lookup compares run_id and request_id; any mismatch is a conflict. The referenced request is immutable, so the same identifiers mean the same content. Accepted requires null rejection_code and non-null approval_id/attempt_id; busy requires null rejection_code/approval_id/attempt_id; rejected requires non-null rejection_code and null approval_id/attempt_id. Enforce these conditions and relationships with database constraints/transactions; DBML does not enforce them."
 }
 
 Table broker_instances {
@@ -374,7 +387,7 @@ Table run_events {
     (run_id, recorded_at) [name: "idx_run_event_time"]
   }
 
-  Note: "Append-only. Payload excludes artifact bytes. Pre-approval events may have null policy/request/attempt references. Which actor may record each kind: docs/domain-model.md#event-ownership. policy_evaluated payload: docs/domain-model.md#policy_evaluated-payload; the partial unique index uniq_run_event_denial on (run_id, approval_id, requested_by, reason) keeps one event per distinct denial. attempt_outcome_recorded is the only kind that records an outcome and must reference an attempt; launch_failed and attempt_interrupted are supporting facts. Append rules: docs/m1-protocol.md#per-run-event-append."
+  Note: "Append-only. Payload excludes artifact bytes. Pre-approval events may have null policy/request/attempt references. Which actor may record each kind: docs/domain-model.md#event-ownership. policy_evaluated payload: docs/domain-model.md#policy_evaluated-payload; the partial unique index uniq_run_event_denial on (run_id, approval_id, requested_by, reason) keeps one event per distinct denial; uniq_run_event_capture_closure on (run_id) keeps one capture_closed_unverified event per run. attempt_outcome_recorded is the only kind that records an outcome and must reference an attempt; launch_failed is a supporting fact. Append rules: docs/m1-protocol.md#per-run-event-append."
 }
 
 Table run_projections {
@@ -408,7 +421,8 @@ Table evidence_artifacts {
   reserved_bytes           bigint [not null]
   retained_bytes           bigint [not null]
   content_type             text [not null]
-  response_metadata        jsonb [not null]
+  http_status              integer [not null, note: "100 to 599 (CHECK)"]
+  content_length           bigint [note: "As declared by the response; null when absent. Not negative (CHECK)"]
   retained_digest          text
   created_at               timestamptz [not null]
   finalized_at             timestamptz
@@ -419,7 +433,7 @@ Table evidence_artifacts {
     (run_id, attempt_id) [name: "idx_artifact_attempt"]
   }
 
-  Note: "Application-level HTTP data only, not wire bytes. Lifecycle (staging/finalized) is separate from capture completeness (complete/incomplete); a finalized artifact may be incomplete. Staging has no finalized completeness value; finalized has exactly one, finalized_at is set, and reserved_bytes is zero. Always retained_bytes <= max_retained_bytes; while staging, reserved_bytes = max_retained_bytes. Response metadata is limited to bounded status, content type, and content-length. Finalized artifacts require exact retained byte count and digest, including the digest of empty bytes for a zero-byte complete response. Incomplete capture requires a bounded reason code; complete capture has none. Immutability: a BEFORE UPDATE trigger must reject any update where OLD.lifecycle = 'finalized', so the one staging-to-finalized transition is permitted and every later write to a finalized row is rejected regardless of role. Enforce valid combinations, reservation accounting, and finalization with database constraints/transactions; DBML notes do not enforce them."
+  Note: "Application-level HTTP data only, not wire bytes. Lifecycle (staging/finalized) is separate from capture completeness (complete/incomplete); a finalized artifact may be incomplete. Staging has no finalized completeness value; finalized has exactly one, finalized_at is set, and reserved_bytes is zero. Always retained_bytes <= max_retained_bytes; while staging, reserved_bytes = max_retained_bytes. Response metadata is limited to status, content type, and content length. Triggers on this table, artifact_chunks, and run_capture_accounting refuse any new capture once the run's capture is closed. Finalized artifacts require exact retained byte count and digest, including the digest of empty bytes for a zero-byte complete response. Incomplete capture requires a bounded reason code; complete capture has none. Immutability: a BEFORE UPDATE trigger must reject any update where OLD.lifecycle = 'finalized', so the one staging-to-finalized transition is permitted and every later write to a finalized row is rejected regardless of role. Enforce valid combinations, reservation accounting, and finalization with database constraints/transactions; DBML notes do not enforce them."
 }
 
 Table attempt_observations {

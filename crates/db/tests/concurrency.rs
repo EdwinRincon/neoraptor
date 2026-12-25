@@ -160,8 +160,8 @@ async fn chunk_insert_during_finalization_waits_and_is_rejected() {
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
-          retained_bytes, content_type, response_metadata, created_at) \
-         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', '{}'::jsonb, now())",
+          retained_bytes, content_type, http_status, created_at) \
+         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', 200, now())",
     )
     .bind(artifact_id)
     .bind(run_id)

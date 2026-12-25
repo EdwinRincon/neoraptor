@@ -73,7 +73,7 @@ CREATE TYPE neoraptor.event_kind AS ENUM (
   'execution_claimed', 'launch_authorized', 'launch_denied', 'worker_created',
   'worker_started', 'observation_recorded', 'capture_incomplete',
   'cancellation_requested', 'worker_stopped', 'launch_failed',
-  'attempt_outcome_recorded', 'attempt_interrupted', 'run_aborted',
+  'attempt_outcome_recorded', 'run_aborted', 'capture_closed_unverified',
   'execution_reconciliation_recorded', 'accounting_reconciliation_recorded',
   'artifact_cleanup_reconciliation_recorded', 'artifact_finalized'
 );
@@ -101,13 +101,28 @@ CREATE TABLE neoraptor.fixture_config_revisions (
   created_at    TIMESTAMPTZ NOT NULL
 );
 
+-- The checks match ResourceLimits::try_new in src/domain.rs.
+CREATE TABLE neoraptor.resource_limits (
+  id                     UUID PRIMARY KEY,
+  execution_runtime_ms   BIGINT NOT NULL CHECK (execution_runtime_ms > 0),
+  connect_timeout_ms     BIGINT NOT NULL CHECK (connect_timeout_ms > 0),
+  response_header_bytes  BIGINT NOT NULL CHECK (response_header_bytes >= 0),
+  artifact_capture_bytes BIGINT NOT NULL CHECK (artifact_capture_bytes >= 0),
+  run_capture_bytes      BIGINT NOT NULL CHECK (run_capture_bytes >= 0),
+  worker_memory_bytes    BIGINT NOT NULL CHECK (worker_memory_bytes > 0),
+  worker_cpu_cores       INTEGER NOT NULL CHECK (worker_cpu_cores > 0),
+  worker_processes       INTEGER NOT NULL CHECK (worker_processes > 0),
+  writable_temp_bytes    BIGINT NOT NULL CHECK (writable_temp_bytes >= 0),
+  CHECK (connect_timeout_ms <= execution_runtime_ms)
+);
+
 CREATE TABLE neoraptor.execution_config_revisions (
   id                   UUID PRIMARY KEY,
   revision             INTEGER NOT NULL UNIQUE,
   worker_image_digest  TEXT NOT NULL,
   fixture_image_digest TEXT NOT NULL,
   firewall_profile     TEXT NOT NULL,
-  resource_limits      JSONB NOT NULL,
+  resource_limits_id   UUID NOT NULL REFERENCES neoraptor.resource_limits (id),
   config_digest        TEXT NOT NULL UNIQUE,
   created_by           UUID NOT NULL REFERENCES neoraptor.operators (id),
   created_at           TIMESTAMPTZ NOT NULL
@@ -139,7 +154,7 @@ CREATE TABLE neoraptor.scope_policies (
   revision                      INTEGER NOT NULL,
   fixture_config_revision_id    UUID NOT NULL REFERENCES neoraptor.fixture_config_revisions (id),
   execution_config_revision_id  UUID NOT NULL REFERENCES neoraptor.execution_config_revisions (id),
-  policy_document               JSONB NOT NULL,
+  resource_limits_id            UUID NOT NULL REFERENCES neoraptor.resource_limits (id),
   valid_from                    TIMESTAMPTZ NOT NULL,
   valid_until                   TIMESTAMPTZ NOT NULL,
   created_by                    UUID NOT NULL REFERENCES neoraptor.operators (id),
@@ -158,7 +173,6 @@ CREATE TABLE neoraptor.probe_requests (
   fixture_key             TEXT NOT NULL,
   method                  TEXT NOT NULL DEFAULT 'GET',
   fixed_path              TEXT NOT NULL DEFAULT '/',
-  normalized_request_data JSONB NOT NULL,
   created_by              UUID NOT NULL REFERENCES neoraptor.operators (id),
   created_at              TIMESTAMPTZ NOT NULL,
   CONSTRAINT uniq_request_run_id UNIQUE (run_id, id)
@@ -173,7 +187,7 @@ CREATE TABLE neoraptor.approvals (
   execution_config_revision_id  UUID NOT NULL,
   operator_id                   UUID NOT NULL REFERENCES neoraptor.operators (id),
   approved_at                   TIMESTAMPTZ NOT NULL,
-  resource_limits               JSONB NOT NULL,
+  resource_limits_id            UUID NOT NULL REFERENCES neoraptor.resource_limits (id),
   CONSTRAINT uniq_approval_run_id UNIQUE (run_id, id),
   CONSTRAINT uniq_approval_exact_request UNIQUE (run_id, request_id, id)
 );
@@ -209,7 +223,6 @@ CREATE TABLE neoraptor.start_idempotency (
   operator_id             UUID NOT NULL REFERENCES neoraptor.operators (id),
   operation               TEXT NOT NULL DEFAULT 'start',
   idempotency_key         TEXT NOT NULL,
-  normalized_request_data JSONB NOT NULL,
   outcome                 neoraptor.idempotency_outcome NOT NULL,
   rejection_code          neoraptor.idempotency_rejection_code,
   run_id                  UUID NOT NULL REFERENCES neoraptor.runs (id),
@@ -286,20 +299,20 @@ CREATE TABLE neoraptor.run_events (
   CONSTRAINT uniq_run_event_sequence UNIQUE (run_id, event_sequence),
   CONSTRAINT uniq_run_event_id UNIQUE (run_id, id),
   CHECK (
-    kind NOT IN ('run_created', 'approval_recorded', 'policy_revoked', 'run_aborted')
+    kind NOT IN ('run_created', 'approval_recorded', 'policy_revoked', 'run_aborted',
+                 'capture_closed_unverified')
     OR (actor = 'operator' AND actor_operator_id IS NOT NULL)
   ),
   CHECK (kind <> 'cancellation_requested' OR actor <> 'worker_report'),
-  -- Event-kind ownership (docs/domain-model.md#event-ownership). Kinds not
-  -- named here have no documented owner yet and are constrained only by the
-  -- actor-kind trigger.
+  -- Event-kind ownership (docs/domain-model.md#event-ownership).
   CONSTRAINT run_events_broker_kinds CHECK (
     kind NOT IN ('execution_claimed', 'launch_authorized', 'launch_denied',
                  'worker_created', 'worker_started', 'worker_stopped', 'launch_failed')
     OR actor = 'broker'
   ),
   CONSTRAINT run_events_control_service_kinds CHECK (
-    kind NOT IN ('policy_evaluated', 'attempt_prepared', 'dispatch_intent', 'start_busy')
+    kind NOT IN ('request_proposed', 'policy_evaluated', 'attempt_prepared', 'dispatch_intent',
+                 'start_busy')
     OR actor = 'control_service'
   ),
   CONSTRAINT run_events_outcome_kinds CHECK (
@@ -358,6 +371,9 @@ CREATE INDEX idx_run_event_time ON neoraptor.run_events (run_id, recorded_at);
 CREATE UNIQUE INDEX uniq_run_event_denial ON neoraptor.run_events
   (run_id, (payload ->> 'approval_id'), (payload ->> 'requested_by'), (payload ->> 'reason'))
   WHERE kind = 'policy_evaluated' AND payload ->> 'decision' = 'denied';
+-- A run's capture closes once. Also serves the capture_open triggers.
+CREATE UNIQUE INDEX uniq_run_event_capture_closure ON neoraptor.run_events (run_id)
+  WHERE kind = 'capture_closed_unverified';
 
 CREATE TABLE neoraptor.run_projections (
   run_id              UUID PRIMARY KEY REFERENCES neoraptor.runs (id),
@@ -390,7 +406,9 @@ CREATE TABLE neoraptor.evidence_artifacts (
   reserved_bytes       BIGINT NOT NULL,
   retained_bytes       BIGINT NOT NULL,
   content_type         TEXT NOT NULL,
-  response_metadata    JSONB NOT NULL,
+  http_status          INTEGER NOT NULL CHECK (http_status BETWEEN 100 AND 599),
+  -- As declared by the response; NULL when it declared none.
+  content_length       BIGINT CHECK (content_length >= 0),
   retained_digest      TEXT,
   created_at           TIMESTAMPTZ NOT NULL,
   finalized_at         TIMESTAMPTZ,
@@ -552,6 +570,64 @@ CREATE TRIGGER run_events_actor_kind_binding
   BEFORE INSERT ON neoraptor.run_events
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.enforce_run_events_actor_kind();
+
+-- Closed capture: once an operator closes a run's capture, nothing more is
+-- captured for it. Both functions take lock class 5 (run capture,
+-- docs/m1-protocol.md), so a write and a closure never overlap. Callers take
+-- the lock first, before any row; retaking it here is then free.
+CREATE FUNCTION neoraptor.lock_run_capture_for_closure()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(5, hashtext(NEW.run_id::text));
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER run_events_capture_closure_lock
+  BEFORE INSERT ON neoraptor.run_events
+  FOR EACH ROW
+  WHEN (NEW.kind = 'capture_closed_unverified')
+  EXECUTE FUNCTION neoraptor.lock_run_capture_for_closure();
+
+CREATE FUNCTION neoraptor.reject_write_when_capture_closed()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(5, hashtext(NEW.run_id::text));
+  -- A separate statement, so it sees a closure committed during the wait.
+  IF EXISTS (
+    SELECT 1 FROM neoraptor.run_events
+    WHERE run_id = NEW.run_id AND kind = 'capture_closed_unverified'
+  ) THEN
+    RAISE EXCEPTION 'run % capture is closed', NEW.run_id
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+-- DELETE stays possible, so staging data can still be cleaned up. Triggers
+-- fire in name order: capture_open must sort before the triggers that lock
+-- the parent artifact row.
+CREATE TRIGGER run_capture_accounting_capture_open
+  BEFORE UPDATE ON neoraptor.run_capture_accounting
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.reject_write_when_capture_closed();
+
+CREATE TRIGGER evidence_artifacts_capture_open
+  BEFORE INSERT OR UPDATE ON neoraptor.evidence_artifacts
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.reject_write_when_capture_closed();
+
+CREATE TRIGGER artifact_chunks_capture_open
+  BEFORE INSERT ON neoraptor.artifact_chunks
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.reject_write_when_capture_closed();
 
 -- Finalized-row immutability: evidence_artifacts.
 CREATE FUNCTION neoraptor.reject_finalized_artifact_change()
@@ -739,6 +815,9 @@ GRANT SELECT ON neoraptor.operators TO neoraptor_control;
 GRANT SELECT, INSERT ON neoraptor.fixture_config_revisions TO neoraptor_control;
 GRANT SELECT ON neoraptor.fixture_config_revisions TO neoraptor_broker;
 
+GRANT SELECT, INSERT ON neoraptor.resource_limits TO neoraptor_control;
+GRANT SELECT ON neoraptor.resource_limits TO neoraptor_broker;
+
 GRANT SELECT, INSERT ON neoraptor.execution_config_revisions TO neoraptor_control;
 GRANT SELECT ON neoraptor.execution_config_revisions TO neoraptor_broker;
 
@@ -805,6 +884,7 @@ REVOKE UPDATE, DELETE ON
   neoraptor.policy_revocations,
   neoraptor.fixture_config_revisions,
   neoraptor.execution_config_revisions,
+  neoraptor.resource_limits,
   neoraptor.start_idempotency,
   neoraptor.broker_instances,
   neoraptor.attempt_observations,

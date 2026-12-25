@@ -17,6 +17,7 @@ const APPEND_ONLY_TABLES: &[&str] = &[
     "policy_revocations",
     "fixture_config_revisions",
     "execution_config_revisions",
+    "resource_limits",
     "start_idempotency",
     "broker_instances",
     "attempt_observations",
@@ -59,6 +60,30 @@ async fn no_role_has_update_or_delete_on_an_append_only_table() {
         offending.is_empty(),
         "unexpected UPDATE/DELETE grants: {offending:?}"
     );
+}
+
+/// Catalog check: control writes limits, the broker reads them for its final
+/// check, and ingestion has no access.
+#[tokio::test]
+async fn only_control_and_broker_can_read_limits() {
+    let env = start_env().await;
+    let mut grants: Vec<(String, String)> = sqlx::query_as(
+        "SELECT grantee::text, privilege_type::text \
+         FROM information_schema.role_table_grants \
+         WHERE table_schema = 'neoraptor' AND table_name = 'resource_limits' \
+           AND grantee IN ('neoraptor_control', 'neoraptor_broker', 'neoraptor_ingestion')",
+    )
+    .fetch_all(&env.migrator)
+    .await
+    .expect("query role_table_grants");
+    grants.sort();
+    let expected = [
+        ("neoraptor_broker", "SELECT"),
+        ("neoraptor_control", "INSERT"),
+        ("neoraptor_control", "SELECT"),
+    ]
+    .map(|(role, privilege)| (role.to_string(), privilege.to_string()));
+    assert_eq!(grants, expected);
 }
 
 /// Catalog check: no role was ever granted CREATE on the neoraptor schema.

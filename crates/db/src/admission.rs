@@ -3,6 +3,7 @@
 use crate::authorization::{Denial, Evaluation, authorize};
 use crate::events::{NewEvent, current_revision, insert_event};
 use crate::locks::{LockClass, lock, lock_operator_status};
+use neoraptor::capture::CaptureAccounting;
 use neoraptor::domain::{
     AdmissionOutcome, AdmissionRejection, AuthorizationDenial, CaptureBudget, ExecutionSlotState,
     RunEligibility, decide_admission,
@@ -174,12 +175,10 @@ async fn stored_result(
     request: &StartRequest<'_>,
 ) -> Result<Option<StartResult>, StartError> {
     let row: Option<(bool, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT k.run_id = $3 AND k.request_id = $4 \
-                    AND k.normalized_request_data = r.normalized_request_data, \
-                k.outcome::text, k.rejection_code::text, k.attempt_id \
-         FROM neoraptor.start_idempotency k \
-         JOIN neoraptor.probe_requests r ON r.run_id = k.run_id AND r.id = k.request_id \
-         WHERE k.operator_id = $1 AND k.operation = 'start' AND k.idempotency_key = $2",
+        "SELECT run_id = $3 AND request_id = $4, \
+                outcome::text, rejection_code::text, attempt_id \
+         FROM neoraptor.start_idempotency \
+         WHERE operator_id = $1 AND operation = 'start' AND idempotency_key = $2",
     )
     .bind(request.operator_id)
     .bind(request.idempotency_key)
@@ -211,19 +210,18 @@ async fn capture_budget(
     conn: &mut PgConnection,
     run_id: Uuid,
 ) -> Result<CaptureBudget, StartError> {
-    let available: bool = sqlx::query_scalar(
-        "SELECT reserved_bytes + retained_bytes < capture_limit \
+    let (limit, reserved, retained): (i64, i64, i64) = sqlx::query_as(
+        "SELECT capture_limit, reserved_bytes, retained_bytes \
          FROM neoraptor.run_capture_accounting WHERE run_id = $1",
     )
     .bind(run_id)
     .fetch_optional(conn)
     .await?
     .ok_or(StartError::Inconsistent)?;
-    Ok(if available {
-        CaptureBudget::Available
-    } else {
-        CaptureBudget::Exhausted
-    })
+    let bytes = |stored: i64| u64::try_from(stored).map_err(|_| StartError::Inconsistent);
+    CaptureAccounting::from_stored(bytes(limit)?, bytes(reserved)?, bytes(retained)?)
+        .map(|accounting| accounting.budget())
+        .map_err(|_| StartError::Inconsistent)
 }
 
 /// A run is eligible while it is `Created` (not aborted) and has no attempt.
@@ -407,11 +405,10 @@ async fn store_result(
     };
     sqlx::query(
         "INSERT INTO neoraptor.start_idempotency \
-         (id, operator_id, idempotency_key, normalized_request_data, outcome, rejection_code, \
+         (id, operator_id, idempotency_key, outcome, rejection_code, \
           run_id, request_id, approval_id, attempt_id, created_at) \
-         SELECT $1, $2, $3, normalized_request_data, $4::neoraptor.idempotency_outcome, \
-                $5::neoraptor.idempotency_rejection_code, run_id, id, $8, $9, now() \
-         FROM neoraptor.probe_requests WHERE run_id = $6 AND id = $7",
+         VALUES ($1, $2, $3, $4::neoraptor.idempotency_outcome, \
+                 $5::neoraptor.idempotency_rejection_code, $6, $7, $8, $9, now())",
     )
     .bind(Uuid::now_v7())
     .bind(request.operator_id)

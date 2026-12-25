@@ -227,8 +227,8 @@ untrusted worker output). Each gets only the grants in the table below.
 
 **Append-only tables.** No role has `UPDATE` or `DELETE` on `run_events`,
 `scope_policies`, `probe_requests`, `approvals`, `policy_revocations`,
-`fixture_config_revisions`, `execution_config_revisions`, `start_idempotency`,
-`broker_instances`, `attempt_observations`, `artifact_event_links`, or
+`fixture_config_revisions`, `execution_config_revisions`, `resource_limits`,
+`start_idempotency`, `broker_instances`, `attempt_observations`, `artifact_event_links`, or
 `artifact_cleanup_log`.
 
 **Actor binding.** A `SECURITY INVOKER` trigger limits which `actor` each role may
@@ -269,6 +269,7 @@ artifact, so they cannot race finalization.
 | `operators` | SELECT | — | — |
 | `fixture_config_revisions` | SELECT, INSERT | SELECT | — |
 | `execution_config_revisions` | SELECT, INSERT | SELECT | — |
+| `resource_limits` | SELECT, INSERT | SELECT | — |
 | `deployment_identity` | SELECT | — | — |
 | `runs` | SELECT, INSERT | SELECT | SELECT |
 | `scope_policies` | SELECT, INSERT | SELECT | — |
@@ -312,7 +313,7 @@ but never return to an earlier one.
 | 2 | The scoped `start_idempotency` key, through its unique constraint |
 | 3 | Run authorization: policy and revocation (advisory, by run) |
 | 4 | Attempt, claim, and broker-incarnation rows |
-| 5 | Per-run capture-accounting row |
+| 5 | Run capture: accounting, and closing the run's capture (advisory, by run) |
 | 6 | Artifact and chunk rows |
 | 7 | Run event append (advisory, by run) |
 
@@ -375,9 +376,10 @@ The decisions behind this section are in
 [ADR-024](adr/ADR-024-recorded-authorization-decisions.md).
 
 **Key scope.** A key is 1 to 128 bytes and is scoped to
-`(operator_id, operation, idempotency_key)`. A lookup compares the `run_id`, the
-`request_id`, and the complete normalized value exactly; reuse for a different
-run or request is a mismatch even when the value is identical. Keys and their
+`(operator_id, operation, idempotency_key)`. A lookup compares the `run_id` and the
+`request_id`. A stored request never changes, so the same identifiers mean the same
+content; reuse for a different run or request is a mismatch even when the content is
+identical. Keys and their
 results are kept for the deployment lifetime and are never reused.
 
 **Operator status.** The API authenticates the caller. Admission then requires
@@ -423,7 +425,7 @@ run serialize and the later one re-reads state.
 
 | Submission | Result and side effects |
 |---|---|
-| Same key, same run, request, and value | The original stored result, even if the slot or budget has since changed. |
+| Same key, same run and request | The original stored result, even if the slot or budget has since changed. |
 | Same key, any difference | `Conflict`; the original record is unchanged. |
 | New key, policy denied | The denial; appends `policy_evaluated` (`denied`) if it is the first identical one. |
 | New key, run not eligible | Stores `Rejected(run_not_eligible)`; appends no event. |
@@ -446,11 +448,12 @@ the run's `run_capture_accounting` row, with `capture_limit` set to the per-run 
 and both counters at zero. Admission only reads it; a missing row or non-positive
 limit fails closed.
 
-**Resource limits.** A stored limit document is a JSON object with exactly these
-integer keys: `execution_runtime_ms`, `connect_timeout_ms`,
+**Resource limits.** Configurations, policies, and approvals each reference one
+immutable `resource_limits` row with these required integer columns:
+`execution_runtime_ms`, `connect_timeout_ms`,
 `response_header_bytes`, `artifact_capture_bytes`, `run_capture_bytes`,
 `worker_memory_bytes`, `worker_cpu_cores`, `worker_processes`, and
-`writable_temp_bytes`. A missing or unknown key fails closed.
+`writable_temp_bytes`. Check constraints refuse an invalid value when it is written.
 
 ## Idempotency, claims, launch, and revocation ordering
 
@@ -459,12 +462,11 @@ the fixture and execution configuration revisions selected by that policy, and
 approved resource limits that satisfy the policy and execution-configuration
 ceilings. An attempt must reference the same request as its approval. An
 accepted idempotency result references that consistent request, approval, and
-attempt, its normalized data equals the referenced immutable request data, and
-it has no rejection code; busy and rejected results have null approval/attempt,
+attempt, and it has no rejection code; busy and rejected results have null approval/attempt,
 busy has no rejection code, and rejected has `run_not_eligible` or the
 defensive `capture_budget_exhausted`. Enforce these with composite unique and
-foreign keys and CHECK/transaction rules; normalized-value or run-ID equality
-alone does not establish exact approval.
+foreign keys and CHECK/transaction rules; equal content or run ID alone does not
+establish exact approval.
 
 **Policy revision creation and supersession (Proposed).** Neither path exists
 yet. When they are written:
@@ -661,10 +663,48 @@ reconciliation (see the replay rule).
 
 If accounting disagrees and the evidence cannot establish safe totals, do not
 expose or finalize unverifiable staging data, create reservations, release the
-slot, or re-enable dispatch. Surface the inconsistency for operator
-reconciliation and keep capture and dispatch disabled until the state is
-consistent. Orphaned chunks without a trustworthy artifact/accounting
+slot, or re-enable dispatch. Surface the inconsistency, and keep capture and
+dispatch disabled until the state is consistent or an operator closes the run's
+capture. Orphaned chunks without a trustworthy artifact/accounting
 association are not automatically deleted.
+
+#### Closing a run's capture
+
+**Partly implemented.** The database enforces who may close a run's capture, that it
+happens once, and that nothing is captured afterwards. The operator command and the
+conditions it checks are `Proposed`. Decided in
+[ADR-023](adr/ADR-023-event-ownership-and-scoped-reconciliation.md#closing-a-runs-capture).
+Nobody can correct counters whose true values are unknown, so an operator may only
+stop that run from capturing anything more.
+
+The control service appends one `capture_closed_unverified` event, with
+`actor = operator` and `actor_operator_id` set. Its transaction takes the operator
+status, run capture, and run append locks, and is refused unless:
+
+- the operator is active;
+- the broker has recorded the worker stopped or absent, and no capture owner can
+  resume;
+- recovery has found an accounting mismatch that it could not reconcile;
+- the run has no earlier `capture_closed_unverified` event (a unique index enforces
+  this).
+
+The payload holds the counters as found, the totals recomputed from artifact records,
+the affected artifact IDs, and a reason code. It holds no artifact bytes.
+
+After it commits:
+
+- **No more capture.** Every reservation, chunk write, and finalization takes the run
+  capture lock (class 5) before any artifact row, and fails if the event exists.
+  Database triggers take the same lock and enforce the same rule.
+- **Counters stay as they were.** The run's whole `capture_limit` counts as used, and
+  recovery no longer compares or changes its accounting.
+- **Evidence stays honest.** Unverifiable staging is never shown as evidence.
+  Finalized artifacts keep their digests and stay readable. If the attempt has no
+  observation, ingestion records `Unavailable(reason)` without changing a counter.
+- **The slot can be released.** The accounting and the reservation count as resolved.
+  Every other [slot release](#broker-transition-contract) condition still applies.
+- **Nothing else changes.** The event sets no execution outcome or run state, and does
+  not permit another attempt.
 
 Remove abandoned staging chunks only in bounded cleanup transactions. Each
 successful one atomically records an `artifact_cleanup_reconciliation_recorded`
@@ -751,7 +791,7 @@ established.
 | Crash before container creation | Intent/claim/authorization may exist | No worker if absence is established | Inspect ownership and Docker inventory; record launch failure, or unknown if uncertain | After ownership and cleanup reconciliation |
 | Crash after creation, or after start before acknowledgement | Durable worker identity; container ID may be missing | Worker may contact fixture | Reconcile by trusted identifiers; stop survivor; preserve unknown outcome | No until stop/cleanup is established |
 | Persistence failure during capture | Prior accepted facts only; failure may be unpersistable | Worker may already have contacted fixture | Stop dispatch; cancel active work; bounded stream cleanup; preserve known facts and uncertainty | No until persistence and recovery are healthy |
-| Run capture accounting disagrees with artifacts | Counters, staging, or finalized records disagree | None authorized | Stop new reservations; do not expose unverifiable staging; reconcile verified totals with an attributed event or surface the discrepancy | No until consistent; slot not released while unresolved |
+| Run capture accounting disagrees with artifacts | Counters, staging, or finalized records disagree | None authorized | Stop new reservations; do not expose unverifiable staging; reconcile verified totals with an attributed event; otherwise an operator may [close the run's capture](#closing-a-runs-capture) | No until consistent or closed; slot not released while unresolved |
 | Capture cap exceeded | Retained bytes up to cap | Request may have completed or been interrupted | Retain no excess; mark incomplete; terminate and clean stream boundedly | After worker stop and cleanup |
 | Policy expiry/revocation | Approval/revocation and authorization-ordering facts as committed | Effects before cancellation may exist | Before launch deny; after authorization cancel and stop boundedly | Only after current policy and slot are valid |
 | Artifact finalization interrupted | Staging chunks; no finalization link unless the final transaction committed | Outcome independent | Verify chunks, count, reservation, digest; atomically finalize verified bytes as incomplete(reason) or record unavailable(reason) without an artifact; clean orphans boundedly | After artifact and attempt reconciliation |

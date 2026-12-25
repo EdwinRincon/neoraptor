@@ -22,6 +22,23 @@
 
 **Not built yet:** multi-tenant SaaS, cloud/AD/Kubernetes testing, a marketplace, custom models, a full UI, and continuous production assessment.
 
+## Design commitments
+
+What we build, and what each choice means for the user. These are commitments, not
+current capability; the state of each is in the [decision map](adr/README.md).
+
+| Commitment | What it means | Rules |
+|---|---|---|
+| Scope is enforced outside the AI | All target traffic leaves through one gateway. It is closed by default and checks scope on every request. | [ADR-030](adr/ADR-030-egress-gateway.md) |
+| Agents get no shell | An agent can only submit structured requests from a reviewed catalog. It cannot approve, change policy, or see a credential. | [ADR-020](adr/ADR-020-untrusted-pluggable-agent-runtime.md) |
+| No service holds every key | Separate services, each with its own database role. Only the broker can reach Docker. | [M1 protocol](m1-protocol.md#per-service-database-roles-and-table-privileges) |
+| Every request is on record | The gateway stores a request before sending it. If it cannot store it, it does not send it. | [ADR-030](adr/ADR-030-egress-gateway.md#record-of-what-was-sent) |
+| Findings are proven by code, not by AI | A validator repeats the proof and runs a negative control. Then a human decides. | [ADR-029](adr/ADR-029-finding-validation.md) |
+| Only people approve | An agent or service account can never approve. From M4, the person signs each approval. | [ADR-018](adr/ADR-018-principal-model.md) |
+| Evidence can be checked offline | A signed bundle and a separate verifier show whether signed history was changed or removed. | [ADR-017](adr/ADR-017-evidence-format.md) |
+| Target data stays in its engagement | Models and plans see aliases instead of real names. No model is trained on customer data. | [ADR-025](adr/ADR-025-run-learning-and-data-retention.md) |
+| Runs on your own machine | One Linux host and PostgreSQL are enough. In a customer's network, the runner only connects outward. | [ADR-013](adr/ADR-013-control-and-execution-plane-separation.md) |
+
 ## Customer and problem
 
 Target users in the beachhead are security consultancies and internal application-security teams performing supervised web/API assessments. This is a hypothesis, not validated market research.

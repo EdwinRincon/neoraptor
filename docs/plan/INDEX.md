@@ -20,7 +20,7 @@ Milestone gates and the design decisions tied to them, in dependency order. Evid
 |---|---|---|---|---|
 | 1 | M1 Gate A | Pure Rust domain slice, including the ADR-018 approving-principal id on approvals | Implemented and tested — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
 | 2 | M1 Gate A | Per-service database roles | Implemented and tested — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
-| 3 | M1 Gate A | ADR-010 pure-domain capture accounting | Not started | Separate authorization |
+| 3 | M1 Gate A | ADR-010 pure-domain capture accounting | Implemented and tested — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
 | 4 | M1 Gate A | Persistence and migrations | In progress — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
 | 5 | M1 Gate B | Worker-to-ingestion channel (design) | Open — see [deferred items](STATUS.md#deferred-items) | — |
 | 6 | M1 Gate B | Broker and network enforcement | Not started | Item 5 reviewed; separate authorization |
@@ -49,6 +49,7 @@ Items 1–8 follow the milestone gates below. Items 9–13 and 18–23 are seque
 | Work | Decisions |
 |---|---|
 | Any API endpoint | [ADR-019](../adr/ADR-019-api-first-integration-surface.md): contract before code |
+| Any new service, worker, agent, check, or client | [ADR-031](../adr/ADR-031-implementation-languages.md): which language, and why |
 | M1 Gate A | ADR-001, 002, 003, 005, 008 to 012, 018, 023, 024, 028 |
 | M1 Gates B and C | ADR-003, 004, 005, 006, 010, 013, 028 |
 | M1 Gate D | ADR-019, and the [frontend contract](../frontend.md) |

@@ -25,8 +25,8 @@ is not evidence that a test exists.
 - Precedence of `run_not_eligible`, `Busy`, and capture budget. A `Busy` start
   leaves the run eligible under a new key.
 - One attempt per run, including under concurrent starts.
-- Key reuse: an identical request returns the original result; a different run,
-  request, or value conflicts; concurrent first use commits one result; recovery
+- Key reuse: an identical request returns the original result; a different run
+  or request conflicts; concurrent first use commits one result; recovery
   after a lost acknowledgement and after restart.
 - Recorded decisions: one `allowed` event per accepted admission, referencing its
   attempt; the first of identical denials recorded and repeats not; a denial
@@ -54,7 +54,11 @@ is not evidence that a test exists.
 - Interrupted staging is recovered only after its owner stops. Unverifiable
   staging is rejected. Finalization and event linkage are atomic, and require
   chunk bytes to equal retained bytes.
-- Unresolved accounting keeps capture, dispatch, and the slot disabled.
+- Unresolved accounting keeps capture, dispatch, and the slot disabled until an
+  operator [closes the run's capture](m1-protocol.md#closing-a-runs-capture). Closing
+  is refused while the worker or a capture owner may still run, when accounting is
+  consistent, and a second time. Afterwards every reservation, chunk write, and
+  finalization fails, including one racing the close, and no counter changes.
 - Observation, outcome, and finding stay independent; an HTTP status is not a
   finding.
 

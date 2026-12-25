@@ -39,33 +39,29 @@ same type as an execution fact.
 `reconciliation_recorded` no longer exists; a reconciliation event cannot be
 recorded without its scope.
 
+6. `control_service` owns `request_proposed` and records who proposed the request. An
+   agent never writes events itself.
+7. `attempt_interrupted` is removed. `attempt_outcome_recorded` with `interrupted`
+   already records the same fact, and two events for one fact can disagree.
+
+### Closing a run's capture
+
+When ingestion cannot verify a run's accounting, an operator may not correct the
+counters, because nobody can know the right values. They may only close that run's
+capture for good, with an operator-only kind, `capture_closed_unverified`. The slot
+can then be released, so one damaged run does not stop the deployment. The conditions
+and effects are in the [M1 protocol](../m1-protocol.md#closing-a-runs-capture).
+
 ## Consequences
 
 - A new event kind needs a decided owner, a constraint, and a negative test for
   each other actor before it is written.
-- The constraints bind the actor value a role may assert, not the process using
-  the role. A compromised role can still write its own actor's kinds.
+- A compromised service can still write its own kinds. No single role can write a
+  whole false history, because an execution needs matching events from the control
+  service, the broker, and ingestion. The offline verifier reports any that are
+  missing ([ADR-017](./ADR-017-evidence-format.md)).
 - The migration was edited in place because no deployment exists. After the
   first deployment, an ownership change is a new migration.
-
-## Pending decisions
-
-- Owners for `request_proposed` and `attempt_interrupted`. `worker_report` cannot
-  record them; other actors can until they are decided. `policy_evaluated` is
-  decided by [ADR-024](./ADR-024-recorded-authorization-decisions.md).
-- How an operator reconciles accounting that ingestion cannot verify. The
-  [M1 protocol](../m1-protocol.md#recovery-and-cleanup-accounting) surfaces that
-  case for operator reconciliation, but no operator-attributed accounting kind
-  exists and this decision adds none.
-
-## Alternatives considered
-
-- **A `reconciliation_scope` column with a check tying each scope to its
-  actors:** equal enforcement, but the distinction would live in a column that
-  every replay and query must remember to read. A distinct kind makes the
-  distinction part of the event type.
-- **One kind, scope in the payload:** the payload is not a type, and the
-  database cannot constrain which actor writes which payload.
 
 ## References
 
