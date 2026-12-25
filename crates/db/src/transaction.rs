@@ -1,7 +1,7 @@
 //! Steps shared by the transactions that act for an operator or append events.
 
 use crate::locks::lock_operator_status;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 /// Whether `operator_id` may act, held true until this transaction ends.
@@ -20,8 +20,15 @@ pub(crate) async fn lock_active_operator(
     Ok(active == Some(true))
 }
 
-/// Whether a failed commit is known not to have happened, because the server
-/// answered. Otherwise its outcome is unknown.
-pub(crate) fn commit_was_refused(error: &sqlx::Error) -> bool {
-    matches!(error, sqlx::Error::Database(_))
+/// Commits. A failure is `refused` if the server answered, so nothing was written,
+/// and otherwise `unknown`.
+pub(crate) async fn commit<E>(
+    tx: Transaction<'_, Postgres>,
+    refused: fn(sqlx::Error) -> E,
+    unknown: fn(sqlx::Error) -> E,
+) -> Result<(), E> {
+    tx.commit().await.map_err(|error| match error {
+        sqlx::Error::Database(_) => refused(error),
+        _ => unknown(error),
+    })
 }

@@ -7,7 +7,7 @@
 
 use crate::events::{NewEvent, current_revision, insert_event};
 use crate::locks::{LockClass, lock};
-use crate::transaction::commit_was_refused;
+use crate::transaction;
 use neoraptor::capture::{
     ApprovedCapture, CaptureAccounting, CaptureAccountingError, CaptureReservation,
 };
@@ -733,11 +733,5 @@ fn to_stored(value: u64) -> Result<i64, CaptureError> {
 }
 
 pub(crate) async fn commit(tx: Transaction<'_, Postgres>) -> Result<(), CaptureError> {
-    tx.commit().await.map_err(|e| {
-        if commit_was_refused(&e) {
-            CaptureError::Database(e)
-        } else {
-            CaptureError::Indeterminate(e)
-        }
-    })
+    transaction::commit(tx, CaptureError::Database, CaptureError::Indeterminate).await
 }

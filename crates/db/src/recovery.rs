@@ -4,16 +4,18 @@
 //! Both operations judge the stored evidence with the same check, so an operator
 //! can never close a capture that recovery could still settle.
 
-use crate::events::{NewEvent, current_revision, insert_event};
+use crate::events::{NewEvent, append_next, recorded_by};
 use crate::evidence::{
     CaptureError, Completeness, FinalizeCapture, capture_closed, commit, finalize_staging,
     load_artifact, observe_unavailable,
 };
 use crate::locks::{LockClass, lock};
-use crate::transaction::{commit_was_refused, lock_active_operator};
+use crate::transaction::{self, lock_active_operator};
 use neoraptor::domain::{CaptureReasonCode, ObservationAvailability};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
+
+const CAPTURE_CLOSED: &str = "capture_closed_unverified";
 
 /// What one recovery wrote. Empty when the run was already settled.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,7 +208,7 @@ pub async fn close_capture(pool: &PgPool, request: &CloseCapture) -> Result<(), 
     if !run_exists(&mut tx, run_id).await? {
         return Err(CloseCaptureError::NotFound);
     }
-    match closed_by(&mut tx, run_id).await? {
+    match recorded_by(&mut tx, run_id, CAPTURE_CLOSED).await? {
         Some(operator_id) if operator_id == request.operator_id => return Ok(()),
         Some(_) => return Err(CloseCaptureError::AlreadyClosed),
         None => {}
@@ -220,27 +222,15 @@ pub async fn close_capture(pool: &PgPool, request: &CloseCapture) -> Result<(), 
         return Err(CloseCaptureError::CaptureRecoverable);
     };
 
-    let event = NewEvent {
-        id: Uuid::now_v7(),
-        kind: "capture_closed_unverified".into(),
-        schema_version: 1,
-        actor: "operator".into(),
-        actor_operator_id: Some(request.operator_id),
-        actor_reference: "control".into(),
-        request_id: None,
-        policy_revision_id: None,
-        attempt_id: None,
-        payload: closure_payload(&evidence, &problem),
-    };
-    let sequence = current_revision(&mut tx, run_id).await? + 1;
-    insert_event(&mut tx, run_id, sequence, &event).await?;
-    tx.commit().await.map_err(|e| {
-        if commit_was_refused(&e) {
-            CloseCaptureError::Database(e)
-        } else {
-            CloseCaptureError::Indeterminate(e)
-        }
-    })
+    let payload = closure_payload(&evidence, &problem);
+    let event = NewEvent::by_operator(CAPTURE_CLOSED, request.operator_id, payload);
+    append_next(&mut tx, run_id, &event).await?;
+    transaction::commit(
+        tx,
+        CloseCaptureError::Database,
+        CloseCaptureError::Indeterminate,
+    )
+    .await
 }
 
 async fn run_exists(conn: &mut PgConnection, run_id: Uuid) -> Result<bool, sqlx::Error> {
@@ -248,17 +238,6 @@ async fn run_exists(conn: &mut PgConnection, run_id: Uuid) -> Result<bool, sqlx:
         .bind(run_id)
         .fetch_one(conn)
         .await
-}
-
-/// The operator who closed the run's capture, if it is closed.
-async fn closed_by(conn: &mut PgConnection, run_id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT actor_operator_id FROM neoraptor.run_events \
-         WHERE run_id = $1 AND kind = 'capture_closed_unverified'",
-    )
-    .bind(run_id)
-    .fetch_optional(conn)
-    .await
 }
 
 #[derive(sqlx::FromRow)]
@@ -373,8 +352,7 @@ async fn settle_counters(conn: &mut PgConnection, run_id: Uuid) -> Result<bool, 
             json_ids(&evidence.artifact_ids()),
         ),
     };
-    let sequence = current_revision(conn, run_id).await? + 1;
-    insert_event(conn, run_id, sequence, &event).await?;
+    append_next(conn, run_id, &event).await?;
     Ok(true)
 }
 

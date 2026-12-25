@@ -1,7 +1,7 @@
 //! Per-run event append (docs/m1-protocol.md, "Per-run event append").
 
 use crate::locks::{LockClass, lock};
-use crate::transaction::commit_was_refused;
+use crate::transaction::commit;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -21,6 +21,24 @@ pub struct NewEvent {
     pub attempt_id: Option<Uuid>,
     /// JSON text, compared as `jsonb`.
     pub payload: String,
+}
+
+impl NewEvent {
+    /// Something the control service records for an operator.
+    pub(crate) fn by_operator(kind: &str, operator_id: Uuid, payload: String) -> Self {
+        Self {
+            id: Uuid::now_v7(),
+            kind: kind.into(),
+            schema_version: 1,
+            actor: "operator".into(),
+            actor_operator_id: Some(operator_id),
+            actor_reference: "control".into(),
+            request_id: None,
+            policy_revision_id: None,
+            attempt_id: None,
+            payload,
+        }
+    }
 }
 
 /// The durable result of an append.
@@ -169,13 +187,7 @@ async fn try_append(
         sequences.push(sequence);
     }
 
-    tx.commit().await.map_err(|e| {
-        if commit_was_refused(&e) {
-            AppendError::Database(e)
-        } else {
-            AppendError::Indeterminate(e)
-        }
-    })?;
+    commit(tx, AppendError::Database, AppendError::Indeterminate).await?;
     Ok(Appended { sequences })
 }
 
@@ -189,6 +201,34 @@ pub(crate) async fn current_revision(
     )
     .bind(run_id)
     .fetch_one(conn)
+    .await
+}
+
+/// Writes `event` after the run's last one, inside the caller's transaction. Hold
+/// the run append lock.
+pub(crate) async fn append_next(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    event: &NewEvent,
+) -> Result<(), sqlx::Error> {
+    let sequence = current_revision(conn, run_id).await? + 1;
+    insert_event(conn, run_id, sequence, event).await
+}
+
+/// The operator who recorded the run's event of `kind`, a kind that a run records
+/// at most once.
+pub(crate) async fn recorded_by(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    kind: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT actor_operator_id FROM neoraptor.run_events \
+         WHERE run_id = $1 AND kind = $2::neoraptor.event_kind",
+    )
+    .bind(run_id)
+    .bind(kind)
+    .fetch_optional(conn)
     .await
 }
 

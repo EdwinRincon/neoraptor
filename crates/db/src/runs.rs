@@ -2,7 +2,7 @@
 
 use crate::events::{NewEvent, insert_event};
 use crate::locks::{LockClass, lock};
-use crate::transaction::{commit_was_refused, lock_active_operator};
+use crate::transaction::{commit, lock_active_operator};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -94,13 +94,7 @@ pub async fn create_run(pool: &PgPool, request: &CreateRun) -> Result<(), Create
     insert_run(&mut tx, request, ceiling.capture_limit).await?;
     insert_event(&mut tx, request.run_id, 1, &run_created(request, &ceiling)).await?;
 
-    tx.commit().await.map_err(|e| {
-        if commit_was_refused(&e) {
-            CreateRunError::Database(e)
-        } else {
-            CreateRunError::Indeterminate(e)
-        }
-    })
+    commit(tx, CreateRunError::Database, CreateRunError::Indeterminate).await
 }
 
 async fn require_deployment_identity(

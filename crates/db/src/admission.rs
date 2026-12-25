@@ -1,15 +1,15 @@
 //! Admission and start idempotency (docs/m1-protocol.md).
 
 use crate::authorization::{Denial, Evaluation, authorize};
-use crate::events::{NewEvent, current_revision, insert_event};
+use crate::events::{NewEvent, append_next};
 use crate::locks::{LockClass, lock};
-use crate::transaction::{commit_was_refused, lock_active_operator};
+use crate::transaction::{commit, lock_active_operator};
 use neoraptor::capture::CaptureAccounting;
 use neoraptor::domain::{
     AdmissionOutcome, AdmissionRejection, AuthorizationDenial, CaptureBudget, ExecutionSlotState,
     RunEligibility, decide_admission,
 };
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool};
 use std::time::SystemTime;
 use uuid::Uuid;
 
@@ -126,7 +126,7 @@ pub async fn start_run(
     if let Err(denial) = evaluation.verdict {
         if !denial_recorded(&mut tx, request, denial).await? {
             record_decision(&mut tx, request, &evaluation, None).await?;
-            commit(tx).await?;
+            commit(tx, StartError::Database, StartError::Indeterminate).await?;
         }
         return Err(denial.into());
     }
@@ -153,18 +153,8 @@ pub async fn start_run(
     };
     store_result(&mut tx, request, result).await?;
 
-    commit(tx).await?;
+    commit(tx, StartError::Database, StartError::Indeterminate).await?;
     Ok(result)
-}
-
-async fn commit(tx: Transaction<'_, Postgres>) -> Result<(), StartError> {
-    tx.commit().await.map_err(|e| {
-        if commit_was_refused(&e) {
-            StartError::Database(e)
-        } else {
-            StartError::Indeterminate(e)
-        }
-    })
 }
 
 async fn stored_result(
@@ -363,7 +353,6 @@ async fn record_event(
     attempt_id: Option<Uuid>,
     payload: &str,
 ) -> Result<(), StartError> {
-    let sequence = current_revision(conn, request.run_id).await? + 1;
     let event = NewEvent {
         id: Uuid::now_v7(),
         kind: kind.into(),
@@ -376,7 +365,7 @@ async fn record_event(
         attempt_id,
         payload: payload.into(),
     };
-    insert_event(conn, request.run_id, sequence, &event).await?;
+    append_next(conn, request.run_id, &event).await?;
     Ok(())
 }
 
