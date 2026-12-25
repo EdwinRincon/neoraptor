@@ -7,8 +7,9 @@ updates:
       day: monday
     open-pull-requests-limit: 5
     groups:
-      patch-updates:
+      rust-minor-patch:
         update-types:
+          - minor
           - patch
 
   - package-ecosystem: github-actions
@@ -17,3 +18,7 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns:
+          - "*"

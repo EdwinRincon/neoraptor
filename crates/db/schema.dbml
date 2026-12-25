@@ -93,6 +93,23 @@ Enum capture_reason_code {
   integrity_failure
 }
 
+// Provisional: not derived from an existing reason-code vocabulary in
+// docs/security.md or docs/domain-model.md. Revisit if either document later
+// defines revocation reasons.
+Enum policy_revocation_reason {
+  operator_requested
+  superseded_by_new_revision
+  security_concern
+}
+
+// Matches the two cleanup cases in
+// docs/m1-protocol.md#artifact-staging-and-bounded-storage and
+// docs/m1-protocol.md#recovery-and-cleanup-accounting.
+Enum artifact_cleanup_reason {
+  abandoned_staging
+  orphaned_chunk
+}
+
 Enum event_kind {
   run_created
   request_proposed
@@ -158,8 +175,8 @@ Table execution_config_revisions {
 
 Table runs {
   id             uuid [pk]
-  tenant_id      uuid [not null]
-  engagement_id  uuid [not null]
+  tenant_id      uuid [not null, ref: > deployment_identity.tenant_id]
+  engagement_id  uuid [not null, ref: > deployment_identity.engagement_id]
   created_by     uuid [not null, ref: > operators.id]
   created_at     timestamptz [not null]
 
@@ -167,7 +184,16 @@ Table runs {
     (id, created_by) [unique, name: "uniq_run_identity_owner"]
   }
 
-  Note: "Run identity is created before approval so legitimate pre-approval events do not need a fabricated authorization reference. Current run state belongs in events/projections, not a mutable authoritative status column. tenant_id and engagement_id are the ADR-012 ownership identifiers; M1 stores one fixed value of each from validated deployment configuration, and they are immutable after creation. No other table carries them, and there are no tenant or engagement tables."
+  Note: "Run identity is created before approval so legitimate pre-approval events do not need a fabricated authorization reference. Current run state belongs in events/projections, not a mutable authoritative status column. tenant_id and engagement_id are the ADR-012 ownership identifiers; M1 stores one fixed value of each from validated deployment configuration, and they are immutable after creation. No other table carries them. Both are foreign keys into the singleton deployment_identity table below, which is how the database enforces that every run's tenant_id and engagement_id match the one authorized tenant and engagement context, rather than that being enforced only by comparing Run values with ==."
+}
+
+Table deployment_identity {
+  id             integer [pk]
+  tenant_id      uuid [not null, unique]
+  engagement_id  uuid [not null, unique]
+  created_at     timestamptz [not null]
+
+  Note: "Singleton row: exactly one row with id=1 is required, enforced the same way as deployment_execution_slot.slot_id below (CHECK (id = 1) plus a migration-seeded row). Provisioned once by deployment/bootstrap tooling under a separate administrative role, like the one operators row; none of the three application roles is ever granted INSERT or UPDATE on it. This is the one fixed tenant/engagement pair M1 stores; a future multi-tenant design replaces this table rather than adding rows to it."
 }
 
 Table scope_policies {
@@ -233,14 +259,14 @@ Table policy_revocations {
   run_id              uuid [not null, ref: > runs.id]
   policy_revision_id  uuid [not null]
   operator_id         uuid [not null, ref: > operators.id]
-  reason_code         text [not null]
+  reason_code         policy_revocation_reason [not null]
   revoked_at          timestamptz [not null]
 
   Indexes {
     (run_id, policy_revision_id) [unique, name: "uniq_policy_revocation"]
   }
 
-  Note: "Append-only revocation fact. Revocation is serialized against launch authorization using the transaction protocol in docs/m1-protocol.md."
+  Note: "Append-only revocation fact. Revocation is serialized against launch authorization using the transaction protocol in docs/m1-protocol.md. reason_code's value set is provisional (see the enum definition above), not derived from an existing specification."
 }
 
 Table execution_attempts {
@@ -321,7 +347,7 @@ Table deployment_execution_slot {
   active_attempt_id   uuid [unique, ref: > execution_attempts.id]
   updated_at          timestamptz [not null]
 
-  Note: "Live coordination state, not an accepted event; replay and projection rebuild cannot acquire or release it. Domain ExecutionSlotState mapping: Free = enabled with null active_attempt_id; Occupied = enabled with non-null active_attempt_id; RecoveryDisabled = recovery_disabled regardless of active_attempt_id. Exactly one row with slot_id=1 is required. Enforce singleton, atomic row locking, enabled/recovery-disabled rules, and release only after confirmed worker stop and required cleanup in the migration/transaction implementation."
+  Note: "Live coordination state, not an accepted event; replay and projection rebuild cannot acquire or release it. Domain ExecutionSlotState mapping: Free = enabled with null active_attempt_id; Occupied = enabled with non-null active_attempt_id; RecoveryDisabled = recovery_disabled regardless of active_attempt_id. Exactly one row with slot_id=1 is required: enforce the singleton concretely with CHECK (slot_id = 1) in addition to the primary key, with the one row seeded by migration, not application code. Enforce atomic row locking, enabled/recovery-disabled rules, and release only after confirmed worker stop and required cleanup in the migration/transaction implementation."
 }
 
 Table run_events {
@@ -365,7 +391,7 @@ Table run_capture_accounting {
   retained_bytes    bigint [not null]
   updated_at         timestamptz [not null]
 
-  Note: "Create this row in the transaction that appends run_created, with the configured positive capture_limit and reserved_bytes = retained_bytes = 0; admission only reads it. Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation; on abandoned staging cleanup release reservation. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions. Domain byte counts are u64; the persistence boundary must reject values above i64::MAX and never truncate."
+  Note: "Create this row in the transaction that appends run_created, with the configured positive capture_limit and reserved_bytes = retained_bytes = 0; admission only reads it. Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation; on abandoned staging cleanup release reservation. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions. Domain byte counts are u64; the persistence boundary must reject values above i64::MAX and never truncate. No finalized-row immutability trigger is proposed for this table: unlike evidence_artifacts/artifact_chunks it has no discrete per-row finalize moment, only a running per-run tally that legitimately changes across the run's lifetime. Its correctness instead rests on the nonnegative/aggregate-cap CHECK constraints above and on every update happening inside the serialized per-run accounting transaction already required by docs/m1-protocol.md."
 }
 
 Table evidence_artifacts {
@@ -390,7 +416,7 @@ Table evidence_artifacts {
     (run_id, attempt_id) [name: "idx_artifact_attempt"]
   }
 
-  Note: "Application-level HTTP data only, not wire bytes. Lifecycle (staging/finalized) is separate from capture completeness (complete/incomplete); a finalized artifact may be incomplete. Staging has no finalized completeness value; finalized has exactly one, finalized_at is set, and reserved_bytes is zero. Always retained_bytes <= max_retained_bytes; while staging, reserved_bytes = max_retained_bytes. Response metadata is limited to bounded status, content type, and content-length. Finalized artifacts require exact retained byte count and digest, including the digest of empty bytes for a zero-byte complete response. Incomplete capture requires a bounded reason code; complete capture has none. Enforce valid combinations, reservation accounting, finalization, and immutability with database constraints/transactions; DBML notes do not enforce them."
+  Note: "Application-level HTTP data only, not wire bytes. Lifecycle (staging/finalized) is separate from capture completeness (complete/incomplete); a finalized artifact may be incomplete. Staging has no finalized completeness value; finalized has exactly one, finalized_at is set, and reserved_bytes is zero. Always retained_bytes <= max_retained_bytes; while staging, reserved_bytes = max_retained_bytes. Response metadata is limited to bounded status, content type, and content-length. Finalized artifacts require exact retained byte count and digest, including the digest of empty bytes for a zero-byte complete response. Incomplete capture requires a bounded reason code; complete capture has none. Immutability: a BEFORE UPDATE trigger must reject any update where OLD.lifecycle = 'finalized', so the one staging-to-finalized transition is permitted and every later write to a finalized row is rejected regardless of role. Enforce valid combinations, reservation accounting, and finalization with database constraints/transactions; DBML notes do not enforce them."
 }
 
 Table attempt_observations {
@@ -423,7 +449,7 @@ Table artifact_chunks {
     (run_id, artifact_id, chunk_number) [pk, name: "pk_artifact_chunk_position"]
   }
 
-  Note: "Bound chunk size at the production read/write boundary and verify byte_count equals octet_length(chunk_bytes). Finalized artifacts reject chunk insert/update/delete; cleanup of staging/orphan rows is bounded and audited."
+  Note: "Bound chunk size at the production read/write boundary and verify byte_count equals octet_length(chunk_bytes) and is positive. Finalization requires the chunk bytes to equal the artifact's retained_bytes. Immutability: a BEFORE INSERT OR DELETE trigger must look up the parent evidence_artifacts row by (run_id, artifact_id) and reject the statement if its lifecycle is 'finalized'; no role is ever granted UPDATE on this table, so no UPDATE branch is needed. This is how finalized artifacts reject chunk insert/delete. Cleanup of abandoned staging or orphaned rows is bounded and audited (docs/m1-protocol.md#per-service-database-roles-and-table-privileges)."
 }
 
 Table artifact_event_links {
@@ -438,7 +464,24 @@ Table artifact_event_links {
     (run_id, event_id) [name: "idx_artifact_event_link_event"]
   }
 
-  Note: "For an artifact, link event_id to its accepted artifact_finalized event in the same transaction that writes the observation_recorded event/row and finalized metadata. An unfinished artifact has no finalized-evidence link."
+  Note: "For an artifact, link event_id to its accepted artifact_finalized event in the same transaction that writes the observation_recorded event/row and finalized metadata. An unfinished artifact has no finalized-evidence link. link_kind is bounded, not free text: today exactly one value is in use, so enforce CHECK (link_kind = 'artifact_finalized') rather than a full enum type; widen this only when a second link kind is actually needed."
+}
+
+Table artifact_cleanup_log {
+  id                 uuid [pk]
+  run_id             uuid [not null, ref: > runs.id]
+  artifact_id        uuid [not null]
+  table_name         text [not null]
+  deleted_row_count  integer [not null]
+  reason_code        artifact_cleanup_reason [not null]
+  deleted_at         timestamptz [not null]
+  xact_id            xid8 [not null, note: "Writing transaction, set by trigger"]
+
+  Indexes {
+    (run_id, artifact_id) [name: "idx_cleanup_log_artifact"]
+  }
+
+  Note: "Append-only audit record for the bounded DELETE on evidence_artifacts or artifact_chunks described in docs/m1-protocol.md#per-service-database-roles-and-table-privileges. Each DELETE statement against either table must insert exactly one row here, in the same transaction, naming the deleted table, how many rows that statement removed, and a bounded reason; cleaning up one abandoned staging artifact is two DELETE statements (chunks, then the artifact row) and so two rows here. table_name is bounded: enforce CHECK (table_name IN ('evidence_artifacts', 'artifact_chunks')). run_id is a foreign key to runs.id. artifact_id is deliberately not a foreign key to evidence_artifacts or artifact_chunks: a constraint there would either block the DELETE this table exists to audit, or (with ON DELETE CASCADE) delete the audit row along with the thing it records. It is a plain historical identifier that keeps meaning after the row it once named is gone; it may name a chunk's parent artifact that still exists (the orphaned_chunk case) or an artifact that no longer does (the abandoned_staging case). This table is never updated or deleted; it is the audit trail, not the deletion itself."
 }
 
 Ref: approvals.(run_id, request_id) > probe_requests.(run_id, id)

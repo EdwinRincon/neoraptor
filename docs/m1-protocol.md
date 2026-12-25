@@ -166,7 +166,7 @@ or client retry.
 
 ## PostgreSQL authorities and durability
 
-PostgreSQL (no major version selected) holds M1 metadata, accepted events,
+PostgreSQL 18 (the official `postgres:18-alpine` image) holds M1 metadata, accepted events,
 coordination, and bounded artifact chunks. Require synchronous commits for
 records that authorize execution, with `fsync` and full-page writes enabled;
 these prove neither that storage honors flushes nor provide backup, recovery,
@@ -189,6 +189,227 @@ cannot authorize execution, launch a worker, contact a target, issue a dispatch
 command, acquire or release a slot, create or change idempotency results,
 outcome facts, artifacts, or accounting counters, mutate accepted events, or
 change coordination state. Other sections refer to this rule.
+
+### Per-service database roles and table privileges
+
+Three PostgreSQL roles connect to the M1 database: `neoraptor_control` (the
+loopback control service), `neoraptor_broker` (the privileged execution broker
+of [ADR-013](adr/ADR-013-control-and-execution-plane-separation.md)), and
+`neoraptor_ingestion` (the bounded, authenticated control-plane ingestion
+boundary that validates untrusted worker output, per
+[security architecture](security.md)). Each role receives only the grants its
+operations in this protocol require; no role is ever granted more than
+`SELECT`, `INSERT`, `UPDATE`, or `DELETE` on a named table, and no role
+receives `DELETE` except the one bounded exception below. This uses ordinary
+table-level `GRANT`/`REVOKE` and triggers or `CHECK` constraints, never
+row-level security (RLS), which remains out of M1 scope. A migration
+realizing these roles and an integration test suite exercising the
+[testing.md](testing.md) requirements both exist (`crates/db`); evidence for
+them is recorded in [STATUS](plan/STATUS.md). This section is the design those
+tests check against.
+
+Every table in this section lives in one dedicated schema, `neoraptor` —
+never the default `public` schema. Each of the three roles additionally needs
+`GRANT USAGE ON SCHEMA neoraptor TO neoraptor_control, neoraptor_broker,
+neoraptor_ingestion`; `USAGE` lets a role look inside the schema at all and is
+a prerequisite for every table grant below, but confers no table-level
+privilege by itself. The migration must not issue `ALTER DEFAULT PRIVILEGES`
+for any of the three roles: a table added by a future migration starts with
+no grant to any role, and that absence, not an inherited default, is what
+keeps an unreviewed table inaccessible until this document is updated to
+grant it explicitly. Independent of which PostgreSQL major version is
+eventually selected (tracked separately under
+[Design and verification boundary](#design-and-verification-boundary)),
+`REVOKE CREATE ON SCHEMA neoraptor FROM PUBLIC` is required as defense in
+depth: it keeps an unrelated or compromised role from creating objects in
+this schema at all, regardless of version. None of the three application
+roles is ever granted `CREATE`, `ALTER`, or `DROP` on this schema or on any
+object inside it; a separate migration role, used only by deployment/bootstrap
+tooling when running migrations, owns that privilege. The three application
+roles only ever read and write rows through the grants this section
+specifies; they never run DDL.
+
+Each service connects to PostgreSQL authenticated as its own role for every
+session; no service uses `SET ROLE` to assume another's privileges, and none
+connects as a superuser or a shared administrative role. If a connection
+pooler is introduced, it must preserve this one-role-per-session identity
+(for example, session-level pooling, or a dedicated pool per role); a
+transaction-pooling mode that can detach a statement from its authenticating
+role would silently defeat the actor-kind binding below and needs its own
+review before use. This identity must be verified by test, not assumed:
+[testing.md](testing.md) requires every service-connection test to assert
+`current_user = session_user` on that connection, which is false exactly when
+a transaction-pooling mode (or any other mechanism) has detached the session
+from the role that authenticated it.
+
+**Append-only enforcement.** No role is ever granted `UPDATE` or `DELETE` on
+`run_events`, `scope_policies`, `probe_requests`, `approvals`,
+`policy_revocations`, `fixture_config_revisions`, `execution_config_revisions`,
+`start_idempotency`, `broker_instances`, `attempt_observations`,
+`artifact_event_links`, or `artifact_cleanup_log` (defined below). This is
+the role-level mechanism behind every schema
+note that says "database roles/constraints must deny update/delete" or
+"prevent update/delete." Grant `REVOKE ALL ... FROM PUBLIC` as the baseline and
+add only the `SELECT`/`INSERT` grants listed below; add an explicit
+`REVOKE UPDATE, DELETE` on these tables from every role as defense in depth
+against a future grant added by mistake.
+
+**Singleton slot and claim advancement.** Only `neoraptor_control` is ever
+granted `UPDATE` on `deployment_execution_slot`; no role is granted `INSERT` or
+`DELETE` on it (the one `slot_id = 1` row is seeded by migration, consistent
+with its documented singleton constraint). This is the privilege-level
+enforcement of "coordinator commits" in the broker transition contract below:
+the broker reports; only the control service's role clears the slot at
+release. Only `neoraptor_control` may `INSERT` an `execution_claims` row (the
+initial reserved claim created during admission); only `neoraptor_broker` is
+ever granted `UPDATE` on it, and only `neoraptor_broker` uses that grant
+(advancing launch progress, worker presence, cancellation status, and the
+outcome mirror). `neoraptor_control` has no `UPDATE` grant on
+`execution_claims`: the control service's slot-release action is fully
+described by clearing `deployment_execution_slot.active_attempt_id`, so it
+needs no write to `execution_claims` at all; if a future design step
+identifies a specific `execution_claims` column the control service must
+clear at release, that grant is added then, naming the column. Neither role
+is ever granted `DELETE` on `execution_claims`. This is the privilege-level
+enforcement of "only the owning broker incarnation advances an active claim";
+the broker instance check itself remains an application-level comparison, not
+a thing a grant can express.
+
+**Actor-kind binding on event append.** Each role's `INSERT` grant on
+`run_events` is additionally constrained, by a `BEFORE INSERT` trigger (or
+equivalent), to the `actor_kind` values that role may assert: `neoraptor_control`
+may insert only `actor IN ('operator', 'control_service')`; `neoraptor_broker`
+only `actor = 'broker'`; `neoraptor_ingestion` only `actor = 'worker_report'`.
+A role can record a fact only as itself; it cannot forge another service's
+attribution. This is in addition to, not instead of, the existing per-event
+actor requirements in [schema.dbml](../crates/db/schema.dbml) (for example,
+that `approval_recorded`, `policy_revoked`, and `run_aborted` require
+`actor = operator`). The trigger that enforces this binding must be declared
+`SECURITY INVOKER` (PostgreSQL's default), never `SECURITY DEFINER`: a
+definer-rights trigger runs with its owner's privileges instead of the
+inserting role's, which could let a role bypass its own actor-kind
+restriction or silently gain privileges it was never granted. Row-level
+security and definer functions are both out of M1 scope, above; this trigger
+must not become a back door for either.
+
+**The one bounded `DELETE`, and what makes it audited.** `neoraptor_ingestion`
+is the only role ever granted `DELETE`, and only on `evidence_artifacts` and
+`artifact_chunks`, for cleanup of abandoned staging artifacts and of orphaned
+chunk rows, both described under
+[Artifact staging and bounded storage](#artifact-staging-and-bounded-storage)
+and [Recovery and cleanup accounting](#recovery-and-cleanup-accounting). A
+trigger on each table must still reject deleting a row once its artifact (or
+its parent artifact, for a chunk) is `finalized`, regardless of the deleting
+role; the grant bounds *who* may delete, the trigger bounds *what* may be
+deleted.
+
+Neither the grant nor the trigger records *that* a deletion happened, so the
+schema adds `artifact_cleanup_log` ([schema.dbml](../crates/db/schema.dbml)):
+an append-only table that every such `DELETE` statement must be paired with,
+in the same transaction, inserting one row naming the deleted table, the
+affected run, the deleted artifact's identifier, how many rows that statement
+removed, and a bounded cleanup reason. `artifact_cleanup_log.run_id` is a
+foreign key to `runs.id`; `artifact_cleanup_log.artifact_id` is deliberately
+**not** a foreign key to `evidence_artifacts` or `artifact_chunks` — a
+constraint there would block the very `DELETE` the log exists to audit (or,
+with `ON DELETE CASCADE`, delete the audit row along with the thing it was
+meant to record). `artifact_id` is a plain historical identifier: it keeps
+meaning after the row it once named is gone.
+
+A deferred constraint trigger on each of the two tables rejects the commit
+unless the same transaction inserted a log row for that run, artifact, and
+table; it does not check `deleted_row_count`. The chunk trigger locks the parent
+artifact row, so a chunk write cannot race finalization.
+
+The two cleanup reasons map to the two cases the sections above describe, and
+each needs its own row because each is its own `DELETE` statement:
+
+- **`abandoned_staging`**: removing an abandoned staging artifact deletes its
+  `artifact_chunks` rows first, then its `evidence_artifacts` row, in the same
+  bounded cleanup transaction. Both are `DELETE` statements against different
+  tables, so both get their own `artifact_cleanup_log` row — one with
+  `table_name = 'artifact_chunks'` and `deleted_row_count` equal to the number
+  of chunk rows removed, one with `table_name = 'evidence_artifacts'` and
+  `deleted_row_count = 1` — both naming the same `artifact_id` and `run_id`.
+- **`orphaned_chunk`**: a chunk row that fails recovery verification (for
+  example, a stray chunk number beyond what the verified retained-byte count
+  and digest account for) is deleted on its own while its parent
+  `evidence_artifacts` row survives, staging or finalized. This is the case
+  where the artifact still exists after the `DELETE`: one
+  `artifact_cleanup_log` row, `table_name = 'artifact_chunks'`, naming the
+  surviving artifact's id.
+
+`neoraptor_ingestion` is the only role ever granted `INSERT` on
+`artifact_cleanup_log`; `neoraptor_control` is granted `SELECT` only, so an
+operator can review what was cleaned up. No role is ever granted `UPDATE` or
+`DELETE` on `artifact_cleanup_log` itself. This table, not the deletion it
+describes, is the audit trail.
+
+**Rows no application role creates.** `operators`, `fixture_config_revisions`,
+and `execution_config_revisions` carry a `created_by` operator reference
+because an authenticated operator action can originate them during service
+operation (for example, approving a new configuration revision), which is why
+`neoraptor_control` holds their `INSERT` grant below. The one M1 operator row
+itself is provisioned once by deployment/bootstrap tooling under a separate
+administrative role before the service ever serves a request; none of the
+three application roles is ever granted `INSERT` or `UPDATE` on `operators`.
+
+**Lock order, singleton attempt, and append rules are unchanged by role.**
+The per-service grants below do not relax or replace the lock-acquisition
+order in [Transaction and ordering requirements](#transaction-and-ordering-requirements),
+the one-attempt-per-run unique constraint already specified on
+`execution_attempts` in [schema.dbml](../crates/db/schema.dbml), or the
+per-run event append rules in [Per-run event append](#per-run-event-append).
+Every role's transactions must still take locks in that order and append
+events through that protocol; a table privilege grant is necessary, not
+sufficient, enforcement.
+
+| Table | `neoraptor_control` | `neoraptor_broker` | `neoraptor_ingestion` |
+|---|---|---|---|
+| `operators` | SELECT | — | — |
+| `fixture_config_revisions` | SELECT, INSERT | SELECT | — |
+| `execution_config_revisions` | SELECT, INSERT | SELECT | — |
+| `deployment_identity` | SELECT | — | — |
+| `runs` | SELECT, INSERT | SELECT | SELECT |
+| `scope_policies` | SELECT, INSERT | SELECT | — |
+| `probe_requests` | SELECT, INSERT | SELECT | — |
+| `approvals` | SELECT, INSERT | SELECT | — |
+| `policy_revocations` | SELECT, INSERT | SELECT | — |
+| `execution_attempts` | SELECT, INSERT | SELECT | SELECT |
+| `start_idempotency` | SELECT, INSERT | — | — |
+| `broker_instances` | — | SELECT, INSERT | — |
+| `execution_claims` | SELECT, INSERT | SELECT, UPDATE | — |
+| `deployment_execution_slot` | SELECT, UPDATE | SELECT | — |
+| `run_events` | SELECT, INSERT¹ | SELECT, INSERT¹ | SELECT, INSERT¹ |
+| `run_projections` | SELECT, INSERT, UPDATE | — | — |
+| `run_capture_accounting` | SELECT, INSERT | — | SELECT, UPDATE |
+| `evidence_artifacts` | SELECT | — | SELECT, INSERT, UPDATE, DELETE² |
+| `attempt_observations` | SELECT | — | SELECT, INSERT |
+| `artifact_chunks` | SELECT | — | SELECT, INSERT, DELETE² |
+| `artifact_event_links` | SELECT | — | SELECT, INSERT |
+| `artifact_cleanup_log` | SELECT | — | SELECT, INSERT |
+
+¹ Constrained per role to its own `actor_kind` values, above.
+² Bounded by the finalized-row trigger; each `DELETE` statement is paired
+with its own `artifact_cleanup_log` insert in the same transaction, above.
+
+**Residual risk: grants are table-wide, not row-scoped.** Every grant above
+authorizes a role against an entire table, not the specific run, attempt, or
+artifact a given statement is acting on; PostgreSQL's `GRANT`/`REVOKE` has no
+built-in per-row scope (row-level security would add one, and is out of M1
+scope, above). `neoraptor_broker`'s `UPDATE` on `execution_claims`, for
+example, is a table-wide grant: the database does not stop a
+correctly-authenticated broker statement from updating a different attempt's
+row than the one it holds a claim for. This is a documented residual risk,
+not a blocker for the roles item: every control-service, broker, and
+ingestion statement that writes a scoped table must include that row's exact
+`run_id` and, where the table has one, `attempt_id` in its `WHERE` clause —
+never rely on the grant itself to narrow the statement. A Gate C integration
+test must exercise this directly: a statement that targets the correct table
+but a different run's or attempt's row must affect zero rows. This
+requirement must be revisited, and is expected to need strengthening (for
+example, with row-level security), before any milestone that serves more
+than one tenant or engagement concurrently.
 
 ### Transaction and ordering requirements
 
@@ -682,8 +903,8 @@ that task.
 |---|---|---|
 | Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
-| PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version, durability settings, backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings); Gate C (capacity) |
-| Roles, constraints, and transaction design | This protocol and the schema specify the per-service database roles and their table privileges (control service, broker, ingestion; only the owning broker may advance a claim), the roles denying event update/delete, immutable revisions, the singleton slot, the one-attempt-per-run constraint, the lock order, and the append rules, and the reviewer accepts them | Gate A |
+| PostgreSQL deployment, backup, hardware assumptions, volume capacity | Major version and image (recorded: PostgreSQL 18, the official `postgres:18-alpine` image, pinned by digest, for both test containers and the eventual deployment image — chosen over the Debian-based `postgres:18` for a smaller image and because this schema has no locale-sensitive collation or text search to risk on musl's more limited locale support; revisit this choice if that changes), durability settings, backup approach, and volume size are recorded, and the low-space threshold is validated against that size | Gate A (version, settings — version and image recorded, settings still open); Gate C (capacity) |
+| Roles, constraints, and transaction design | This protocol and the schema specify the per-service database roles and their table privileges (control service, broker, ingestion; only the owning broker may advance a claim), the roles denying event update/delete, immutable revisions, the singleton slot, the one-attempt-per-run constraint, the lock order, and the append rules, and the design is reviewed and accepted | Gate A |
 | Authenticated worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed; the worker keeps no database, broker-socket, or host access | Gate B |
 | Roles, constraints, and transaction implementation evidence | The migration realizes those roles and constraints, and the lock-order and append tests in [testing.md](testing.md) pass on an isolated database; evidence recorded in STATUS | Gate A exit (after an authorized implementation task) |
 | Numerical deployment ceilings | Each default under "Initial engineering defaults" is confirmed or replaced by a value measured on the selected host | Gate C |

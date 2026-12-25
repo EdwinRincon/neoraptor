@@ -33,6 +33,14 @@ This page defines the verification required before each M1 gate. Canonical behav
 - Slot row maps to free, occupied, and recovery-disabled; the slot is not released while a worker may run.
 - Persistence failure blocks new work; restart recovery; storage low space stops admission; bounded queue overload and send timeout return explicit results.
 - Bounded shutdown with worker cleanup attempted.
+- Service connection identity: every service connection asserts `current_user = session_user`; no role ever reaches the database through a transaction-pooling mode (or any other mechanism) that can detach a statement from its authenticating role.
+- Per-service role privileges: no role holds `UPDATE` or `DELETE` on an append-only table (`run_events`, `scope_policies`, `probe_requests`, `approvals`, `policy_revocations`, `fixture_config_revisions`, `execution_config_revisions`, `start_idempotency`, `broker_instances`, `attempt_observations`, `artifact_event_links`, `artifact_cleanup_log`).
+- Actor-kind binding: a `run_events` insert asserting an `actor_kind` outside the connecting role's permitted set is rejected.
+- Finalized-row immutability: an update or delete against a finalized `evidence_artifacts` row, or an insert or delete against a finalized artifact's `artifact_chunks` rows, is rejected regardless of role, including a chunk insert that races finalization; finalization is rejected unless the chunk bytes equal the retained bytes.
+- Cleanup auditing: a bounded cleanup `DELETE` against `evidence_artifacts` or `artifact_chunks` commits only together with its paired `artifact_cleanup_log` row in the same transaction; a `DELETE` attempted without that insert is rolled back entirely; a failure forced between the two statements rolls back both, leaving neither committed.
+- Test infrastructure: run storage/crash-integration tests against a disposable PostgreSQL instance, with migrations applied by the migration role and the test connecting as the actual application role, never as a superuser or the migration role; recreate the database between test files.
+- Privilege-denial exactness: a denied `UPDATE` or `DELETE` is asserted by its exact error (`SQLSTATE 42501` for a plain privilege denial, or the specific trigger-raised error for a trigger-enforced rule), not merely that the statement failed.
+- Positive control: every privilege-denial test has a matching positive-control test showing the same statement succeeds under the role the privilege table actually grants it to.
 
 ## Gate B required coverage (broker and network)
 
@@ -50,6 +58,7 @@ This page defines the verification required before each M1 gate. Canonical behav
 - Shutdown and recovery within configured bounds.
 - Authentication: missing, invalid, and expired credentials cannot access protected API, artifact, or event-stream data.
 - Evidence completeness status and inert rendering of untrusted artifacts.
+- Row scoping under table-wide grants: a correctly-authenticated statement that targets the right table but a different run's or attempt's row affects zero rows.
 
 ## Gate D required coverage (authenticated acceptance)
 

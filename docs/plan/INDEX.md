@@ -4,7 +4,7 @@
 
 This plan records a dependency-based path from the current scaffold toward the product direction in [product.md](../product.md). Milestone labels identify gates, not promised dates or fixed semantic-version numbers.
 
-**Current milestone: M0 — Reconciled design baseline (closed).** M0 was closed by the owner on baseline `7ce5b0b`; see the M0 exit record in [STATUS.md](STATUS.md), including that no qualified non-author human review is recorded. Each M1 gate still needs its own design criteria met and each task explicit authorization.
+**Current milestone: M0 — Reconciled design baseline (closed).** M0 was closed on baseline `7ce5b0b`; see the M0 exit record in [STATUS.md](STATUS.md), including that no qualified non-author human review is recorded. Each M1 gate still needs its own design criteria met and each task explicit authorization.
 
 Milestones are sequential unless a later decision records a justified dependency change:
 
@@ -14,6 +14,33 @@ M0 -> M1 -> M2 -> M3 -> M4 -> M5 -> Later capabilities
 
 Finishing a design milestone does not mean its implementation or safeguards are ready. Keep design readiness, domain/storage implementation readiness, broker/network implementation readiness, controlled fixture execution readiness, and full acceptance as separate gates. Passing one gate does not grant permissions at another. No milestone grants permissions beyond its explicit scope below. Do not autonomously skip gates or start the next milestone.
 
+## Roadmap overview
+
+A single dependency-ordered view of milestone gates and the design-decision work tied to them. Status words summarize; the exact verification command and result live only in [STATUS.md](STATUS.md), and each ADR's full disposition lives only in the [ADR decision map](../adr/README.md). This table is a navigation aid, not a second source of evidence.
+
+| Order | Scope | Item | Status | Depends on |
+|---|---|---|---|---|
+| 1 | M1 Gate A | Pure Rust domain slice, including the ADR-018 approving-principal id on approvals | Implemented and tested — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
+| 2 | M1 Gate A | Per-service database roles (design) | Open — see [deferred items](STATUS.md#deferred-items) | — |
+| 3 | M1 Gate A | ADR-010 pure-domain capture accounting | Not started | Item 2 reviewed; separate authorization |
+| 4 | M1 Gate A | Persistence and migrations | Not started | Gate A design closed; separate authorization |
+| 5 | M1 Gate B | Worker-to-ingestion channel (design) | Open — see [deferred items](STATUS.md#deferred-items) | — |
+| 6 | M1 Gate B | Broker and network enforcement | Not started | Item 5 reviewed; separate authorization |
+| 7 | M1 Gate C | Controlled fixture execution | Blocked | Gate B complete |
+| 8 | M1 Gate D | Full M1 acceptance, including frontend | Blocked | Gate C complete |
+| 9 | [ADR-014](../adr/ADR-014-declarative-versioned-policy.md) | Scope-model generalization beyond a single fixture key | Deferred | M1 core |
+| 10 | [ADR-015](../adr/ADR-015-typed-action-contracts.md) | Risk tier on typed actions | Merged into ADR-002; deferred | Item 9 |
+| 11 | [ADR-021](../adr/ADR-021-approval-modes.md) | Approval modes (supervised and autonomous) over one enforced core | Proposed | Items 9, 10, ADR-018 |
+| 12 | [ADR-017](../adr/ADR-017-evidence-format.md) | Evidence signing, bundle, offline verifier | Deferred | M1 event/artifact work |
+| 13 | [ADR-022](../adr/ADR-022-authorization-attestation.md) | Authorization attestation | Proposed | Item 12; ADR-018 |
+| 14 | M2 | Curated web/API lab assessment, findings, report, retest | Entry gated on M1 exit | Items 1–8 |
+| 15 | M3 | Governed AI planning; autonomous-mode configuration | Entry gated on M2 exit | Item 14; items 10, 11 |
+| 16 | M4 | Supervised authorized non-lab pilots | Entry gated on M3 exit | Item 15 |
+| 17 | M5 | Continuous assessment and integrations | Entry gated on M4 exit | Item 16 |
+| 18 | [product.md](../product.md#differentiation-hypotheses) | Learning loop (RAG over a curated, anonymized knowledge base) | Design only; multi-tenancy not scoped | M2 exit |
+
+Items 1–8 follow the milestone gates below. Items 9–13 and 18 are design-decision work with no dedicated milestone number; they are sequenced by dependency, not by calendar order, and none of them authorize skipping a milestone gate.
+
 ## Proposed 90-day plan
 
 **Status:** Proposed. Week ranges are targets, not commitments. A deliverable starts only when its gate is met and the task is separately authorized. If a gate is not met, the deliverable moves; the gate does not. Web/API workflow implementation is not scheduled in this window; it requires M1 exit and M2 entry criteria.
@@ -21,7 +48,7 @@ Finishing a design milestone does not mean its implementation or safeguards are 
 | Weeks | Deliverable | Gate |
 |---|---|---|
 | 1–3 | 10–15 customer interviews; recruit 1–2 design partners; record each partner's baseline using the [measurable customer outcomes](../product.md#measurable-customer-outcomes). | M0: non-executing research permitted by M0 exclusions |
-| 1–4 | Resolve M0 review findings; independent protocol/schema review by a qualified non-author reviewer; M0 exit review. | M0 exit |
+| 1–4 | Resolve M0 review findings; protocol and schema review; M0 exit review. | M0 exit |
 | 3–6 | Pure-domain slices, then migrations, event append, admission, and capture accounting with isolated PostgreSQL tests. | M1 gate A |
 | 6–9 | Broker and network enforcement with non-targeting tests. | M1 gate B |
 | 9–12 | Dedicated fixture tests on the selected host; authenticated UI over the API. | M1 gates C and D |

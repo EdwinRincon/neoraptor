@@ -101,6 +101,7 @@ fn fixture() -> Fixture {
     .unwrap();
     let approval = ApprovalBinding::try_new(
         id(6),
+        id(9),
         &request,
         &policy,
         &fixture_config,
@@ -118,6 +119,54 @@ fn fixture() -> Fixture {
         approval,
         attempt,
     }
+}
+
+#[test]
+fn approval_binding_records_the_approving_principal() {
+    let fixture = fixture();
+    let principal_id = id(42);
+
+    let approval = ApprovalBinding::try_new(
+        id(50),
+        principal_id,
+        &fixture.request,
+        &fixture.policy,
+        &fixture.fixture_config,
+        &fixture.execution_config,
+        *fixture.approval.resource_limits(),
+    )
+    .unwrap();
+
+    assert_eq!(approval.approving_principal_id(), principal_id);
+}
+
+#[test]
+fn approval_bindings_with_different_approving_principals_are_not_equal() {
+    let fixture = fixture();
+    let resource_limits = *fixture.approval.resource_limits();
+
+    let first = ApprovalBinding::try_new(
+        id(50),
+        id(42),
+        &fixture.request,
+        &fixture.policy,
+        &fixture.fixture_config,
+        &fixture.execution_config,
+        resource_limits,
+    )
+    .unwrap();
+    let second = ApprovalBinding::try_new(
+        id(50),
+        id(43),
+        &fixture.request,
+        &fixture.policy,
+        &fixture.fixture_config,
+        &fixture.execution_config,
+        resource_limits,
+    )
+    .unwrap();
+
+    assert_ne!(first, second);
 }
 
 #[test]
@@ -325,6 +374,7 @@ fn fixture_key_binding_remains_case_sensitive_and_exact() {
 
     assert_eq!(
         ApprovalBinding::try_new(
+            id(9),
             id(9),
             &differently_cased_request,
             &fixture.policy,
@@ -536,6 +586,7 @@ fn rejects_approved_limits_above_each_policy_or_execution_ceiling() {
     for (field, excessive) in excessive_limits {
         assert_eq!(
             ApprovalBinding::try_new(
+                id(8),
                 id(8),
                 &fixture.request,
                 &fixture.policy,
@@ -776,6 +827,7 @@ fn rejects_approval_creation_when_request_and_policy_runs_differ() {
     assert_eq!(
         ApprovalBinding::try_new(
             id(9),
+            id(9),
             &fixture.request,
             &other_run_policy,
             &fixture.fixture_config,
@@ -793,6 +845,7 @@ fn rejects_a_request_fixture_key_not_bound_to_its_configuration() {
 
     assert_eq!(
         ApprovalBinding::try_new(
+            id(9),
             id(9),
             &request,
             &fixture.policy,

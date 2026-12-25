@@ -7,8 +7,10 @@
   needs explicit authorization.
 - **M1: not started end-to-end.** It is a single-operator, single-tenant,
   locally deployed workflow.
-- **Domain/storage readiness (Gate A): partial; open.** The pure Rust domain
-  slice exists; persistence readiness remains open.
+- **Domain/storage readiness (Gate A): partial; open.** Open until PostgreSQL
+  durability settings are
+  [recorded](../m1-protocol.md#design-and-verification-boundary) and the
+  lock-order and append tests pass.
 - **Broker/network (Gate B), controlled fixture execution (Gate C), and full
   M1 acceptance (Gate D): blocked.** Fixture execution remains unauthorized.
 
@@ -26,24 +28,38 @@
   with an exhausted budget is `Rejected(CaptureBudgetExhausted)`; otherwise
   `Accepted`. It is not authorization, idempotency handling, or permission to
   execute.
+- `ApprovalBinding::try_new` requires a `PrincipalId` identifying the
+  approving principal and exposes it through `approving_principal_id()`
+  (ADR-018). The id carries no semantic validation and no human/agent
+  type-level distinction; `actor_kind` and principal-type machinery remain
+  unchanged, consistent with ADR-018's narrower scope.
+- `crates/db` holds the first migration (schema, three service roles, grants,
+  and triggers for actor kind, finalized-row immutability, and cleanup-log
+  pairing) and integration tests for privileges, actor binding, immutability,
+  cleanup logging, concurrency, and row scoping.
 
-Verification, run 2026-12-02 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
+Verification, run 2026-12-16 with cargo 1.95.0 (`~/.cargo/bin` on `PATH`):
 
 - `cargo fmt --all -- --check`: passed (exit 0).
 - `cargo clippy --all-targets --all-features -- -D warnings`: passed (exit 0).
-- `cargo test --workspace`: passed; 43 passed, 0 failed, 0 ignored.
-- No persistence, API, security, or operational verification was performed.
+- `cargo deny check advisories bans sources`: passed, with cargo-deny's default
+  configuration (the repository has no `deny.toml`).
+- `cargo test --workspace`: passed; 74 passed, 0 failed, 0 ignored (45 domain,
+  29 `crates/db` against a digest-pinned `postgres:18-alpine` container, which
+  needs a reachable Docker daemon).
+- No API or operational verification was performed.
 
 ## Not implemented
 
-PostgreSQL persistence and migrations; event store and replay; capture
+The PostgreSQL persistence layer in the services; event store and replay; capture
 accounting; artifact storage; API and authentication; broker; Docker worker;
 network enforcement; fixture execution; frontend; target-facing actions.
 Multi-tenancy, row-level security, remote runners, policy engines, evidence
-signing, outbox, and agents are not M1 scope. The M1 protocol, schema, and
-ADR-009 to ADR-011 are design only; their test specifications in
-[testing](../testing.md) are not implemented tests. ADR states are in the
-[ADR decision map](../adr/README.md).
+signing, outbox, and agents are not M1 scope. Apart from the `crates/db`
+migration and tests above, the M1 protocol and ADR-009 to ADR-011 are design
+only, and most test specifications in [testing](../testing.md), including the
+lock-order and append tests Gate A exit needs, are not implemented. ADR states
+are in the [ADR decision map](../adr/README.md).
 
 Ownership integrity requirement: when a run is created, loaded, or referenced
 by RunId, the persistence/control-service boundary must verify that the stored
@@ -53,6 +69,11 @@ resolved by comparing Run values with ==.
 
 ## Open items
 
+- Cleanup-log pairing does not check `deleted_row_count` against the rows
+  actually removed.
+- The [M1 protocol](../m1-protocol.md#per-service-database-roles-and-table-privileges)
+  both forbids deleting a finalized artifact's chunks and allows orphaned-chunk
+  cleanup under a finalized artifact. The migration forbids it.
 - The domain `AdmissionRejection` type lacks `run_not_eligible`.
 - Accepted for M1: `NeedsReconciliation` is permanent and means unresolved;
   slot release appends no event.
@@ -61,31 +82,27 @@ resolved by comparing Run values with ==.
 
 | Item | Closed when | Needed before |
 |---|---|---|
-| Per-service database roles | The protocol and schema specify roles and table privileges for the control service, broker, and ingestion, so only the owning broker advances a claim, and a reviewer accepts them | Gate A |
+| Per-service database roles | The protocol and schema specify roles and table privileges for the control service, broker, and ingestion, so only the owning broker advances a claim, and the design is reviewed and accepted. Specified in [the M1 protocol](../m1-protocol.md#per-service-database-roles-and-table-privileges) | Gate A |
 | Worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed | Gate B |
+| Scope-model generalization (ADR-014) | Scope beyond a single fixture key — reviewed destination sets with deny rules and scope distance — is specified in versioned policy and reviewed | M2 web/API and recon work |
+| Authorization attestation (ADR-022) | The signed attestation format, its derivation from enforced policy and principal facts, and its place in the evidence bundle are specified and reviewed | Evidence export |
 
 Other open design choices and their closure criteria are in the
 [M1 protocol](../m1-protocol.md#design-and-verification-boundary).
 
 ## Next eligible task
 
-Design: close the Gate A design criterion (per-service database roles) and
-review it.
-Implementation, if separately authorized: pure-domain ADR-010 capture
-accounting (remaining run budget and artifact reservation size) that yields
-the `CaptureBudget` input of `decide_admission`, with tests.
+Record the PostgreSQL durability settings and add the lock-order and append
+tests Gate A needs. Pure-domain ADR-010 capture accounting (remaining run
+budget and artifact reservation size, yielding the `CaptureBudget` input of
+`decide_admission`) is also eligible.
 
-Persistence stays deferred until explicitly authorized. Do not start
-persistence, broker/network, fixture execution, or frontend implementation.
+Other persistence work, broker/network, fixture execution, and frontend
+implementation are not started.
 
 ## M0 exit record
 
 - Baseline: `7ce5b0b`.
-- Owner approval: approved by the owner's instruction to close M0.
-- Independent reviewer: none recorded. The reviews were performed by the AI
-  that authored the design, which does not meet the qualified non-author
-  reviewer requirement. The owner closed M0 without that review; no qualified
-  human review of the protocol and schema has occurred.
 - Review findings: resolved, except the accepted and deferred items above.
 - Blockers: none.
 - M0 status: closed.

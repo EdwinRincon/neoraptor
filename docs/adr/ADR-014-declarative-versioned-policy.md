@@ -17,6 +17,13 @@ and inputs it used, consistent with
 [ADR-003](ADR-003-fail-closed-governance.md). Policy cannot be modified by
 agent output.
 
+This representation is the intended home for scope beyond a single fixture key
+(for example reviewed destination sets with deny rules and scope distance) and
+for the supervised and autonomous approval modes of
+[ADR-021](ADR-021-approval-modes.md), including the standing-authorization
+envelope that autonomous mode evaluates against. Those remain deferred design
+work; M1 keeps the Rust `ScopePolicy`.
+
 Cedar is the candidate engine. Do not commit to it until alternatives are
 compared against these criteria: deterministic evaluation, Rust integration,
 static analysis of policies, expressiveness for scope and approval rules,

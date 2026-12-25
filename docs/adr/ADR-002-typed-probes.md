@@ -91,7 +91,10 @@ capability.
 **Future amendment (Proposed, merged from ADR-015):**
 
 A later revision may extend structured requests with a contract version and a
-risk tier ordered by potential impact. Approval, cleanup, and evidence-plan
+risk tier ordered by potential impact. The risk tier is the threshold an
+autonomous approval mode uses to decide which actions a standing authorization
+may self-approve and which require per-action human approval
+([ADR-021](ADR-021-approval-modes.md)). Approval, cleanup, and evidence-plan
 requirements per action remain M2 design work. M1 adds neither field.
 
 **References:**

@@ -20,6 +20,8 @@ need to verify a delivered evidence set without trusting the running system.
 - Sign exported evidence with tenant-scoped signing keys.
 - Export an evidence bundle containing the relevant events, artifacts,
   policy revisions, approvals, and signatures.
+- Include the run's [authorization attestation](ADR-022-authorization-attestation.md)
+  in the bundle, signed with the same tenant-scoped keys.
 - Provide an offline verifier that checks bundle integrity and signatures
   without access to the platform.
 
