@@ -141,14 +141,13 @@ Table fixture_config_revisions {
   id                uuid [pk]
   revision          integer [not null, unique]
   fixture_key       text [not null]
-  endpoint_ipv4     text [not null]
+  endpoint_ipv4     inet [not null, note: "One private IPv4 host (CHECK)"]
   endpoint_port     integer [not null]
   fixed_path        text [not null, default: '/']
-  config_digest     text [not null, unique]
   created_by        uuid [not null, ref: > operators.id]
   created_at        timestamptz [not null]
 
-  Note: "Immutable deployment configuration; the highest revision for a fixture_key is current. fixture_key uses the M1 ASCII rule [A-Za-z0-9][A-Za-z0-9._-]{0,127}, case-sensitive, without trimming or normalization; request keys use the same validation and must match exactly. Database/application constraints must reject changes after creation. IPv4 syntax, port range, endpoint allowlist, and fixed path are validated before readiness."
+  Note: "Immutable deployment configuration; the highest revision for a fixture_key is current. fixture_key uses the M1 ASCII rule [A-Za-z0-9][A-Za-z0-9._-]{0,127}, case-sensitive, without trimming or normalization; request keys use the same validation and must match exactly. Database/application constraints must reject changes after creation. CHECK constraints refuse a public address and an invalid port."
 }
 
 Table resource_limits {
@@ -173,11 +172,10 @@ Table execution_config_revisions {
   fixture_image_digest  text [not null]
   firewall_profile      text [not null]
   resource_limits_id    uuid [not null, ref: > resource_limits.id]
-  config_digest         text [not null, unique]
   created_by            uuid [not null, ref: > operators.id]
   created_at            timestamptz [not null]
 
-  Note: "Immutable deployment configuration; the highest revision is current. Includes pinned image digests, network/firewall profile identity, and bounded execution settings. A changed revision requires policy reevaluation."
+  Note: "Immutable deployment configuration; the highest revision is current. Includes pinned image digests, network/firewall profile identity, and bounded execution settings; CHECK constraints refuse an image that is not pinned by a SHA-256 digest. A changed revision requires policy reevaluation."
 }
 
 Table runs {

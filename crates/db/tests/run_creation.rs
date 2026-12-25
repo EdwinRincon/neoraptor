@@ -111,13 +111,13 @@ async fn seed_config(env: &TestEnv, operator_id: Uuid, revision: i32, capture_li
     sqlx::query(
         "INSERT INTO neoraptor.execution_config_revisions \
          (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
-          resource_limits_id, config_digest, created_by, created_at) \
-         VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', $3, $4, $5, now())",
+          resource_limits_id, created_by, created_at) \
+         VALUES ($1, $2, 'sha256:' || repeat('0', 64), 'sha256:' || repeat('0', 64), \
+                 'default', $3, $4, now())",
     )
     .bind(id)
     .bind(revision)
     .bind(limits_id)
-    .bind(id.to_string())
     .bind(operator_id)
     .execute(&env.control)
     .await

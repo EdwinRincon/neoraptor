@@ -46,6 +46,9 @@ authorization.
 - Refusal of any reservation, artifact write, or chunk write after a run's capture is
   closed, including one that races the closure
   ([ADR-023](../adr/ADR-023-event-ownership-and-scoped-reconciliation.md#closing-a-runs-capture)).
+- [Recording configuration](../m1-protocol.md#recording-configuration): fixture endpoints
+  and execution configurations. Only private IPv4 endpoints and images pinned by digest
+  are accepted.
 - Run creation, refusing a tenant or engagement that is not the deployment's. The
   database refuses a run without its capture accounting and `run_created` event
   ([protocol](../m1-protocol.md#run-creation)).
@@ -75,7 +78,7 @@ sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 296 passed, 0 failed: 73 domain, 222 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into three commands run at once. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 307 passed, 0 failed: 76 domain, 230 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -93,8 +96,7 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-Commands that record a configuration, API and authentication, broker, worker, network
-enforcement, and client.
+API and authentication, broker, worker, network enforcement, and client.
 
 ## Open items
 
@@ -128,5 +130,5 @@ event.
 
 ## Next eligible task
 
-The commands that record a fixture or execution configuration revision: the last records
-the control service must write before a start that only tests insert today.
+The Gate A closing check: compare the tests with the
+[required coverage](../testing.md#gate-a-domain-and-storage) and list what is missing.

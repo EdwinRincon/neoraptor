@@ -86,9 +86,9 @@ impl Ctx {
         let id = Uuid::now_v7();
         sqlx::query(
             "INSERT INTO neoraptor.fixture_config_revisions \
-             (id, revision, fixture_key, endpoint_ipv4, endpoint_port, config_digest, \
+             (id, revision, fixture_key, endpoint_ipv4, endpoint_port, \
               created_by, created_at) \
-             VALUES ($1, $2, 'fixture', '127.0.0.1', 8080, $1::text, $3, now())",
+             VALUES ($1, $2, 'fixture', '10.0.0.5', 8080, $3, now())",
         )
         .bind(id)
         .bind(revision)

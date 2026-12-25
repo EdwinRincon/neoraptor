@@ -12,6 +12,7 @@ pub(crate) enum LockClass {
     RunAuthorization = 3,
     RunCapture = 5,
     RunAppend = 7,
+    Configuration = 8,
 }
 
 /// `run_id` is `None` for a deployment-wide lock.

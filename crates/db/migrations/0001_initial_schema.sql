@@ -91,10 +91,15 @@ CREATE TABLE neoraptor.fixture_config_revisions (
   id            UUID PRIMARY KEY,
   revision      INTEGER NOT NULL UNIQUE,
   fixture_key   TEXT NOT NULL,
-  endpoint_ipv4 TEXT NOT NULL,
-  endpoint_port INTEGER NOT NULL,
+  -- One private host: M1 has no public targets. Matches FixtureEndpoint in
+  -- src/config.rs.
+  endpoint_ipv4 INET NOT NULL CHECK (
+    family(endpoint_ipv4) = 4 AND masklen(endpoint_ipv4) = 32
+    AND (endpoint_ipv4 <<= '10.0.0.0/8' OR endpoint_ipv4 <<= '172.16.0.0/12'
+         OR endpoint_ipv4 <<= '192.168.0.0/16')
+  ),
+  endpoint_port INTEGER NOT NULL CHECK (endpoint_port BETWEEN 1 AND 65535),
   fixed_path    TEXT NOT NULL DEFAULT '/',
-  config_digest TEXT NOT NULL UNIQUE,
   created_by    UUID NOT NULL REFERENCES neoraptor.operators (id),
   created_at    TIMESTAMPTZ NOT NULL
 );
@@ -117,11 +122,12 @@ CREATE TABLE neoraptor.resource_limits (
 CREATE TABLE neoraptor.execution_config_revisions (
   id                   UUID PRIMARY KEY,
   revision             INTEGER NOT NULL UNIQUE,
-  worker_image_digest  TEXT NOT NULL,
-  fixture_image_digest TEXT NOT NULL,
-  firewall_profile     TEXT NOT NULL,
+  -- These checks match ImageDigest and FirewallProfile in src/config.rs.
+  worker_image_digest  TEXT NOT NULL CHECK (worker_image_digest ~ '^sha256:[0-9a-f]{64}$'),
+  fixture_image_digest TEXT NOT NULL CHECK (fixture_image_digest ~ '^sha256:[0-9a-f]{64}$'),
+  firewall_profile     TEXT NOT NULL
+    CHECK (firewall_profile ~ '^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$'),
   resource_limits_id   UUID NOT NULL REFERENCES neoraptor.resource_limits (id),
-  config_digest        TEXT NOT NULL UNIQUE,
   created_by           UUID NOT NULL REFERENCES neoraptor.operators (id),
   created_at           TIMESTAMPTZ NOT NULL
 );

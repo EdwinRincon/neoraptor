@@ -321,6 +321,7 @@ but never return to an earlier one.
 | 5 | Run capture: accounting, and closing the run's capture (advisory, by run) |
 | 6 | Artifact and chunk rows |
 | 7 | Run event append (advisory, by run) |
+| 8 | Recording a configuration (advisory, deployment-wide) |
 
 PostgreSQL requires `UPDATE` privilege for a row lock, so a class uses row locks
 only where every transaction taking it holds that privilege. Otherwise all of them
@@ -382,6 +383,24 @@ A transaction that appends several events (admission, artifact finalization)
 takes the per-run lock once, reads the revision once, checks the expected
 revision once against it, and appends its events in order, each taking the next
 sequence; failure of any append rolls back all of them.
+
+#### Recording configuration
+
+**Implemented** in [`configuration.rs`](../crates/db/src/configuration.rs) as two
+commands, which run as the control role: one records a fixture's endpoint, the other the
+execution configuration (worker and fixture images, firewall profile, and resource
+limits).
+
+- Each requires an active operator, under the same class 0 lock as
+  [admission](#admission-and-start-idempotency), then takes the class 8 lock. The new row
+  gets the next revision, so it becomes [current](#current-revisions); the caller cannot
+  choose a number.
+- The caller supplies the revision ID. An identical retry succeeds and writes nothing;
+  the same ID with different content is `Conflict`.
+- To return to an earlier configuration, record its content again as a new revision.
+- An endpoint is one private IPv4 address (`10.0.0.0/8`, `172.16.0.0/12`, or
+  `192.168.0.0/16`) and a nonzero port. Images are full `sha256` digests, never tags.
+  Both the domain types and the database refuse anything else.
 
 #### Run creation
 
@@ -589,9 +608,9 @@ Admission denies an approval that names an earlier revision of any of them, and 
 broker's final permission check must do the same (`Proposed`). After a configuration
 change, an approved run that has not started needs a new policy revision and approval.
 
-A new configuration takes no lock. It applies to every check that reads it after it
-commits and does not cancel a launch that is already authorized; revoke the policy to
-do that.
+[Recording a configuration](#recording-configuration) takes no lock that blocks admission.
+It applies to every check that reads it after it commits and does not cancel a launch
+that is already authorized; revoke the policy to do that.
 
 #### Authoritative execution outcomes
 

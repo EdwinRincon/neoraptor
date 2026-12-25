@@ -283,13 +283,13 @@ pub async fn seed_execution_config(env: &TestEnv, operator_id: Uuid, limits_id: 
     sqlx::query(
         "INSERT INTO neoraptor.execution_config_revisions \
          (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
-          resource_limits_id, config_digest, created_by, created_at) \
-         VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', $3, $4, $5, now())",
+          resource_limits_id, created_by, created_at) \
+         VALUES ($1, $2, 'sha256:' || repeat('0', 64), 'sha256:' || repeat('0', 64), \
+                 'default', $3, $4, now())",
     )
     .bind(id)
     .bind(rand_revision())
     .bind(limits_id)
-    .bind(Uuid::now_v7().to_string())
     .bind(operator_id)
     .execute(&env.control)
     .await
@@ -353,12 +353,11 @@ pub async fn seed_approved_request_with(
     let fixture_config_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.fixture_config_revisions \
-         (id, revision, fixture_key, endpoint_ipv4, endpoint_port, config_digest, created_by, created_at) \
-         VALUES ($1, $2, 'fixture', '127.0.0.1', 8080, $3, $4, now())",
+         (id, revision, fixture_key, endpoint_ipv4, endpoint_port, created_by, created_at) \
+         VALUES ($1, $2, 'fixture', '10.0.0.5', 8080, $3, now())",
     )
     .bind(fixture_config_id)
     .bind(rand_revision())
-    .bind(Uuid::now_v7().to_string())
     .bind(operator_id)
     .execute(&env.control)
     .await
