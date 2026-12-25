@@ -196,6 +196,7 @@ Table runs {
   engagement_id  uuid [not null, ref: > deployment_identity.engagement_id]
   created_by     uuid [not null, ref: > operators.id]
   created_at     timestamptz [not null]
+  first_event_sequence bigint [not null, note: "Generated, always 1. With deferred foreign keys to run_events and run_capture_accounting, a run cannot be committed without its run_created event and its accounting row."]
 
   Indexes {
     (id, created_by) [unique, name: "uniq_run_identity_owner"]
@@ -407,7 +408,7 @@ Table run_capture_accounting {
   retained_bytes    bigint [not null]
   updated_at         timestamptz [not null]
 
-  Note: "Create this row in the transaction that appends run_created, with the configured positive capture_limit and reserved_bytes = retained_bytes = 0; admission only reads it. Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation; on abandoned staging cleanup release reservation. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions. Domain byte counts are u64; the persistence boundary must reject values above i64::MAX and never truncate. No finalized-row immutability trigger is proposed for this table: unlike evidence_artifacts/artifact_chunks it has no discrete per-row finalize moment, only a running per-run tally that legitimately changes across the run's lifetime. Its correctness instead rests on the nonnegative/aggregate-cap CHECK constraints above and on every update happening inside the serialized per-run accounting transaction already required by docs/m1-protocol.md."
+  Note: "Create this row in the transaction that appends run_created, with capture_limit from the newest execution configuration's run_capture_bytes and reserved_bytes = retained_bytes = 0; admission only reads it. Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation; on abandoned staging cleanup release reservation. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions. Domain byte counts are u64; the persistence boundary must reject values above i64::MAX and never truncate. No finalized-row immutability trigger is proposed for this table: unlike evidence_artifacts/artifact_chunks it has no discrete per-row finalize moment, only a running per-run tally that legitimately changes across the run's lifetime. Its correctness instead rests on the nonnegative/aggregate-cap CHECK constraints above and on every update happening inside the serialized per-run accounting transaction already required by docs/m1-protocol.md."
 }
 
 Table evidence_artifacts {

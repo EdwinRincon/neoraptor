@@ -1,6 +1,7 @@
 //! Per-run event append (docs/m1-protocol.md, "Per-run event append").
 
 use crate::locks::{LockClass, lock};
+use crate::transaction::commit_was_refused;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -168,10 +169,12 @@ async fn try_append(
         sequences.push(sequence);
     }
 
-    tx.commit().await.map_err(|e| match e {
-        // The server answered, so the transaction did not commit.
-        sqlx::Error::Database(_) => AppendError::Database(e),
-        _ => AppendError::Indeterminate(e),
+    tx.commit().await.map_err(|e| {
+        if commit_was_refused(&e) {
+            AppendError::Database(e)
+        } else {
+            AppendError::Indeterminate(e)
+        }
     })?;
     Ok(Appended { sequences })
 }

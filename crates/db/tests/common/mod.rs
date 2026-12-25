@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use testcontainers_modules::{
@@ -131,9 +131,12 @@ pub async fn seed_deployment_identity(env: &TestEnv) -> (Uuid, Uuid) {
     (tenant_id, engagement_id)
 }
 
-/// Inserted through `neoraptor_control`, the role the privilege matrix
-/// actually grants INSERT on `runs` to — this is also this helper's own
-/// positive control.
+/// Capture limit of a run stored by [`seed_run`].
+pub const SEEDED_CAPTURE_LIMIT: i64 = 100;
+
+/// A run with its accounting and `run_created` at sequence 1, inserted through
+/// `neoraptor_control`, the role the privilege matrix actually grants INSERT
+/// to — this is also this helper's own positive control.
 pub async fn seed_run(
     env: &TestEnv,
     operator_id: Uuid,
@@ -141,6 +144,24 @@ pub async fn seed_run(
     engagement_id: Uuid,
 ) -> Uuid {
     let id = Uuid::now_v7();
+    let mut tx = env.control.begin().await.expect("begin");
+    insert_run_row(&mut tx, id, operator_id, tenant_id, engagement_id).await;
+    insert_accounting_row(&mut tx, id).await;
+    insert_first_event(&mut tx, id, operator_id, "run_created")
+        .await
+        .expect("seed run_created");
+    tx.commit().await.expect("seed run as neoraptor_control");
+    id
+}
+
+/// Only the `runs` row, which cannot be committed on its own.
+pub async fn insert_run_row(
+    conn: &mut PgConnection,
+    id: Uuid,
+    operator_id: Uuid,
+    tenant_id: Uuid,
+    engagement_id: Uuid,
+) {
     sqlx::query(
         "INSERT INTO neoraptor.runs (id, tenant_id, engagement_id, created_by, created_at) \
          VALUES ($1, $2, $3, $4, now())",
@@ -149,10 +170,45 @@ pub async fn seed_run(
     .bind(tenant_id)
     .bind(engagement_id)
     .bind(operator_id)
-    .execute(&env.control)
+    .execute(conn)
     .await
-    .expect("seed run as neoraptor_control");
-    id
+    .expect("insert run row");
+}
+
+pub async fn insert_accounting_row(conn: &mut PgConnection, run_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO neoraptor.run_capture_accounting \
+         (run_id, capture_limit, reserved_bytes, retained_bytes, updated_at) \
+         VALUES ($1, $2, 0, 0, now())",
+    )
+    .bind(run_id)
+    .bind(SEEDED_CAPTURE_LIMIT)
+    .execute(conn)
+    .await
+    .expect("insert accounting row");
+}
+
+/// Records operator event `kind` at sequence 1.
+pub async fn insert_first_event(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    operator_id: Uuid,
+    kind: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO neoraptor.run_events \
+         (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
+          actor_reference, payload, recorded_at) \
+         VALUES ($1, $2, 1, 1, $3::neoraptor.event_kind, 'operator', $4, 'test', \
+                 '{}'::jsonb, now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(run_id)
+    .bind(kind)
+    .bind(operator_id)
+    .execute(conn)
+    .await
+    .map(|_| ())
 }
 
 /// Valid limits, by `resource_limits` column.
@@ -193,6 +249,41 @@ pub async fn insert_limits(
     Ok(id)
 }
 
+/// Stores an execution configuration that references `limits_id`.
+pub async fn seed_execution_config(env: &TestEnv, operator_id: Uuid, limits_id: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO neoraptor.execution_config_revisions \
+         (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
+          resource_limits_id, config_digest, created_by, created_at) \
+         VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', $3, $4, $5, now())",
+    )
+    .bind(id)
+    .bind(rand_revision())
+    .bind(limits_id)
+    .bind(Uuid::now_v7().to_string())
+    .bind(operator_id)
+    .execute(&env.control)
+    .await
+    .expect("seed execution_config_revision");
+    id
+}
+
+/// Returns once `count` backends wait on a lock, or `done` already holds.
+pub async fn until_waiting(env: &TestEnv, count: i64, done: impl Fn() -> bool) {
+    while !done() {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'",
+        )
+        .fetch_one(&env.migrator)
+        .await
+        .expect("read pg_stat_activity");
+        if waiting >= count {
+            return;
+        }
+    }
+}
+
 /// Every identifier needed to reach a legitimate `execution_attempts` row,
 /// chained through the composite foreign keys the migration enforces
 /// (probe_requests -> approvals -> execution_attempts, with approvals also
@@ -205,7 +296,17 @@ pub struct AttemptChain {
     pub attempt_id: Uuid,
 }
 
-pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) -> AttemptChain {
+/// A request with its approval, ready to start.
+pub struct ApprovedRequest {
+    pub request_id: Uuid,
+    pub approval_id: Uuid,
+}
+
+pub async fn seed_approved_request(
+    env: &TestEnv,
+    run_id: Uuid,
+    operator_id: Uuid,
+) -> ApprovedRequest {
     let limits_id = insert_limits(&env.control, &[]).await.expect("seed limits");
     let fixture_config_id = Uuid::now_v7();
     sqlx::query(
@@ -221,21 +322,7 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     .await
     .expect("seed fixture_config_revision");
 
-    let execution_config_id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO neoraptor.execution_config_revisions \
-         (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
-          resource_limits_id, config_digest, created_by, created_at) \
-         VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', $3, $4, $5, now())",
-    )
-    .bind(execution_config_id)
-    .bind(rand_revision())
-    .bind(limits_id)
-    .bind(Uuid::now_v7().to_string())
-    .bind(operator_id)
-    .execute(&env.control)
-    .await
-    .expect("seed execution_config_revision");
+    let execution_config_id = seed_execution_config(env, operator_id, limits_id).await;
 
     let policy_id = Uuid::now_v7();
     sqlx::query(
@@ -285,6 +372,18 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     .execute(&env.control)
     .await
     .expect("seed approval");
+
+    ApprovedRequest {
+        request_id,
+        approval_id,
+    }
+}
+
+pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) -> AttemptChain {
+    let ApprovedRequest {
+        request_id,
+        approval_id,
+    } = seed_approved_request(env, run_id, operator_id).await;
 
     let attempt_id = Uuid::now_v7();
     sqlx::query(
