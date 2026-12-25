@@ -8,6 +8,7 @@ use common::{
 };
 use neoraptor::domain::{AdmissionRejection, ApprovalBindingError, AuthorizationDenial};
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
+use sqlx::AssertSqlSafe;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -185,14 +186,18 @@ impl Ctx {
 
     /// Makes the policy valid for `OPENS <= now < CLOSES`.
     async fn use_fixed_window(&self, p: Prepared) {
-        self.exec(&format!(
+        sqlx::query(
             "UPDATE neoraptor.scope_policies \
-             SET valid_from = to_timestamp(0) + {OPENS} * interval '1 microsecond', \
-                 valid_until = to_timestamp(0) + {CLOSES} * interval '1 microsecond' \
-             WHERE id = '{}'",
-            p.policy_id
-        ))
-        .await;
+             SET valid_from = to_timestamp(0) + $1::bigint * interval '1 microsecond', \
+                 valid_until = to_timestamp(0) + $2::bigint * interval '1 microsecond' \
+             WHERE id = $3",
+        )
+        .bind(OPENS)
+        .bind(CLOSES)
+        .bind(p.policy_id)
+        .execute(&self.env.migrator)
+        .await
+        .expect("set the policy window");
     }
 
     async fn revoke(&self, p: Prepared) {
@@ -252,11 +257,14 @@ impl Ctx {
         }
     }
 
-    async fn count(&self, table: &str) -> i64 {
-        sqlx::query_scalar(&format!("SELECT count(*) FROM neoraptor.{table}"))
-            .fetch_one(&self.env.migrator)
-            .await
-            .expect("count")
+    async fn count(&self, table: &'static str) -> i64 {
+        // A table name cannot be a bind parameter; `'static` keeps it a literal.
+        sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT count(*) FROM neoraptor.{table}"
+        )))
+        .fetch_one(&self.env.migrator)
+        .await
+        .expect("count")
     }
 
     /// (key records, attempts, events)
@@ -268,7 +276,7 @@ impl Ctx {
         )
     }
 
-    async fn exec(&self, sql: &str) {
+    async fn exec(&self, sql: &'static str) {
         sqlx::query(sql)
             .execute(&self.env.migrator)
             .await
@@ -485,11 +493,11 @@ async fn a_request_that_is_not_evaluated_records_no_decision() {
     let other = ctx.prepare(2).await;
     let unreadable = ctx.prepare(3).await;
     // A request version that this build does not support.
-    ctx.exec(&format!(
-        "UPDATE neoraptor.probe_requests SET schema_version = 999 WHERE id = '{}'",
-        unreadable.request_id
-    ))
-    .await;
+    sqlx::query("UPDATE neoraptor.probe_requests SET schema_version = 999 WHERE id = $1")
+        .bind(unreadable.request_id)
+        .execute(&ctx.env.migrator)
+        .await
+        .expect("set an unsupported version");
     ctx.start(p, "k").await.expect("start");
 
     let err = ctx.start(other, "k").await.unwrap_err();
