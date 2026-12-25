@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 neoraptor = { path = "../.." }
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls",
     "postgres",
@@ -20,6 +20,6 @@ uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
-sqlx = { version = "0.8", default-features = false, features = ["migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["migrate", "macros"] }
 testcontainers = "0.29"
 testcontainers-modules = { version = "0.16", features = ["postgres"] }
