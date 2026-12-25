@@ -13,14 +13,12 @@
 - For docs under docs/, README.md, or ADRs, use the `project-docs` skill.
 - For Rust implementation work, follow `.claude/rules/rust-tdd.md`.
 
-## Branches and pull requests
+## Commits and branches
 
-- **One branch per task**, started from an up-to-date `master`: `git fetch origin`, then `git switch --no-track -c <type>/<task> origin/master`. Never commit on `master`.
-- `<type>` is the Conventional Commits type of the main change (`feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci`, `chore`). `<task>` says what changes, such as `feat/run-creation`.
-- **Before the first edit and before each commit**, run `git status -sb` and check that the branch name still describes the work. If it does not, create the right branch first and tell the user.
-- **Before starting a new task**, check `git log --oneline origin/master..HEAD`. If an earlier task is there unmerged, propose its pull request first. If the new task needs that work, branch from it and use that branch as the pull request's base.
-- CI runs only on pull requests and `master`. When the user asks for a push, propose opening a draft pull request with it, so CI checks the work early.
-- Commit, push, and merge only when the user asks. Merge after CI passes, with a merge commit. Then delete the branch locally and on GitHub.
+- **Work on `master`**; a task does not need a pull request. Start from an up-to-date copy: `git fetch origin`, then `git merge --ff-only origin/master`.
+- **Before each push**, run the checks in `.claude/rules/rust-tdd.md` and the link check in `.claude/rules/docs.md`, and push only if they pass. After it, check the CI run on `master`; a failure there comes before any other work.
+- Use a branch, `<type>/<task>`, only for work that must not reach `master` yet, such as an experiment or a dependency upgrade that breaks the build. Merge it with a merge commit, then delete it locally and on GitHub.
+- Commit and push only when the user asks. Never force-push `master`.
 - Commit messages: `type(scope): subject` in the imperative, at most 50 characters, then a body that says what changed and why. Put unrelated changes in separate commits.
 
 <!-- lean-ctx -->

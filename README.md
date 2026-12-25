@@ -33,7 +33,7 @@ requests to `master`.
 ## Documentation
 
 Each subject has one owning document. Change it there and link to it from
-elsewhere. Documentation changes go in the same pull request as the code they
+elsewhere. Documentation changes go in the same commit as the code they
 describe.
 
 | Document | Read it to learn | For |
