@@ -173,7 +173,7 @@ Table resource_limits {
   worker_processes        integer [not null]
   writable_temp_bytes     bigint [not null]
 
-  Note: "Insert-only limits, referenced by execution configurations, policies, and approvals. CHECK constraints match the domain rules: runtime, connect timeout, memory, CPU, and processes are positive; the connect timeout does not exceed the runtime; byte limits are not negative."
+  Note: "Insert-only limits, referenced by execution configurations, policies, and approvals. CHECK constraints match the domain rules: runtime, connect timeout, artifact and run capture bytes, memory, CPU, and processes are positive; the connect timeout does not exceed the runtime; response header and temporary bytes are not negative."
 }
 
 Table execution_config_revisions {

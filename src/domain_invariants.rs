@@ -197,6 +197,22 @@ fn rejects_zero_or_inconsistent_execution_resources() {
             ResourceLimitsError::ConnectTimeoutExceedsExecutionRuntime,
         ),
         (
+            "artifact capture",
+            TestLimits {
+                artifact_capture_bytes: 0,
+                ..TestLimits::baseline()
+            },
+            ResourceLimitsError::ZeroArtifactCapture,
+        ),
+        (
+            "run capture",
+            TestLimits {
+                run_capture_bytes: 0,
+                ..TestLimits::baseline()
+            },
+            ResourceLimitsError::ZeroRunCapture,
+        ),
+        (
             "worker memory",
             TestLimits {
                 worker_memory_bytes: 0,
@@ -246,11 +262,9 @@ fn accepts_approved_resource_limits_at_the_exact_ceilings() {
 }
 
 #[test]
-fn permits_zero_byte_budgets_as_restrictive_caps() {
+fn permits_zero_header_and_temp_bytes() {
     let zero_budgets = TestLimits {
         response_header_bytes: 0,
-        artifact_capture_bytes: 0,
-        run_capture_bytes: 0,
         writable_temp_bytes: 0,
         ..TestLimits::baseline()
     };

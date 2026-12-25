@@ -9,12 +9,8 @@ use common::{
 };
 use uuid::Uuid;
 
-const BYTE_LIMITS_THAT_MAY_BE_ZERO: [&str; 4] = [
-    "response_header_bytes",
-    "artifact_capture_bytes",
-    "run_capture_bytes",
-    "writable_temp_bytes",
-];
+const BYTE_LIMITS_THAT_MAY_BE_ZERO: [&str; 2] = ["response_header_bytes", "writable_temp_bytes"];
+const CAPTURE_LIMITS: [&str; 2] = ["artifact_capture_bytes", "run_capture_bytes"];
 
 #[tokio::test]
 async fn each_limit_that_must_be_positive_rejects_zero() {
@@ -25,7 +21,10 @@ async fn each_limit_that_must_be_positive_rejects_zero() {
         "worker_memory_bytes",
         "worker_cpu_cores",
         "worker_processes",
-    ] {
+    ]
+    .into_iter()
+    .chain(CAPTURE_LIMITS)
+    {
         let err = insert_limits(&env.control, &[(column, Some(0))])
             .await
             .expect_err(&format!("{column} = 0 must be rejected"));
@@ -54,7 +53,10 @@ async fn a_connect_timeout_above_the_runtime_is_rejected() {
 #[tokio::test]
 async fn a_negative_byte_limit_is_rejected() {
     let env = start_env().await;
-    for column in BYTE_LIMITS_THAT_MAY_BE_ZERO {
+    for column in BYTE_LIMITS_THAT_MAY_BE_ZERO
+        .into_iter()
+        .chain(CAPTURE_LIMITS)
+    {
         let err = insert_limits(&env.control, &[(column, Some(-1))])
             .await
             .expect_err(&format!("{column} = -1 must be rejected"));
@@ -63,12 +65,12 @@ async fn a_negative_byte_limit_is_rejected() {
 }
 
 #[tokio::test]
-async fn zero_byte_limits_are_accepted() {
+async fn zero_header_and_temp_limits_are_accepted() {
     let env = start_env().await;
     let zeros = BYTE_LIMITS_THAT_MAY_BE_ZERO.map(|column| (column, Some(0)));
     insert_limits(&env.control, &zeros)
         .await
-        .expect("byte limits may be zero");
+        .expect("header and temporary byte limits may be zero");
 }
 
 #[tokio::test]
