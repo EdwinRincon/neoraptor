@@ -817,13 +817,13 @@ impl Run {
     pub fn transition(&mut self, next: RunLifecycle) -> Result<(), RunTransitionError> {
         let valid = matches!(
             (self.lifecycle, next),
-            (RunLifecycle::Created, RunLifecycle::Active)
-                | (
-                    RunLifecycle::Active,
-                    RunLifecycle::Completed
-                        | RunLifecycle::Aborted
-                        | RunLifecycle::NeedsReconciliation
-                )
+            (
+                RunLifecycle::Created,
+                RunLifecycle::Active | RunLifecycle::Aborted
+            ) | (
+                RunLifecycle::Active,
+                RunLifecycle::Completed | RunLifecycle::Aborted | RunLifecycle::NeedsReconciliation
+            )
         );
         if !valid {
             return Err(RunTransitionError::InvalidTransition {

@@ -503,10 +503,10 @@ yet. When they are written:
   revocation cannot be written.
 
 Run lifecycle changes only as defined in
-[Run lifecycle derivation](domain-model.md#run-lifecycle-derivation): busy,
-rejected, denied, and cancelled results leave an `Active` run `Active` until
-the operator records `run_aborted`. That event is accepted only when every
-attempt of the run has an accepted `attempt_outcome_recorded` event and no
+[Run lifecycle derivation](domain-model.md#run-lifecycle-derivation). A denied, busy,
+or rejected start and a `not_started` outcome change nothing, so the operator ends such
+a run with `run_aborted`. That event is accepted for a `Created` or `Active` run, only
+when every attempt of the run has an accepted `attempt_outcome_recorded` event and no
 attempt of the run holds the execution slot; the check reads authoritative
 events and live claim state after the run append lock is held, taking no
 additional lock.

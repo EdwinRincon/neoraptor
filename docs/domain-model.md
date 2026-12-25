@@ -109,6 +109,7 @@ is `Proposed`.
 
 ```text
 Created -> Active -> Completed | Aborted | NeedsReconciliation
+Created -> Aborted
 ```
 
 | Transition | Accepted event |
@@ -117,7 +118,7 @@ Created -> Active -> Completed | Aborted | NeedsReconciliation
 | Created → Active | the run's first `attempt_prepared` |
 | Active → Completed | `attempt_outcome_recorded` with `completed` |
 | Active → NeedsReconciliation | `attempt_outcome_recorded` with `interrupted` or `unknown` |
-| Active → Aborted | `run_aborted` |
+| Created or Active → Aborted | `run_aborted` |
 
 - **Nothing else changes the lifecycle.** A denial, a busy or rejected start, and
   a `not_started` outcome leave it as it was. Events accepted after a terminal
@@ -129,7 +130,8 @@ Created -> Active -> Completed | Aborted | NeedsReconciliation
 - **`Aborted` is an operator decision about the run.** It requires every attempt
   to have a recorded outcome and none to hold the slot. It does not cancel a
   worker, release the slot, or change an outcome; use cancellation to stop work
-  in progress.
+  in progress. A run that never started can be aborted, so an abandoned one does not
+  stay open.
 - **`NeedsReconciliation` is permanent in M1.** It means the outcome was
   unresolved, not that reconciliation is still pending. Reconciliation adds facts
   about the attempt without changing the run.

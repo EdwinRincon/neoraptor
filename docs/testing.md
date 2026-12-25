@@ -39,7 +39,7 @@ is not evidence that a test exists.
   (JSONB-equivalent payloads are equal), multi-event rollback, and lock order.
 - Lifecycle derivation, with replay reaching the same state and causing no
   authorization, execution, slot, accounting, artifact, or idempotency change.
-- The abort predicate, and serialization of abort against outcome append and slot
+- The abort predicate, including a run that never started, and serialization of abort against outcome append and slot
   release.
 - Each event kind rejects every actor that does not own it.
 

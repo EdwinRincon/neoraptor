@@ -941,6 +941,19 @@ fn run_lifecycle_accepts_only_documented_transitions() {
 }
 
 #[test]
+fn a_run_that_never_started_can_be_aborted() {
+    let mut run = Run::new(id(1), id(2), id(3));
+    assert_eq!(run.transition(RunLifecycle::Aborted), Ok(()));
+    assert_eq!(
+        run.transition(RunLifecycle::Active),
+        Err(RunTransitionError::InvalidTransition {
+            from: RunLifecycle::Aborted,
+            to: RunLifecycle::Active,
+        })
+    );
+}
+
+#[test]
 fn active_run_can_reach_each_documented_terminal_lifecycle() {
     for terminal in [
         RunLifecycle::Completed,
