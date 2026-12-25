@@ -153,7 +153,7 @@ The in-memory `Run` value implements only `Created -> Active -> Completed | Abor
 | Active -> NeedsReconciliation | `attempt_outcome_recorded` with `interrupted` or `unknown` |
 | Active -> Aborted | `run_aborted`, an explicit operator decision recorded with `actor_operator_id` set |
 
-- Outcome events are recorded by `broker` or `control_service`, never by `worker_report` or the operator, and reference the attempt and request.
+- Outcome events reference the attempt and request; who may record them is in [event ownership](#event-ownership).
 - `not_started` outcomes (`denied`, `cancelled`, `launch_failed`) do not change the lifecycle. A busy or rejected admission, or a policy denial before an attempt exists, changes nothing. An `Active` run with no further permitted attempt remains `Active` until the operator explicitly aborts it.
 - `Aborted` is derived only from `run_aborted`, never from a denied or cancelled attempt. The event records an operator decision about the run; it does not authorize execution, launch a worker, cancel a worker, release a slot, or change an attempt outcome. It is accepted only when every attempt of the run has an accepted `attempt_outcome_recorded` event and no attempt of the run holds the execution slot. To stop an in-flight attempt, use the cancellation workflow; only after an outcome is established may the operator abort the run. Replay can derive it.
 - `NeedsReconciliation` is a permanent M1 state meaning the outcome was unresolved when the lifecycle was derived: the run had an `interrupted` or `unknown` attempt outcome and cannot start another attempt. Reconciliation appends facts about the attempt and does not change the run lifecycle in M1, so the state does not show that reconciliation is still pending or has finished. The UI labels it "Unresolved outcome (M1: permanent)" and shows reconciliation facts, worker state, and slot state separately. Any transition out of it needs a separate design.
@@ -161,6 +161,22 @@ The in-memory `Run` value implements only `Created -> Active -> Completed | Abor
 - A start request is admissible only for a `Created` run with no attempt. A start for any other run is rejected as `run_not_eligible` without a new attempt or lifecycle change. A `Busy` start leaves the run `Created` and eligible, so a later start for the same run with a new idempotency key may be admitted; after an attempt exists, a retry is a new run. `Aborted` is only reachable from `Active`, so an abort never applies to a `Created` run even though it has no attempts.
 - An accepted event that arrives after the run reaches `Completed`, `Aborted`, or `NeedsReconciliation` (for example a late observation, artifact, or reconciliation fact) is recorded as a historical fact and does not change the terminal lifecycle state.
 - A manual retry is a new run with a new `RunId`, the same tenant and engagement, and a new request, policy revision, approval, and attempt. M1 does not reuse a `Completed` or `NeedsReconciliation` run.
+
+### Event ownership
+
+**Implemented** as `run_events` check constraints in the [migration](../crates/db/migrations/0001_initial_schema.sql); what is verified is in [status](plan/STATUS.md). Each kind below may be recorded only by the listed actor, in addition to the per-role actor binding in the [M1 protocol](m1-protocol.md#per-service-database-roles-and-table-privileges).
+
+| Event kind | Allowed actor |
+|---|---|
+| `run_created`, `approval_recorded`, `policy_revoked`, `run_aborted` | `operator`, with `actor_operator_id` set |
+| `attempt_prepared`, `dispatch_intent`, `start_busy` | `control_service` |
+| `execution_claimed`, `launch_authorized`, `launch_denied`, `worker_created`, `worker_started`, `worker_stopped`, `launch_failed` | `broker` |
+| `attempt_outcome_recorded` | `broker` or `control_service` |
+| `artifact_finalized`, `observation_recorded`, `capture_incomplete`, `accounting_reconciliation_recorded`, `artifact_cleanup_reconciliation_recorded` | `worker_report` (the ingestion role) |
+| `execution_reconciliation_recorded` | `broker`, `control_service`, or `operator` with `actor_operator_id` set; never `worker_report` |
+| `cancellation_requested` | `operator` for an operator request; `control_service` or `broker` for system-initiated cancellation |
+
+`worker_report` may record only the five ingestion kinds above. The decision, its rationale, and the pending owners and gaps are in [ADR-023](adr/ADR-023-event-ownership-and-scoped-reconciliation.md).
 
 ## Deferred concepts and limitations
 

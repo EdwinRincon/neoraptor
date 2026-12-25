@@ -74,7 +74,8 @@ CREATE TYPE neoraptor.event_kind AS ENUM (
   'worker_started', 'observation_recorded', 'capture_incomplete',
   'cancellation_requested', 'worker_stopped', 'launch_failed',
   'attempt_outcome_recorded', 'attempt_interrupted', 'run_aborted',
-  'reconciliation_recorded', 'artifact_finalized'
+  'execution_reconciliation_recorded', 'accounting_reconciliation_recorded',
+  'artifact_cleanup_reconciliation_recorded', 'artifact_finalized'
 );
 
 -- ============================================================
@@ -217,6 +218,7 @@ CREATE TABLE neoraptor.start_idempotency (
   attempt_id              UUID,
   created_at              TIMESTAMPTZ NOT NULL,
   CONSTRAINT uniq_idempotency_scope_key UNIQUE (operator_id, operation, idempotency_key),
+  CHECK (octet_length(idempotency_key) BETWEEN 1 AND 128),
   CHECK (
     (outcome = 'accepted' AND rejection_code IS NULL AND approval_id IS NOT NULL AND attempt_id IS NOT NULL)
     OR (outcome = 'busy' AND rejection_code IS NULL AND approval_id IS NULL AND attempt_id IS NULL)
@@ -284,12 +286,78 @@ CREATE TABLE neoraptor.run_events (
   CONSTRAINT uniq_run_event_sequence UNIQUE (run_id, event_sequence),
   CONSTRAINT uniq_run_event_id UNIQUE (run_id, id),
   CHECK (
-    kind NOT IN ('approval_recorded', 'policy_revoked', 'run_aborted')
+    kind NOT IN ('run_created', 'approval_recorded', 'policy_revoked', 'run_aborted')
     OR (actor = 'operator' AND actor_operator_id IS NOT NULL)
   ),
-  CHECK (kind <> 'cancellation_requested' OR actor <> 'worker_report')
+  CHECK (kind <> 'cancellation_requested' OR actor <> 'worker_report'),
+  -- Event-kind ownership (docs/domain-model.md#event-ownership). Kinds not
+  -- named here have no documented owner yet and are constrained only by the
+  -- actor-kind trigger.
+  CONSTRAINT run_events_broker_kinds CHECK (
+    kind NOT IN ('execution_claimed', 'launch_authorized', 'launch_denied',
+                 'worker_created', 'worker_started', 'worker_stopped', 'launch_failed')
+    OR actor = 'broker'
+  ),
+  CONSTRAINT run_events_control_service_kinds CHECK (
+    kind NOT IN ('policy_evaluated', 'attempt_prepared', 'dispatch_intent', 'start_busy')
+    OR actor = 'control_service'
+  ),
+  CONSTRAINT run_events_outcome_kinds CHECK (
+    kind <> 'attempt_outcome_recorded' OR actor IN ('broker', 'control_service')
+  ),
+  -- Kinds about captured bytes and their accounting: only ingestion.
+  CONSTRAINT run_events_worker_report_owned_kinds CHECK (
+    kind NOT IN ('artifact_finalized', 'observation_recorded', 'capture_incomplete',
+                 'accounting_reconciliation_recorded',
+                 'artifact_cleanup_reconciliation_recorded')
+    OR actor = 'worker_report'
+  ),
+  -- Execution reconciliation is never written by the role that processes
+  -- untrusted bytes; an operator must be attributed.
+  CONSTRAINT run_events_execution_reconciliation CHECK (
+    kind <> 'execution_reconciliation_recorded'
+    OR actor IN ('broker', 'control_service')
+    OR (actor = 'operator' AND actor_operator_id IS NOT NULL)
+  ),
+  CONSTRAINT run_events_worker_report_kinds CHECK (
+    actor <> 'worker_report'
+    OR kind IN ('artifact_finalized', 'observation_recorded', 'capture_incomplete',
+                'accounting_reconciliation_recorded',
+                'artifact_cleanup_reconciliation_recorded')
+  ),
+  -- Recorded authorization decisions (docs/adr/ADR-024). coalesce: a missing
+  -- field makes the expression NULL, which a CHECK would otherwise accept.
+  CONSTRAINT run_events_policy_evaluated_payload CHECK (
+    kind <> 'policy_evaluated'
+    OR coalesce(
+      request_id IS NOT NULL
+      AND policy_revision_id IS NOT NULL
+      AND payload - ARRAY['decision', 'reason', 'approval_id', 'requested_by',
+                          'fixture_config_revision_id', 'execution_config_revision_id',
+                          'evaluated_at_unix_us'] = '{}'::jsonb
+      AND payload ->> 'approval_id' IS NOT NULL
+      AND payload ->> 'requested_by' IS NOT NULL
+      AND payload ->> 'fixture_config_revision_id' IS NOT NULL
+      AND payload ->> 'execution_config_revision_id' IS NOT NULL
+      AND jsonb_typeof(payload -> 'evaluated_at_unix_us') = 'number'
+      AND (
+        (payload ->> 'decision' = 'allowed' AND NOT payload ? 'reason' AND attempt_id IS NOT NULL)
+        OR (payload ->> 'decision' = 'denied' AND attempt_id IS NULL
+            AND payload ->> 'reason' IN (
+              'policy_revoked', 'policy_superseded', 'policy_not_yet_valid', 'policy_expired',
+              'run_mismatch', 'request_mismatch', 'policy_revision_mismatch',
+              'fixture_config_mismatch', 'execution_config_mismatch', 'fixture_key_mismatch',
+              'resource_limits_exceeded'))
+      ),
+      false)
+  )
 );
 CREATE INDEX idx_run_event_time ON neoraptor.run_events (run_id, recorded_at);
+-- Bounds denials: a caller cannot grow this append-only table by repeating a
+-- refused start.
+CREATE UNIQUE INDEX uniq_run_event_denial ON neoraptor.run_events
+  (run_id, (payload ->> 'approval_id'), (payload ->> 'requested_by'), (payload ->> 'reason'))
+  WHERE kind = 'policy_evaluated' AND payload ->> 'decision' = 'denied';
 
 CREATE TABLE neoraptor.run_projections (
   run_id              UUID PRIMARY KEY REFERENCES neoraptor.runs (id),
@@ -632,6 +700,28 @@ CREATE CONSTRAINT TRIGGER artifact_chunks_cleanup_logged
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.require_cleanup_log_row();
+
+-- Changing an operator waits for in-flight admissions that hold the shared
+-- side of this lock, however the change is made. A row lock cannot do this:
+-- no application role holds UPDATE on operators.
+CREATE FUNCTION neoraptor.lock_operator_status()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(0, hashtext(OLD.id::text));
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER operators_status_lock
+  BEFORE UPDATE OR DELETE ON neoraptor.operators
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.lock_operator_status();
 
 -- ============================================================
 -- Privileges

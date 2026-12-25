@@ -6,10 +6,15 @@
 #![allow(dead_code)]
 
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use testcontainers_modules::{
     postgres::Postgres,
     testcontainers::{ContainerAsync, ImageExt, core::IntoContainerPort, runners::AsyncRunner},
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
 pub const TEST_PASSWORD: &str = "neoraptor-test-only";
@@ -43,9 +48,21 @@ pub async fn start_env() -> TestEnv {
         .expect("container port");
     let base = format!("postgres://postgres:postgres@{host}:{port}/postgres");
 
-    let migrator = PgPool::connect(&base)
-        .await
-        .expect("connect as migrator (container superuser)");
+    // A container can report ready and still refuse the first connection;
+    // keep its logs with the failure so the cause is not lost.
+    let migrator = match PgPool::connect(&base).await {
+        Ok(pool) => pool,
+        Err(e) => {
+            let stdout = container.stdout_to_vec().await.unwrap_or_default();
+            let stderr = container.stderr_to_vec().await.unwrap_or_default();
+            panic!(
+                "connect as migrator (container superuser) at {host}:{port}: {e:?}\n\
+                 --- container stdout ---\n{}\n--- container stderr ---\n{}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr),
+            );
+        }
+    };
 
     sqlx::migrate!("./migrations")
         .run(&migrator)
@@ -82,7 +99,7 @@ pub async fn start_env() -> TestEnv {
 /// role; a test fixture here via the migrator connection, since no
 /// application role is ever granted INSERT on `operators`.
 pub async fn seed_operator(env: &TestEnv) -> Uuid {
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.operators (id, identity_name, active, created_at) \
          VALUES ($1, $2, true, now())",
@@ -99,8 +116,8 @@ pub async fn seed_operator(env: &TestEnv) -> Uuid {
 /// migrator connection, since no application role is ever granted INSERT on
 /// `deployment_identity`.
 pub async fn seed_deployment_identity(env: &TestEnv) -> (Uuid, Uuid) {
-    let tenant_id = Uuid::new_v4();
-    let engagement_id = Uuid::new_v4();
+    let tenant_id = Uuid::now_v7();
+    let engagement_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.deployment_identity (id, tenant_id, engagement_id, created_at) \
          VALUES (1, $1, $2, now())",
@@ -122,7 +139,7 @@ pub async fn seed_run(
     tenant_id: Uuid,
     engagement_id: Uuid,
 ) -> Uuid {
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.runs (id, tenant_id, engagement_id, created_by, created_at) \
          VALUES ($1, $2, $3, $4, now())",
@@ -150,7 +167,7 @@ pub struct AttemptChain {
 }
 
 pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) -> AttemptChain {
-    let fixture_config_id = Uuid::new_v4();
+    let fixture_config_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.fixture_config_revisions \
          (id, revision, fixture_key, endpoint_ipv4, endpoint_port, config_digest, created_by, created_at) \
@@ -158,13 +175,13 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     )
     .bind(fixture_config_id)
     .bind(rand_revision())
-    .bind(Uuid::new_v4().to_string())
+    .bind(Uuid::now_v7().to_string())
     .bind(operator_id)
     .execute(&env.control)
     .await
     .expect("seed fixture_config_revision");
 
-    let execution_config_id = Uuid::new_v4();
+    let execution_config_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.execution_config_revisions \
          (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
@@ -173,13 +190,13 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     )
     .bind(execution_config_id)
     .bind(rand_revision())
-    .bind(Uuid::new_v4().to_string())
+    .bind(Uuid::now_v7().to_string())
     .bind(operator_id)
     .execute(&env.control)
     .await
     .expect("seed execution_config_revision");
 
-    let policy_id = Uuid::new_v4();
+    let policy_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.scope_policies \
          (id, run_id, revision, fixture_config_revision_id, execution_config_revision_id, \
@@ -195,7 +212,7 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     .await
     .expect("seed scope_policy");
 
-    let request_id = Uuid::new_v4();
+    let request_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.probe_requests \
          (id, run_id, schema_version, fixture_key, normalized_request_data, created_by, created_at) \
@@ -208,7 +225,7 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     .await
     .expect("seed probe_request");
 
-    let approval_id = Uuid::new_v4();
+    let approval_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.approvals \
          (id, run_id, request_id, policy_revision_id, fixture_config_revision_id, \
@@ -226,7 +243,7 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     .await
     .expect("seed approval");
 
-    let attempt_id = Uuid::new_v4();
+    let attempt_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.execution_attempts \
          (id, run_id, request_id, approval_id, attempt_number, created_by, created_at) \
@@ -249,7 +266,143 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
 }
 
 fn rand_revision() -> i32 {
-    (Uuid::new_v4().as_u128() % 1_000_000_000) as i32
+    (Uuid::now_v7().as_u128() % 1_000_000_000) as i32
+}
+
+/// A `neoraptor_control` pool whose connections pass through a TCP proxy
+/// that loses the commit acknowledgement: once the client sends `COMMIT`,
+/// the proxy forwards it, waits for the server's reply, discards it, and
+/// closes the client connection. The server has committed; the client only
+/// sees the connection drop.
+pub async fn commit_acknowledgement_losing_control_pool(env: &TestEnv, t: Phases) -> PgPool {
+    let host = env.container.get_host().await.expect("container host");
+    let port = env
+        .container
+        .get_host_port_ipv4(5432.tcp())
+        .await
+        .expect("container port");
+    let proxy_port = spawn_commit_dropping_proxy(format!("{host}:{port}"), t).await;
+    let url = format!(
+        "postgres://{}:{TEST_PASSWORD}@127.0.0.1:{proxy_port}/postgres?sslmode=disable",
+        neoraptor_db::roles::CONTROL
+    );
+    PgPoolOptions::new()
+        .max_connections(1)
+        .connect_lazy(&url)
+        .expect("build proxied control pool")
+}
+
+/// Starts the commit-acknowledgement-losing proxy in front of `upstream` and
+/// returns its local port. A failed upstream connect closes only that client
+/// connection and is logged; the proxy keeps accepting, so the client's own
+/// retry behavior decides the outcome and the failure stays visible.
+pub async fn spawn_commit_dropping_proxy(upstream: String, t: Phases) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test proxy");
+    let port = listener.local_addr().expect("proxy address").port();
+    tokio::spawn(async move {
+        let mut connection = 0_u32;
+        loop {
+            let client = match listener.accept().await {
+                Ok((client, _)) => client,
+                Err(e) => {
+                    t.mark(format!("proxy: accept failed, accept loop ends: {e}"));
+                    return;
+                }
+            };
+            connection += 1;
+            t.mark(format!("proxy #{connection}: client accepted"));
+            let server = match TcpStream::connect(&upstream).await {
+                Ok(server) => server,
+                Err(e) => {
+                    t.mark(format!(
+                        "proxy #{connection}: upstream connect failed, closing client: {e}"
+                    ));
+                    continue;
+                }
+            };
+            t.mark(format!("proxy #{connection}: upstream connected"));
+            tokio::spawn(relay_losing_commit_acknowledgement(
+                client, server, t, connection,
+            ));
+        }
+    });
+    port
+}
+
+/// Elapsed-time marks on stderr, to tell a slow or failing harness phase from
+/// a failing proxy or a failing query. Shown for failures and with
+/// `--nocapture`.
+#[derive(Clone, Copy)]
+pub struct Phases(std::time::Instant);
+
+impl Phases {
+    pub fn start() -> Self {
+        Self(std::time::Instant::now())
+    }
+
+    pub fn mark(&self, what: impl std::fmt::Display) {
+        eprintln!(
+            "[{:>9.1} ms] {what}",
+            self.0.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+async fn relay_losing_commit_acknowledgement(
+    client: TcpStream,
+    server: TcpStream,
+    t: Phases,
+    connection: u32,
+) {
+    let (mut client_rx, mut client_tx) = client.into_split();
+    let (mut server_rx, mut server_tx) = server.into_split();
+    let commit_sent = Arc::new(AtomicBool::new(false));
+    let marker = Arc::clone(&commit_sent);
+    let upward = tokio::spawn(async move {
+        let mut buf = [0_u8; 8192];
+        // The last bytes of the previous read, so a marker split across two
+        // reads is still found.
+        let mut window: Vec<u8> = Vec::new();
+        loop {
+            let n = match client_rx.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            window.extend_from_slice(&buf[..n]);
+            if window.windows(b"COMMIT".len()).any(|w| w == b"COMMIT") {
+                // Set before forwarding, so the reply is always discarded.
+                marker.store(true, Ordering::SeqCst);
+                t.mark(format!("proxy #{connection}: COMMIT seen, forwarding"));
+            }
+            let keep_from = window.len().saturating_sub(b"COMMIT".len() - 1);
+            window.drain(..keep_from);
+            if server_tx.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+        }
+    });
+    let mut buf = [0_u8; 8192];
+    loop {
+        let n = match server_rx.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if commit_sent.load(Ordering::SeqCst) {
+            t.mark(format!(
+                "proxy #{connection}: dropped {n}-byte server reply after COMMIT, closing client"
+            ));
+            break;
+        }
+        if client_tx.write_all(&buf[..n]).await.is_err() {
+            t.mark(format!("proxy #{connection}: client write failed"));
+            break;
+        }
+    }
+    t.mark(format!("proxy #{connection}: relay ends"));
+    upward.abort();
+    drop(client_tx);
 }
 
 /// The PostgreSQL SQLSTATE a caller actually got, or `"<no db error>"` if
