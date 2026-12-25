@@ -71,7 +71,7 @@ CREATE TYPE neoraptor.event_kind AS ENUM (
   'run_created', 'request_proposed', 'policy_evaluated', 'start_busy',
   'approval_recorded', 'policy_revoked', 'attempt_prepared', 'dispatch_intent',
   'execution_claimed', 'launch_authorized', 'launch_denied', 'worker_created',
-  'worker_started', 'observation_recorded', 'capture_incomplete',
+  'worker_started', 'observation_recorded',
   'cancellation_requested', 'worker_stopped', 'launch_failed',
   'attempt_outcome_recorded', 'run_aborted', 'capture_closed_unverified',
   'execution_reconciliation_recorded', 'accounting_reconciliation_recorded',
@@ -107,7 +107,7 @@ CREATE TABLE neoraptor.resource_limits (
   execution_runtime_ms   BIGINT NOT NULL CHECK (execution_runtime_ms > 0),
   connect_timeout_ms     BIGINT NOT NULL CHECK (connect_timeout_ms > 0),
   response_header_bytes  BIGINT NOT NULL CHECK (response_header_bytes >= 0),
-  artifact_capture_bytes BIGINT NOT NULL CHECK (artifact_capture_bytes > 0),
+  artifact_capture_bytes BIGINT NOT NULL CHECK (artifact_capture_bytes BETWEEN 1 AND 67108864),
   run_capture_bytes      BIGINT NOT NULL CHECK (run_capture_bytes > 0),
   worker_memory_bytes    BIGINT NOT NULL CHECK (worker_memory_bytes > 0),
   worker_cpu_cores       INTEGER NOT NULL CHECK (worker_cpu_cores > 0),
@@ -326,7 +326,7 @@ CREATE TABLE neoraptor.run_events (
   ),
   -- Kinds about captured bytes and their accounting: only ingestion.
   CONSTRAINT run_events_worker_report_owned_kinds CHECK (
-    kind NOT IN ('artifact_finalized', 'observation_recorded', 'capture_incomplete',
+    kind NOT IN ('artifact_finalized', 'observation_recorded',
                  'accounting_reconciliation_recorded',
                  'artifact_cleanup_reconciliation_recorded')
     OR actor = 'worker_report'
@@ -340,7 +340,7 @@ CREATE TABLE neoraptor.run_events (
   ),
   CONSTRAINT run_events_worker_report_kinds CHECK (
     actor <> 'worker_report'
-    OR kind IN ('artifact_finalized', 'observation_recorded', 'capture_incomplete',
+    OR kind IN ('artifact_finalized', 'observation_recorded',
                 'accounting_reconciliation_recorded',
                 'artifact_cleanup_reconciliation_recorded')
   ),
@@ -412,22 +412,25 @@ CREATE TABLE neoraptor.evidence_artifacts (
   max_retained_bytes   BIGINT NOT NULL,
   reserved_bytes       BIGINT NOT NULL,
   retained_bytes       BIGINT NOT NULL,
-  content_type         TEXT NOT NULL,
+  -- As declared by the response; NULL when it declared none.
+  content_type         TEXT CHECK (octet_length(content_type) BETWEEN 1 AND 255),
   http_status          INTEGER NOT NULL CHECK (http_status BETWEEN 100 AND 599),
   -- As declared by the response; NULL when it declared none.
   content_length       BIGINT CHECK (content_length >= 0),
+  -- Computed by require_finalized_bytes_accounted, never by the writer.
   retained_digest      TEXT,
   created_at           TIMESTAMPTZ NOT NULL,
   finalized_at         TIMESTAMPTZ,
   CONSTRAINT uniq_artifact_run_id UNIQUE (run_id, id),
   CONSTRAINT uniq_artifact_attempt_identity UNIQUE (run_id, attempt_id, id),
+  -- M1 captures one response per attempt.
+  CONSTRAINT uniq_artifact_one_per_attempt UNIQUE (run_id, attempt_id),
   CHECK (retained_bytes <= max_retained_bytes),
   CHECK (lifecycle <> 'staging' OR (capture_completeness IS NULL AND reserved_bytes = max_retained_bytes)),
   CHECK (lifecycle <> 'finalized' OR (capture_completeness IS NOT NULL AND finalized_at IS NOT NULL AND reserved_bytes = 0)),
   CHECK (lifecycle <> 'finalized' OR capture_completeness <> 'complete' OR (retained_digest IS NOT NULL AND capture_reason_code IS NULL)),
   CHECK (lifecycle <> 'finalized' OR capture_completeness <> 'incomplete' OR capture_reason_code IS NOT NULL)
 );
-CREATE INDEX idx_artifact_attempt ON neoraptor.evidence_artifacts (run_id, attempt_id);
 
 CREATE TABLE neoraptor.attempt_observations (
   id           UUID PRIMARY KEY,
@@ -440,19 +443,21 @@ CREATE TABLE neoraptor.attempt_observations (
   recorded_at  TIMESTAMPTZ NOT NULL,
   CONSTRAINT uniq_observation_run_id UNIQUE (run_id, id),
   CONSTRAINT uniq_attempt_observation UNIQUE (run_id, attempt_id),
-  CHECK (availability <> 'unavailable' OR (reason_code IS NOT NULL AND artifact_id IS NULL)),
-  CHECK (availability <> 'complete' OR (reason_code IS NULL AND artifact_id IS NOT NULL))
+  -- An artifact exists exactly when response headers arrived.
+  CHECK ((availability = 'unavailable') = (artifact_id IS NULL)),
+  CHECK ((availability = 'complete') = (reason_code IS NULL))
 );
 
 CREATE TABLE neoraptor.artifact_chunks (
   run_id       UUID NOT NULL,
   artifact_id  UUID NOT NULL,
-  chunk_number INTEGER NOT NULL,
+  chunk_number INTEGER NOT NULL CHECK (chunk_number >= 0),
   chunk_bytes  BYTEA NOT NULL,
   byte_count   INTEGER NOT NULL,
   created_at   TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (run_id, artifact_id, chunk_number),
-  CHECK (byte_count = octet_length(chunk_bytes) AND byte_count > 0)
+  CONSTRAINT artifact_chunks_size
+    CHECK (byte_count = octet_length(chunk_bytes) AND byte_count BETWEEN 1 AND 16384)
 );
 
 CREATE TABLE neoraptor.artifact_event_links (
@@ -713,21 +718,61 @@ CREATE TRIGGER artifact_chunks_finalized_immutable
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.reject_chunk_write_when_artifact_finalized();
 
--- A finalized artifact holds exactly its accounted bytes, so a stray chunk
--- has to be cleaned up while the artifact is still staging.
-CREATE FUNCTION neoraptor.require_finalized_bytes_accounted()
+-- Counts each chunk toward its artifact, so the check on max_retained_bytes also
+-- bounds staging. Deleting a chunk does not lower the total: recovery verifies
+-- and corrects it.
+CREATE FUNCTION neoraptor.count_staged_chunk()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY INVOKER
 AS $$
 BEGIN
-  IF NEW.lifecycle = 'finalized' AND NEW.retained_bytes IS DISTINCT FROM (
-    SELECT coalesce(sum(byte_count), 0) FROM neoraptor.artifact_chunks
-    WHERE run_id = NEW.run_id AND artifact_id = NEW.id
-  ) THEN
+  UPDATE neoraptor.evidence_artifacts
+  SET retained_bytes = retained_bytes + NEW.byte_count
+  WHERE run_id = NEW.run_id AND id = NEW.artifact_id;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER artifact_chunks_counted
+  AFTER INSERT ON neoraptor.artifact_chunks
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.count_staged_chunk();
+
+-- A finalized artifact holds exactly its accounted bytes, in chunks numbered
+-- without gaps, so a stray chunk has to be cleaned up while the artifact is
+-- still staging. Its digest always comes from those stored bytes.
+CREATE FUNCTION neoraptor.require_finalized_bytes_accounted()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+DECLARE
+  chunk_bytes_total BIGINT;
+  without_gaps BOOLEAN;
+BEGIN
+  IF NEW.lifecycle <> 'finalized' THEN
+    NEW.retained_digest := NULL;
+    RETURN NEW;
+  END IF;
+  SELECT coalesce(sum(byte_count), 0), count(*) = coalesce(max(chunk_number) + 1, 0)
+  INTO chunk_bytes_total, without_gaps
+  FROM neoraptor.artifact_chunks
+  WHERE run_id = NEW.run_id AND artifact_id = NEW.id;
+  IF NEW.retained_bytes IS DISTINCT FROM chunk_bytes_total THEN
     RAISE EXCEPTION 'artifact % retained_bytes does not match its chunk bytes', NEW.id
       USING ERRCODE = '22023';
   END IF;
+  IF NOT without_gaps THEN
+    RAISE EXCEPTION 'artifact % has a missing chunk', NEW.id
+      USING ERRCODE = '22023';
+  END IF;
+  SELECT 'sha256:' || encode(
+           sha256(coalesce(string_agg(chunk_bytes, ''::bytea ORDER BY chunk_number), ''::bytea)),
+           'hex')
+  INTO NEW.retained_digest
+  FROM neoraptor.artifact_chunks
+  WHERE run_id = NEW.run_id AND artifact_id = NEW.id;
   RETURN NEW;
 END;
 $$;
@@ -736,6 +781,80 @@ CREATE TRIGGER evidence_artifacts_finalized_accounted
   BEFORE INSERT OR UPDATE ON neoraptor.evidence_artifacts
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.require_finalized_bytes_accounted();
+
+-- Finalized evidence commits only with its event, the link to it, and the
+-- attempt's observation, and all of them must agree with the artifact.
+CREATE FUNCTION neoraptor.require_finalization_recorded()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM neoraptor.artifact_event_links l
+    JOIN neoraptor.run_events e ON e.run_id = l.run_id AND e.id = l.event_id
+    JOIN neoraptor.attempt_observations o ON o.run_id = l.run_id AND o.artifact_id = l.artifact_id
+    WHERE l.run_id = NEW.run_id AND l.artifact_id = NEW.id
+      AND e.kind = 'artifact_finalized' AND e.attempt_id = NEW.attempt_id
+      AND e.payload = jsonb_strip_nulls(jsonb_build_object(
+        'artifact_id', NEW.id, 'completeness', NEW.capture_completeness,
+        'reason', NEW.capture_reason_code, 'http_status', NEW.http_status,
+        'retained_bytes', NEW.retained_bytes, 'max_retained_bytes', NEW.max_retained_bytes,
+        'digest', NEW.retained_digest))
+  ) THEN
+    RAISE EXCEPTION 'artifact % is finalized without matching records', NEW.id
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER evidence_artifacts_finalization_recorded
+  AFTER INSERT OR UPDATE ON neoraptor.evidence_artifacts
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  WHEN (NEW.lifecycle = 'finalized')
+  EXECUTE FUNCTION neoraptor.require_finalization_recorded();
+
+CREATE FUNCTION neoraptor.require_observation_supported()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+DECLARE
+  -- As it is at commit, not as it was when this check was queued.
+  o neoraptor.attempt_observations;
+BEGIN
+  SELECT * INTO o FROM neoraptor.attempt_observations WHERE id = NEW.id;
+  IF NOT EXISTS (
+    SELECT 1 FROM neoraptor.run_events
+    WHERE run_id = o.run_id AND id = o.event_id
+      AND kind = 'observation_recorded' AND attempt_id = o.attempt_id
+      AND payload = jsonb_strip_nulls(jsonb_build_object(
+        'availability', o.availability, 'reason', o.reason_code, 'artifact_id', o.artifact_id))
+  ) THEN
+    RAISE EXCEPTION 'observation % does not match its event', o.id
+      USING ERRCODE = '22023';
+  END IF;
+  IF o.artifact_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM neoraptor.evidence_artifacts
+    WHERE run_id = o.run_id AND id = o.artifact_id AND lifecycle = 'finalized'
+      AND capture_completeness::text = o.availability::text
+      AND capture_reason_code IS NOT DISTINCT FROM o.reason_code
+  ) THEN
+    RAISE EXCEPTION 'observation % does not match its artifact', o.id
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER attempt_observations_supported
+  AFTER INSERT ON neoraptor.attempt_observations
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.require_observation_supported();
 
 -- Cleanup auditing: a DELETE commits only if the same transaction logged it.
 CREATE FUNCTION neoraptor.stamp_cleanup_log_xact()
@@ -858,7 +977,7 @@ GRANT SELECT, INSERT ON neoraptor.fixture_config_revisions TO neoraptor_control;
 GRANT SELECT ON neoraptor.fixture_config_revisions TO neoraptor_broker;
 
 GRANT SELECT, INSERT ON neoraptor.resource_limits TO neoraptor_control;
-GRANT SELECT ON neoraptor.resource_limits TO neoraptor_broker;
+GRANT SELECT ON neoraptor.resource_limits TO neoraptor_broker, neoraptor_ingestion;
 
 GRANT SELECT, INSERT ON neoraptor.execution_config_revisions TO neoraptor_control;
 GRANT SELECT ON neoraptor.execution_config_revisions TO neoraptor_broker;
@@ -876,6 +995,8 @@ GRANT SELECT ON neoraptor.probe_requests TO neoraptor_broker;
 
 GRANT SELECT, INSERT ON neoraptor.approvals TO neoraptor_control;
 GRANT SELECT ON neoraptor.approvals TO neoraptor_broker;
+-- Only what sizes a capture reservation.
+GRANT SELECT (id, run_id, resource_limits_id) ON neoraptor.approvals TO neoraptor_ingestion;
 
 GRANT SELECT, INSERT ON neoraptor.policy_revocations TO neoraptor_control;
 GRANT SELECT ON neoraptor.policy_revocations TO neoraptor_broker;

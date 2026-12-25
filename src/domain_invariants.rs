@@ -205,6 +205,14 @@ fn rejects_zero_or_inconsistent_execution_resources() {
             ResourceLimitsError::ZeroArtifactCapture,
         ),
         (
+            "oversized artifact capture",
+            TestLimits {
+                artifact_capture_bytes: MAX_ARTIFACT_CAPTURE_BYTES + 1,
+                ..TestLimits::baseline()
+            },
+            ResourceLimitsError::ArtifactCaptureTooLarge,
+        ),
+        (
             "run capture",
             TestLimits {
                 run_capture_bytes: 0,

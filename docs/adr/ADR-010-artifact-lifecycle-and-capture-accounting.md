@@ -19,6 +19,14 @@ execution slot, dispatching a worker, or creating an artifact or observation.
 Do not represent this admission failure as a capture reason or execution
 outcome.
 
+An artifact exists exactly when response headers arrived. If the budget runs out after
+admission, the capture opens a zero-byte artifact. The status and headers are then kept,
+and the rule has no exceptions that recovery or a reader must know about.
+
+The database, not the writer, counts the retained bytes, computes the digest, and
+refuses to commit a finalized artifact without matching events and observation. A bug
+in ingestion can then not record evidence that disagrees with its stored bytes.
+
 When recovery detects a mismatch between run accounting and artifact evidence,
 reconcile only from independently verified artifact/chunk state and append an
 actor-attributed reconciliation fact. Until consistency is established, do not
@@ -40,6 +48,10 @@ The mechanics are in the
 - Exhausted capacity is rejected before an attempt exists, preserving the
   distinction between admission failure, unavailable/incomplete observation,
   and unknown execution outcome.
+- The database does not compare a run's counters with all of its artifacts on each write,
+  which would get slower as the run grows. Recovery compares them.
+- Each chunk is its own transaction, about 640 for a 10 MiB artifact. Measure before
+  batching them.
 - An unresolved accounting discrepancy blocks capture and dispatch rather
   than guessing or silently rewriting accepted facts. The way out is
   [closing the run's capture](ADR-023-event-ownership-and-scoped-reconciliation.md#closing-a-runs-capture).

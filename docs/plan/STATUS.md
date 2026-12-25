@@ -32,8 +32,7 @@ authorization.
 **Capture accounting (`src/capture.rs`)**
 
 - Reserving and settling evidence bytes without passing a run's limit
-  ([ADR-010](../adr/ADR-010-artifact-lifecycle-and-capture-accounting.md)). Admission
-  uses it to decide whether budget remains; nothing stores a reservation yet.
+  ([ADR-010](../adr/ADR-010-artifact-lifecycle-and-capture-accounting.md)).
 
 **Persistence (`crates/db`)**
 
@@ -55,13 +54,16 @@ authorization.
   by triggers.
 - Recorded authorization decisions (ADR-024). The clock is read after the last
   lock, so a policy that expires during a lock wait is denied.
+- Evidence capture: reservation, chunk storage, finalization, and observation
+  ([protocol](../m1-protocol.md#capture-steps)). The database computes digests and
+  refuses evidence without matching events. Nothing calls it yet: no worker exists.
 
 **Evidence**, 2026-12-25, cargo 1.95.0, Docker 29.10.2, incremental build with
 sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 195 passed, 0 failed: 63 domain, 131 against `postgres:18-alpine`, 1 container-free. Single run. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 228 passed, 0 failed: 64 domain, 163 against `postgres:18-alpine`, 1 container-free. Single run. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -79,9 +81,8 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-Loading runs, revocation, abort, and close-capture commands, storing capture
-reservations, artifact finalization, recovery, replay, API and authentication, broker, worker, network
-enforcement, and client.
+Loading runs, revocation, abort, and close-capture commands, recovery, replay, API and
+authentication, broker, worker, network enforcement, and client.
 
 When run loading is written, it must verify that the stored tenant and
 engagement match the authorized context and fail closed on a mismatch. Comparing
@@ -96,9 +97,6 @@ engagement match the authorized context and fail closed on a mismatch. Comparing
   established. One candidate is that the image's temporary init server satisfies
   the readiness check before the real server listens. The harness now keeps the
   container logs when the connection fails.
-- **Approved capture limits.** An approval may allow fewer capture bytes than the run's
-  `capture_limit`. The [reservation rule](../m1-protocol.md#artifact-staging-and-bounded-storage)
-  covers this, but the ingestion role cannot read approvals or `resource_limits` yet.
 - **Cleanup log.** The database does not check `deleted_row_count` against the rows
   actually removed.
 - **Approvals are not signed.** A compromised control service could insert one in an
@@ -124,5 +122,4 @@ event.
 
 ## Next eligible task
 
-Artifact finalization, including stored capture reservations. After that: recovery with
-the close-capture command, and replay.
+Capture recovery with the close-capture command. After that: replay.

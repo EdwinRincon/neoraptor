@@ -20,8 +20,7 @@ same type as an execution fact.
    check constraints on `run_events`. The kinds and their writers are in
    [event ownership](../domain-model.md#event-ownership).
 2. `worker_report` records only `artifact_finalized`, `observation_recorded`,
-   `capture_incomplete`, `accounting_reconciliation_recorded`, and
-   `artifact_cleanup_reconciliation_recorded`. It never records an execution
+   `accounting_reconciliation_recorded`, and `artifact_cleanup_reconciliation_recorded`. It never records an execution
    fact, including any reconciliation of execution.
 3. Reconciliation is three kinds:
    - `execution_reconciliation_recorded`: `broker`, `control_service`, or
@@ -41,8 +40,9 @@ recorded without its scope.
 
 6. `control_service` owns `request_proposed` and records who proposed the request. An
    agent never writes events itself.
-7. `attempt_interrupted` is removed. `attempt_outcome_recorded` with `interrupted`
-   already records the same fact, and two events for one fact can disagree.
+7. `attempt_interrupted` and `capture_incomplete` are removed. `attempt_outcome_recorded`
+   with `interrupted`, and `observation_recorded` with `incomplete`, already record the
+   same facts, and two events for one fact can disagree.
 
 ### Closing a run's capture
 

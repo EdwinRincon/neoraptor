@@ -260,21 +260,22 @@ The log's `artifact_id` is deliberately not a foreign key; a constraint would
 block the deletion or delete the audit row with it. The trigger does not check
 `deleted_row_count`.
 
-**Finalization.** Finalizing is rejected unless the chunk bytes equal
-`retained_bytes`, and empty chunks are rejected. Chunk writes lock the parent
-artifact, so they cannot race finalization.
+**Finalization.** The database refuses to finalize an artifact whose chunks are
+missing or do not add up to `retained_bytes`, and refuses the commit unless the event,
+its link, and the observation exist and agree with the artifact. Chunk writes lock the
+parent artifact, so they cannot race finalization.
 
 | Table | `neoraptor_control` | `neoraptor_broker` | `neoraptor_ingestion` |
 |---|---|---|---|
 | `operators` | SELECT | — | — |
 | `fixture_config_revisions` | SELECT, INSERT | SELECT | — |
 | `execution_config_revisions` | SELECT, INSERT | SELECT | — |
-| `resource_limits` | SELECT, INSERT | SELECT | — |
+| `resource_limits` | SELECT, INSERT | SELECT | SELECT |
 | `deployment_identity` | SELECT | — | — |
 | `runs` | SELECT, INSERT | SELECT | SELECT |
 | `scope_policies` | SELECT, INSERT | SELECT | — |
 | `probe_requests` | SELECT, INSERT | SELECT | — |
-| `approvals` | SELECT, INSERT | SELECT | — |
+| `approvals` | SELECT, INSERT | SELECT | SELECT³ |
 | `policy_revocations` | SELECT, INSERT | SELECT | — |
 | `execution_attempts` | SELECT, INSERT | SELECT | SELECT |
 | `start_idempotency` | SELECT, INSERT | — | — |
@@ -293,6 +294,7 @@ artifact, so they cannot race finalization.
 ¹ Constrained per role to its own `actor_kind` values, above.
 ² Bounded by the finalized-row trigger; each `DELETE` statement is paired
 with its own `artifact_cleanup_log` insert in the same transaction, above.
+³ Only `id`, `run_id`, and `resource_limits_id`, to find the approved capture limits.
 
 **Residual risk: grants are table-wide.** The database does not stop a correctly
 authenticated broker from updating another attempt's claim. Every statement that
@@ -611,7 +613,7 @@ not another runtime call.
 | Container start | Creation confirmed, no cancellation; owning broker | Before the Docker call establish monotonic deadlines; commit start-requested and a wall-clock report timestamp; call Docker; record a confirmed result | Inspect; no second start | Lost acknowledgement or timeout is ambiguous: timer continues; inspect and cancel/reconcile; no unconditional repeat |
 | Cancellation | Progress not conclusively stopped; control service records, owning broker acts | Set cancellation requested and append the fact; broker checks before create/start and signals stop | Idempotent; returns current state | Does not wait for the runtime deadline; an unavailable broker keeps cleanup unresolved and the slot held |
 | Stop confirmation | Cancellation or launch failure, worker may exist; owning broker | Record stopped/absent only from trusted inspection evidence; append stop fact | Returns recorded state; never restarts | May coexist with an unknown outcome; uncertain presence keeps the slot |
-| Artifact/result finalization | Staging exists, or a no-artifact observation is ready; outcome recorded independently; control-plane ingestion (worker data untrusted) | Atomically finalize metadata/chunks, update accounting, record observation and event linkage; unavailable creates no artifact | Same finalization identity returns the committed result; finalized content immutable | Interrupted transaction leaves staging for verification, never exposed as final; reconciliation appends facts without editing finalized evidence |
+| Artifact/result finalization | Staging exists, or no response arrived; outcome recorded independently; control-plane ingestion (worker data untrusted) | Atomically finalize metadata/chunks, update accounting, record observation and event linkage; unavailable creates no artifact | The same artifact ID and completeness return the committed result; a different completeness conflicts; finalized content immutable | Interrupted transaction leaves staging for verification, never exposed as final; reconciliation appends facts without editing finalized evidence |
 | Reconciliation | Prior broker absent, state inspected, slot occupied or `recovery_disabled`; new broker with host lock plus attributed operator/control-plane action (an operator is attributed when `actor_operator_id` is set; the `run_events_execution_reconciliation` constraint enforces it) | Append an `execution_reconciliation_recorded` event and independently established facts; preserve old events and artifacts | Same evidence reference returns the existing result; changed evidence conflicts | Ambiguous ownership or cleanup keeps dispatch disabled; no fresh launch from a historical attempt |
 | Slot release | Stop/absence and cleanup established, reservation resolved, attempt state consistent; broker reports, coordinator commits | Clear the active attempt on the slot row and update live claim state (no event); outcome may remain unknown | Free slot is a no-op; mismatched attempt rejected | Failure leaves the slot held; unknown outcome never frees a slot while the worker may run |
 
@@ -624,64 +626,58 @@ filesystem/database atomicity. Keep these dimensions independent:
   retained bytes and metadata to ordinary mutation; it does not imply a
   complete response.
 - **Observation availability/completeness:** `Unavailable(reason)`, `Complete`,
-  or `Incomplete(reason)`, recorded for the attempt even when no artifact
-  exists.
+  or `Incomplete(reason)`, recorded once for every attempt that was launched.
 - **Capture reason:** a bounded enumerated code when unavailable or incomplete,
   never an unbounded error string.
 - **Execution outcome:** an independent attempt fact; never inferred from
   capture completeness.
 
+An artifact exists exactly when response headers arrived, even if no body byte was
+retained:
+
 | Observation | Artifact | Required metadata |
 |---|---|---|
-| Unavailable(reason) | None required or manufactured | Bounded reason; no artifact reference or retained-byte claim |
-| Complete | Finalized artifact required | No reason; exact retained-byte count and digest |
-| Incomplete(reason) | Finalized incomplete artifact when bytes were retained; otherwise none | Bounded reason; an existing artifact's completeness and reason agree |
+| Unavailable(reason) | None | Reason; no retained-byte claim |
+| Complete | Finalized, complete | No reason; exact retained-byte count and digest |
+| Incomplete(reason) | Finalized, incomplete, with the same reason | Reason; exact retained-byte count and digest |
 
-A normally completed zero-byte response is `Complete`: finalize an artifact
-with zero retained bytes and the digest of the empty sequence; it is not
-`Unavailable`. An incomplete artifact must carry its reason code.
+A zero-byte artifact carries the digest of the empty sequence.
 
-For each artifact:
+#### Capture steps
 
-1. Under the serialized per-run accounting transaction, compute remaining
-   budget as `capture_limit - retained_bytes - reserved_bytes`. If it is zero at
-   capture time (an attempt already exists), retain no artifact, reserve
-   nothing, record the observation as `Incomplete(cap_exceeded)`, and perform
-   bounded stream termination and cleanup as for observed excess; this is not an
-   execution outcome. The case is unreachable under a valid positive per-run
-   limit and is defensive. Otherwise reserve the smallest of the approved
-   `artifact_capture_bytes`, the approved `run_capture_bytes` less the bytes the run
-   already retains and reserves, and the remaining budget, before capture. An approval
-   may allow less than the run's `capture_limit`, so the budget alone is not enough. This
-   reservation is the artifact's effective limit and is stored as its
-   `max_retained_bytes`. Never reserve or retain above it. Staging bytes remain
-   covered by the full reservation, and accounting stays correct under
-   concurrent ingestion.
-2. Create staging metadata (not completed evidence) and write bounded chunks
-   incrementally with ordered chunk numbers.
-3. Track exact retained bytes and a digest over exactly the retained bytes;
-   never retain beyond the effective artifact or run limit. A stream ending
-   normally exactly at its limit may be complete; only observed additional data
-   establishes excess.
-4. In one transaction, finalize metadata, append `artifact_finalized` with its
-   artifact/event link and `observation_recorded`, and write the attempt
-   observation referencing it; commit all together. An unavailable observation
-   writes only its record and event. Enforce final-content immutability through
-   database roles/constraints.
-5. On interruption, verify chunk ordering, lengths, retained-byte count,
-   reservation, and digest. If retained bytes are complete and verifiable,
-   finalize as `Incomplete(reason)`; if no observation is available, record
-   `Unavailable(reason)` without a zero-byte artifact. If integrity cannot be
-   established, do not expose staging as evidence; record
-   unavailability/reconciliation and clean orphans under bounded rules.
-6. On finalization, atomically release the full reservation, transfer exactly
-   the retained byte count into per-run retained accounting, and release unused
-   reservation. An unavailable observation, an incomplete one with no retained
-   artifact, and abandoned staging cleanup release the reservation without
-   increasing retained bytes. Never count the same bytes as both reserved and
-   retained.
-7. Bound all cleanup after failure or termination; detecting cap exceedance
-   must not require unbounded lookahead, buffering, or draining.
+**Implemented** in [`evidence.rs`](../crates/db/src/evidence.rs), which runs as the
+ingestion role. Every step takes the run capture lock first. The event payloads are in the
+[domain model](domain-model.md#evidence-payloads).
+
+1. **Begin.** Requires a recorded `launch_authorized` event. Reserve the smallest of:
+   - the approved `artifact_capture_bytes`;
+   - the approved `run_capture_bytes`, less what the run already retains and reserves;
+   - the remaining budget, `capture_limit - retained_bytes - reserved_bytes`.
+
+   An approval may allow less than the run's `capture_limit`, so the budget alone is not
+   enough. The reservation is stored as the artifact's `max_retained_bytes` and nothing
+   is ever retained above it. With no budget left it is zero: the artifact opens empty
+   and ends as `Incomplete(cap_exceeded)` when a body byte arrives. That is not an
+   execution outcome, and is unreachable in M1, which allows one attempt per run.
+2. **Append.** Store chunks of 1 byte to 16 KiB, numbered from zero without gaps, each in
+   its own transaction. A trigger adds each chunk to the artifact's `retained_bytes`, so
+   the limit holds during staging too. Deleting a chunk does not lower the total.
+   A chunk that does not fit is refused whole; the caller may store the part that fits
+   and then finalizes as `Incomplete(cap_exceeded)`. A stream that ends exactly at its
+   limit may be complete; only additional data establishes excess.
+3. **Finalize.** In one transaction, make the artifact immutable, replace its
+   reservation with the exact retained bytes, append `artifact_finalized` and
+   `observation_recorded`, and write the link and the observation. The database
+   computes the digest from the stored chunks. A `Complete` capture must have the length
+   the response declared, if it declared one.
+4. **No response.** Record `Unavailable(reason)` with its event. No accounting changes.
+
+Retries are safe: the caller chooses the artifact ID, and that ID with the chunk
+number identifies a write. An identical retry changes nothing and returns the stored
+result; different content under the same identity is a conflict.
+
+Bound all cleanup after failure or termination; detecting excess must not require
+unbounded lookahead, buffering, or draining.
 
 ### Recovery and cleanup accounting
 
@@ -690,8 +686,10 @@ stopped or absent and no writer can resume it; age alone does not establish
 abandonment. Until then, do not clean staging data, release its reservation, or
 release the slot.
 
-On recovery, verify chunk ordering, lengths, retained-byte count, reservation,
-and digest, and compare the accounting row with the artifact records:
+On recovery, verify chunk ordering, lengths, retained-byte count, and reservation. If
+they hold, finalize the staging artifact as `Incomplete(reason)`. Otherwise do not expose
+it as evidence. Recovery that deletes chunks must also correct the artifact's
+`retained_bytes`. Then compare the accounting row with the artifact records:
 `reserved_bytes` equals the reservations held by staging artifacts,
 `retained_bytes` equals the retained bytes of finalized artifacts, counters are
 nonnegative, and `reserved_bytes + retained_bytes <= capture_limit`. If every
@@ -784,8 +782,8 @@ validated against deployment ceilings.
 | Worker execution runtime | 15 seconds | Monotonic, from immediately before Docker start; never extended by a late acknowledgement or observed start. |
 | Connect timeout | 2 seconds | Monotonic, from connection attempt start. |
 | Response-header budget | 32 KiB | Aggregate, enforced while parsing. |
-| Ingestion read buffer | 16 KiB | Bounded read granularity. |
-| Artifact capture | 10 MiB | 10,485,760 retained bytes per artifact. |
+| Ingestion read buffer | 16 KiB | Bounded read granularity; also the largest stored chunk. |
+| Artifact capture | 10 MiB | 10,485,760 retained bytes per artifact; at most 64 MiB can be approved. |
 | Per-run capture | 100 MiB | 104,857,600 retained bytes per run. |
 | Worker memory / CPU / processes | 256 MiB / 1 CPU / 32 | Container ceilings. |
 | Writable temporary storage | 16 MiB | Worker ceiling. |
@@ -835,7 +833,7 @@ established.
 | Run capture accounting disagrees with artifacts | Counters, staging, or finalized records disagree | None authorized | Stop new reservations; do not expose unverifiable staging; reconcile verified totals with an attributed event; otherwise an operator may [close the run's capture](#closing-a-runs-capture) | No until consistent or closed; slot not released while unresolved |
 | Capture cap exceeded | Retained bytes up to cap | Request may have completed or been interrupted | Retain no excess; mark incomplete; terminate and clean stream boundedly | After worker stop and cleanup |
 | Policy expiry/revocation | Approval/revocation and authorization-ordering facts as committed | Effects before cancellation may exist | Before launch deny; after authorization cancel and stop boundedly | Only after current policy and slot are valid |
-| Artifact finalization interrupted | Staging chunks; no finalization link unless the final transaction committed | Outcome independent | Verify chunks, count, reservation, digest; atomically finalize verified bytes as incomplete(reason) or record unavailable(reason) without an artifact; clean orphans boundedly | After artifact and attempt reconciliation |
+| Artifact finalization interrupted | Staging chunks; no finalization link unless the final transaction committed | Outcome independent | Verify chunks, count, reservation, digest; atomically finalize verified bytes as incomplete(reason); clean orphans boundedly | After artifact and attempt reconciliation |
 | Worker stop/inspection failure | Stop request; no confirmed stop | Worker may still be active | Retain slot; bounded stop/inspection; surface unresolved cleanup | No |
 | Worker stopped but outcome unknown | Trusted stop/absence evidence; outcome unknown | Prior effects uncertain; no worker remains | Preserve unknown outcome; release only after cleanup and a durable slot transaction | A new run, if other checks pass |
 | Startup orphan or prior broker remains | Persisted slot/ownership plus host state | A worker may be active | Keep dispatch disabled; confirm old broker absent; inspect ownership; stop/reconcile; manual review of unowned ambiguous containers | No until resolved |

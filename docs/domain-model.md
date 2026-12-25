@@ -82,6 +82,22 @@ an old event lacks a fact, that fact stays unknown when schemas change.
 | `fixture_config_revision_id`, `execution_config_revision_id` | The configuration evaluated |
 | `evaluated_at_unix_us` | The clock value the decision used |
 
+### Evidence payloads
+
+**Implemented**, schema version 1. The database refuses a commit in which a payload
+disagrees with the stored artifact or observation.
+
+| Event | Field | Value |
+|---|---|---|
+| `artifact_finalized` | `artifact_id`, `http_status` | The artifact and its response status |
+| | `completeness` | `complete` or `incomplete` |
+| | `reason` | Present only when incomplete |
+| | `retained_bytes`, `max_retained_bytes` | Bytes kept, and the limit that applied |
+| | `digest` | `sha256:` and the hex digest of the retained bytes |
+| `observation_recorded` | `availability` | `complete`, `incomplete`, or `unavailable` |
+| | `reason` | Absent only when complete |
+| | `artifact_id` | Absent only when unavailable |
+
 ### Event ownership
 
 **Implemented** as `run_events` check constraints in the
@@ -95,7 +111,7 @@ recorded only by the listed actor, in addition to the
 | `request_proposed`, `policy_evaluated`, `attempt_prepared`, `dispatch_intent`, `start_busy` | `control_service` |
 | `execution_claimed`, `launch_authorized`, `launch_denied`, `worker_created`, `worker_started`, `worker_stopped`, `launch_failed` | `broker` |
 | `attempt_outcome_recorded` | `broker` or `control_service` |
-| `artifact_finalized`, `observation_recorded`, `capture_incomplete`, `accounting_reconciliation_recorded`, `artifact_cleanup_reconciliation_recorded` | `worker_report` (the ingestion role), which may record no other kind |
+| `artifact_finalized`, `observation_recorded`, `accounting_reconciliation_recorded`, `artifact_cleanup_reconciliation_recorded` | `worker_report` (the ingestion role), which may record no other kind |
 | `execution_reconciliation_recorded` | `broker`, `control_service`, or `operator` with `actor_operator_id` set |
 | `cancellation_requested` | `operator` for an operator request; `control_service` or `broker` for system-initiated cancellation |
 

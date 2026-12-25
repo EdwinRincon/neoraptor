@@ -216,7 +216,8 @@ async fn a_closed_run_accepts_an_unavailable_observation() {
          (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, attempt_id, \
           payload, recorded_at) \
          VALUES ($1, $2, 3, 1, 'observation_recorded', 'worker_report', 'test', $3, \
-                 '{}'::jsonb, now())",
+                 '{\"availability\": \"unavailable\", \"reason\": \"integrity_failure\"}'::jsonb, \
+                 now())",
     )
     .bind(event_id)
     .bind(c.run_id)

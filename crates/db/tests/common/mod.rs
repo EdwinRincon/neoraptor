@@ -307,7 +307,21 @@ pub async fn seed_approved_request(
     run_id: Uuid,
     operator_id: Uuid,
 ) -> ApprovedRequest {
+    seed_approved_request_with(env, run_id, operator_id, &[]).await
+}
+
+/// `approved` overrides the approval's limits; the policy and configuration
+/// keep the defaults.
+pub async fn seed_approved_request_with(
+    env: &TestEnv,
+    run_id: Uuid,
+    operator_id: Uuid,
+    approved: &[(&str, Option<i64>)],
+) -> ApprovedRequest {
     let limits_id = insert_limits(&env.control, &[]).await.expect("seed limits");
+    let approved_limits_id = insert_limits(&env.control, approved)
+        .await
+        .expect("seed approved limits");
     let fixture_config_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.fixture_config_revisions \
@@ -368,7 +382,7 @@ pub async fn seed_approved_request(
     .bind(fixture_config_id)
     .bind(execution_config_id)
     .bind(operator_id)
-    .bind(limits_id)
+    .bind(approved_limits_id)
     .execute(&env.control)
     .await
     .expect("seed approval");
@@ -380,10 +394,20 @@ pub async fn seed_approved_request(
 }
 
 pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) -> AttemptChain {
+    seed_attempt_chain_with(env, run_id, operator_id, &[]).await
+}
+
+/// `approved` overrides the approval's limits.
+pub async fn seed_attempt_chain_with(
+    env: &TestEnv,
+    run_id: Uuid,
+    operator_id: Uuid,
+    approved: &[(&str, Option<i64>)],
+) -> AttemptChain {
     let ApprovedRequest {
         request_id,
         approval_id,
-    } = seed_approved_request(env, run_id, operator_id).await;
+    } = seed_approved_request_with(env, run_id, operator_id, approved).await;
 
     let attempt_id = Uuid::now_v7();
     sqlx::query(
@@ -407,6 +431,71 @@ pub async fn seed_attempt_chain(env: &TestEnv, run_id: Uuid, operator_id: Uuid) 
     }
 }
 
+/// Records everything that must accompany a finalized artifact: its event at
+/// `sequence`, the link to it, and the attempt's observation with its event.
+pub async fn record_finalization(
+    conn: &mut PgConnection,
+    artifact_id: Uuid,
+    sequence: i64,
+) -> Result<(), sqlx::Error> {
+    let (finalized, observed) = (Uuid::now_v7(), Uuid::now_v7());
+    sqlx::query(
+        "INSERT INTO neoraptor.run_events \
+         (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, attempt_id, \
+          payload, recorded_at) \
+         SELECT $1, run_id, $3, 1, 'artifact_finalized', 'worker_report', 'test', attempt_id, \
+                jsonb_strip_nulls(jsonb_build_object( \
+                  'artifact_id', id, 'completeness', capture_completeness, \
+                  'reason', capture_reason_code, 'http_status', http_status, \
+                  'retained_bytes', retained_bytes, 'max_retained_bytes', max_retained_bytes, \
+                  'digest', retained_digest)), now() \
+         FROM neoraptor.evidence_artifacts WHERE id = $2",
+    )
+    .bind(finalized)
+    .bind(artifact_id)
+    .bind(sequence)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO neoraptor.artifact_event_links \
+         (run_id, artifact_id, event_id, link_kind, created_at) \
+         SELECT run_id, id, $1, 'artifact_finalized', now() \
+         FROM neoraptor.evidence_artifacts WHERE id = $2",
+    )
+    .bind(finalized)
+    .bind(artifact_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO neoraptor.run_events \
+         (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, attempt_id, \
+          payload, recorded_at) \
+         SELECT $1, run_id, $3, 1, 'observation_recorded', 'worker_report', 'test', attempt_id, \
+                jsonb_strip_nulls(jsonb_build_object( \
+                  'availability', capture_completeness, 'reason', capture_reason_code, \
+                  'artifact_id', id)), now() \
+         FROM neoraptor.evidence_artifacts WHERE id = $2",
+    )
+    .bind(observed)
+    .bind(artifact_id)
+    .bind(sequence + 1)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO neoraptor.attempt_observations \
+         (id, run_id, attempt_id, availability, reason_code, artifact_id, event_id, recorded_at) \
+         SELECT $1, run_id, attempt_id, capture_completeness::text::neoraptor.observation_availability, \
+                capture_reason_code, id, $3, now() \
+         FROM neoraptor.evidence_artifacts WHERE id = $2",
+    )
+    .bind(Uuid::now_v7())
+    .bind(artifact_id)
+    .bind(observed)
+    .execute(conn)
+    .await
+    .map(|_| ())
+}
+
 fn rand_revision() -> i32 {
     (Uuid::now_v7().as_u128() % 1_000_000_000) as i32
 }
@@ -417,6 +506,11 @@ fn rand_revision() -> i32 {
 /// closes the client connection. The server has committed; the client only
 /// sees the connection drop.
 pub async fn commit_acknowledgement_losing_control_pool(env: &TestEnv, t: Phases) -> PgPool {
+    commit_acknowledgement_losing_pool(env, neoraptor_db::roles::CONTROL, t).await
+}
+
+/// The same for any role.
+pub async fn commit_acknowledgement_losing_pool(env: &TestEnv, role: &str, t: Phases) -> PgPool {
     let host = env.container.get_host().await.expect("container host");
     let port = env
         .container
@@ -425,13 +519,12 @@ pub async fn commit_acknowledgement_losing_control_pool(env: &TestEnv, t: Phases
         .expect("container port");
     let proxy_port = spawn_commit_dropping_proxy(format!("{host}:{port}"), t).await;
     let url = format!(
-        "postgres://{}:{TEST_PASSWORD}@127.0.0.1:{proxy_port}/postgres?sslmode=disable",
-        neoraptor_db::roles::CONTROL
+        "postgres://{role}:{TEST_PASSWORD}@127.0.0.1:{proxy_port}/postgres?sslmode=disable"
     );
     PgPoolOptions::new()
         .max_connections(1)
         .connect_lazy(&url)
-        .expect("build proxied control pool")
+        .expect("build proxied pool")
 }
 
 /// Starts the commit-acknowledgement-losing proxy in front of `upstream` and

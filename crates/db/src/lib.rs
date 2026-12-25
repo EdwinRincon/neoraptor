@@ -5,6 +5,7 @@
 pub mod admission;
 mod authorization;
 pub mod events;
+pub mod evidence;
 mod locks;
 pub mod runs;
 mod transaction;

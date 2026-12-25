@@ -51,12 +51,12 @@ is not evidence that a test exists.
 - Accounting is created with `run_created`; a reservation never exceeds the approved
   artifact limit, the approved run limit, or the remaining budget, stays correct under concurrency, and is
   released exactly once on completion, failure, abandonment, and recovery.
-- Zero budget records `Incomplete(cap_exceeded)` with no artifact or outcome.
+- Zero budget opens a zero-byte artifact that ends as `Incomplete(cap_exceeded)`, with no outcome.
 - Ending exactly at the cap differs from observed excess. Zero-byte, unavailable,
   and incomplete observations stay distinct.
 - Interrupted staging is recovered only after its owner stops. Unverifiable
   staging is rejected. Finalization and event linkage are atomic, and require
-  chunk bytes to equal retained bytes.
+  chunk bytes to equal retained bytes without gaps. An identical retry changes nothing.
 - Unresolved accounting keeps capture, dispatch, and the slot disabled until an
   operator [closes the run's capture](m1-protocol.md#closing-a-runs-capture). Closing
   is refused while the worker or a capture owner may still run, when accounting is

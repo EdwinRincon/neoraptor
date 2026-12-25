@@ -7,9 +7,8 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CaptureAccountingError {
     ZeroCaptureLimit,
-    ZeroArtifactCap,
+    ZeroApprovedLimit,
     CountersExceedLimit,
-    BudgetExhausted,
     RetainedExceedsReservation,
     ReservationNotHeld,
 }
@@ -18,9 +17,8 @@ impl fmt::Display for CaptureAccountingError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
             Self::ZeroCaptureLimit => "run capture limit must be greater than zero",
-            Self::ZeroArtifactCap => "artifact capture cap must be greater than zero",
+            Self::ZeroApprovedLimit => "approved capture limits must be greater than zero",
             Self::CountersExceedLimit => "reserved and retained bytes exceed the run capture limit",
-            Self::BudgetExhausted => "no run capture budget remains",
             Self::RetainedExceedsReservation => "retained bytes exceed the reservation",
             Self::ReservationNotHeld => "the run does not hold this reservation",
         };
@@ -30,7 +28,16 @@ impl fmt::Display for CaptureAccountingError {
 
 impl std::error::Error for CaptureAccountingError {}
 
+/// The capture limits an operator approved for an attempt. They may be lower than
+/// the run's own limit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ApprovedCapture {
+    pub artifact_bytes: u64,
+    pub run_bytes: u64,
+}
+
 /// Bytes set aside for one artifact, and that artifact's effective capture limit.
+/// Zero when the run had no budget left.
 ///
 /// Not `Clone` or `Copy`, so each value is settled at most once.
 #[derive(Debug, Eq, PartialEq)]
@@ -40,11 +47,8 @@ pub struct CaptureReservation {
 
 impl CaptureReservation {
     /// Rebuilds the reservation held by a stored staging artifact.
-    pub const fn from_stored(bytes: u64) -> Result<Self, CaptureAccountingError> {
-        if bytes == 0 {
-            return Err(CaptureAccountingError::ZeroArtifactCap);
-        }
-        Ok(Self { bytes })
+    pub const fn from_stored(bytes: u64) -> Self {
+        Self { bytes }
     }
 
     pub const fn bytes(&self) -> u64 {
@@ -85,6 +89,14 @@ impl CaptureAccounting {
         }
     }
 
+    pub const fn reserved(&self) -> u64 {
+        self.reserved
+    }
+
+    pub const fn retained(&self) -> u64 {
+        self.retained
+    }
+
     pub const fn remaining(&self) -> u64 {
         // Cannot underflow: every constructor and operation keeps the sum in the limit.
         self.limit - self.reserved - self.retained
@@ -98,18 +110,21 @@ impl CaptureAccounting {
         }
     }
 
-    /// Reserves the smaller of `artifact_cap` and the remaining budget.
+    /// Reserves the most that both approved limits and the remaining budget allow.
     pub fn reserve(
         &mut self,
-        artifact_cap: u64,
+        approved: ApprovedCapture,
     ) -> Result<CaptureReservation, CaptureAccountingError> {
-        if artifact_cap == 0 {
-            return Err(CaptureAccountingError::ZeroArtifactCap);
+        if approved.artifact_bytes == 0 || approved.run_bytes == 0 {
+            return Err(CaptureAccountingError::ZeroApprovedLimit);
         }
-        let bytes = artifact_cap.min(self.remaining());
-        if bytes == 0 {
-            return Err(CaptureAccountingError::BudgetExhausted);
-        }
+        let left_of_approval = approved
+            .run_bytes
+            .saturating_sub(self.reserved + self.retained);
+        let bytes = approved
+            .artifact_bytes
+            .min(left_of_approval)
+            .min(self.remaining());
         *self = Self::from_stored(self.limit, self.reserved + bytes, self.retained)?;
         Ok(CaptureReservation { bytes })
     }
@@ -144,6 +159,13 @@ mod tests {
         CaptureAccounting::from_stored(limit, reserved, retained).unwrap()
     }
 
+    fn approved(artifact_bytes: u64, run_bytes: u64) -> ApprovedCapture {
+        ApprovedCapture {
+            artifact_bytes,
+            run_bytes,
+        }
+    }
+
     #[test]
     fn new_accounting_has_the_full_budget() {
         let accounting = CaptureAccounting::try_new(100).unwrap();
@@ -161,12 +183,15 @@ mod tests {
     }
 
     #[test]
-    fn zero_artifact_cap_is_rejected() {
+    fn a_zero_approved_limit_is_rejected() {
         let mut accounting = CaptureAccounting::try_new(100).unwrap();
-        let expected = Err(CaptureAccountingError::ZeroArtifactCap);
 
-        assert_eq!(accounting.reserve(0), expected);
-        assert_eq!(CaptureReservation::from_stored(0), expected);
+        for limits in [approved(0, 100), approved(100, 0)] {
+            assert_eq!(
+                accounting.reserve(limits),
+                Err(CaptureAccountingError::ZeroApprovedLimit)
+            );
+        }
         assert_eq!(accounting, stored(100, 0, 0));
     }
 
@@ -182,36 +207,47 @@ mod tests {
     }
 
     #[test]
-    fn reservation_uses_the_artifact_cap_when_it_is_smaller() {
+    fn reservation_uses_the_approved_artifact_limit_when_it_is_smaller() {
         let mut accounting = CaptureAccounting::try_new(100).unwrap();
 
-        assert_eq!(accounting.reserve(30).unwrap().bytes(), 30);
+        assert_eq!(accounting.reserve(approved(30, 100)).unwrap().bytes(), 30);
         assert_eq!(accounting, stored(100, 30, 0));
+    }
+
+    #[test]
+    fn reservation_uses_the_approved_run_limit_when_it_is_smaller() {
+        let mut accounting = stored(100, 10, 20);
+
+        assert_eq!(accounting.reserve(approved(50, 45)).unwrap().bytes(), 15);
+        assert_eq!(accounting, stored(100, 25, 20));
     }
 
     #[test]
     fn reservation_uses_the_remaining_budget_when_it_is_smaller() {
         let mut accounting = stored(100, 20, 60);
 
-        assert_eq!(accounting.reserve(30).unwrap().bytes(), 20);
+        assert_eq!(accounting.reserve(approved(30, 100)).unwrap().bytes(), 20);
         assert_eq!(accounting, stored(100, 40, 60));
     }
 
     #[test]
-    fn reservation_without_budget_is_rejected() {
-        let mut accounting = stored(100, 40, 60);
+    fn reservation_without_budget_holds_no_bytes() {
+        let mut full = stored(100, 40, 60);
+        assert_eq!(full.reserve(approved(1, 100)).unwrap().bytes(), 0);
+        assert_eq!(full, stored(100, 40, 60));
 
+        let mut over_the_approval = stored(100, 0, 60);
         assert_eq!(
-            accounting.reserve(1),
-            Err(CaptureAccountingError::BudgetExhausted)
+            over_the_approval.reserve(approved(1, 50)).unwrap().bytes(),
+            0
         );
-        assert_eq!(accounting, stored(100, 40, 60));
+        assert_eq!(over_the_approval, stored(100, 0, 60));
     }
 
     #[test]
     fn settling_keeps_only_the_retained_bytes() {
         let mut accounting = stored(100, 10, 20);
-        let reservation = accounting.reserve(50).unwrap();
+        let reservation = accounting.reserve(approved(50, 100)).unwrap();
 
         accounting.settle(reservation, 15).unwrap();
 
@@ -222,7 +258,7 @@ mod tests {
     #[test]
     fn settling_with_nothing_retained_restores_the_budget() {
         let mut accounting = CaptureAccounting::try_new(100).unwrap();
-        let reservation = accounting.reserve(50).unwrap();
+        let reservation = accounting.reserve(approved(50, 100)).unwrap();
 
         accounting.settle(reservation, 0).unwrap();
 
@@ -232,7 +268,7 @@ mod tests {
     #[test]
     fn retaining_the_whole_reservation_is_accepted() {
         let mut accounting = CaptureAccounting::try_new(100).unwrap();
-        let reservation = accounting.reserve(100).unwrap();
+        let reservation = accounting.reserve(approved(100, 100)).unwrap();
 
         accounting.settle(reservation, 100).unwrap();
 
@@ -242,7 +278,7 @@ mod tests {
     #[test]
     fn retaining_more_than_the_reservation_is_rejected() {
         let mut accounting = CaptureAccounting::try_new(100).unwrap();
-        let reservation = accounting.reserve(50).unwrap();
+        let reservation = accounting.reserve(approved(50, 100)).unwrap();
 
         assert_eq!(
             accounting.settle(reservation, 51),
@@ -254,7 +290,7 @@ mod tests {
     #[test]
     fn settling_a_reservation_not_held_is_rejected() {
         let mut accounting = stored(100, 30, 0);
-        let reservation = CaptureReservation::from_stored(31).unwrap();
+        let reservation = CaptureReservation::from_stored(31);
 
         assert_eq!(
             accounting.settle(reservation, 0),

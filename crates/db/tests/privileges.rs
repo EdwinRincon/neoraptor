@@ -62,10 +62,10 @@ async fn no_role_has_update_or_delete_on_an_append_only_table() {
     );
 }
 
-/// Catalog check: control writes limits, the broker reads them for its final
-/// check, and ingestion has no access.
+/// Catalog check: only control writes limits; the broker reads them for its
+/// final check, and ingestion to size a reservation.
 #[tokio::test]
-async fn only_control_and_broker_can_read_limits() {
+async fn only_control_can_write_limits() {
     let env = start_env().await;
     let mut grants: Vec<(String, String)> = sqlx::query_as(
         "SELECT grantee::text, privilege_type::text \
@@ -81,9 +81,26 @@ async fn only_control_and_broker_can_read_limits() {
         ("neoraptor_broker", "SELECT"),
         ("neoraptor_control", "INSERT"),
         ("neoraptor_control", "SELECT"),
+        ("neoraptor_ingestion", "SELECT"),
     ]
     .map(|(role, privilege)| (role.to_string(), privilege.to_string()));
     assert_eq!(grants, expected);
+}
+
+/// Ingestion handles untrusted bytes, so it sees only which limits were
+/// approved, not who approved them or for what.
+#[tokio::test]
+async fn ingestion_reads_only_the_limits_of_an_approval() {
+    let env = start_env().await;
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.role_column_grants \
+         WHERE table_schema = 'neoraptor' AND table_name = 'approvals' \
+           AND grantee = 'neoraptor_ingestion' ORDER BY 1",
+    )
+    .fetch_all(&env.migrator)
+    .await
+    .expect("query role_column_grants");
+    assert_eq!(columns, ["id", "resource_limits_id", "run_id"]);
 }
 
 /// Catalog check: no role was ever granted CREATE on the neoraptor schema.

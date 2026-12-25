@@ -49,7 +49,7 @@ Two rules apply to all JSON:
    [ADR-008](ADR-008-m1-fixture-keys-request-equality-and-outcome-mapping.md) and
    [ADR-011](ADR-011-admission-idempotency-and-retry.md).
 4. Replace `response_metadata` with `http_status` and `content_length`.
-   `content_type` is already a column.
+   `content_type` is already a column; it is optional, because a response may omit it.
 
 There is no production data, so the initial migration is edited in place. Do this
 before run creation is written, because that code would otherwise be built on the
@@ -73,8 +73,8 @@ trailer      4-byte big-endian length (at most 1 KiB), then JSON
   incomplete capture.
 - A stream without a trailer is incomplete, so a crashed worker cannot look
   successful.
-- Ingestion takes the attempt from the connection, not from the message, and
-  computes the digest itself. Nothing the worker says about itself is trusted.
+- Ingestion takes the attempt from the connection, not from the message, and the
+  database computes the digest. Nothing the worker says about itself is trusted.
 
 This settles the format only. The path and authentication of the channel remain a
 [Gate B item](../plan/STATUS.md#deferred-items); the format works over any byte

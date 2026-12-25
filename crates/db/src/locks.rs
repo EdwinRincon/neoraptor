@@ -10,6 +10,7 @@ pub(crate) enum LockClass {
     OperatorStatus = 0,
     Slot = 1,
     RunAuthorization = 3,
+    RunCapture = 5,
     RunAppend = 7,
 }
 

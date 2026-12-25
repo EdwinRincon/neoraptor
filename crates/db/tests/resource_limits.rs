@@ -108,3 +108,16 @@ async fn a_policy_requires_existing_limits() {
     .expect_err("a policy must reference stored limits");
     assert_eq!(sqlstate(&err), "23503", "{err}");
 }
+
+#[tokio::test]
+async fn an_artifact_limit_over_64_mib_is_rejected() {
+    let env = start_env().await;
+    let limit = |bytes| [("artifact_capture_bytes", Some(bytes))];
+    insert_limits(&env.control, &limit(67_108_864))
+        .await
+        .expect("64 MiB is allowed");
+    let err = insert_limits(&env.control, &limit(67_108_865))
+        .await
+        .expect_err("one byte more must be rejected");
+    assert_eq!(sqlstate(&err), "23514", "{err}");
+}

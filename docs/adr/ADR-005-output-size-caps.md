@@ -14,7 +14,9 @@ without limits.
 Use configurable capture defaults of **10 MiB per artifact** and **100 MiB
 per run**, where 1 MiB is exactly 1,048,576 bytes. Enforce these limits while
 ingesting output. Configuration must remain within approved implementation
-and deployment ceilings; this ADR does not set numeric ceiling values.
+and deployment ceilings. One artifact can be at most **64 MiB**: PostgreSQL computes its
+digest over the whole value and cannot build one over 1 GB, so this leaves a wide margin
+and bounds the memory a finalization uses.
 
 The ingestion contract is:
 
@@ -61,7 +63,7 @@ The ingestion contract is:
 
 **Deferred:**
 
-Numeric timeout/resource ceilings, retention, and any policy for changing
+Other numeric timeout/resource ceilings, retention, and any policy for changing
 limits require applicable design and deployment evidence.
 
 **Revision note:**

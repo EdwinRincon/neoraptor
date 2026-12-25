@@ -125,7 +125,6 @@ Enum event_kind {
   worker_created
   worker_started
   observation_recorded
-  capture_incomplete
   cancellation_requested
   worker_stopped
   launch_failed
@@ -166,7 +165,7 @@ Table resource_limits {
   execution_runtime_ms    bigint [not null]
   connect_timeout_ms      bigint [not null]
   response_header_bytes   bigint [not null]
-  artifact_capture_bytes  bigint [not null]
+  artifact_capture_bytes  bigint [not null, note: "1 byte to 64 MiB (CHECK)"]
   run_capture_bytes       bigint [not null]
   worker_memory_bytes     bigint [not null]
   worker_cpu_cores        integer [not null]
@@ -421,20 +420,20 @@ Table evidence_artifacts {
   max_retained_bytes       bigint [not null]
   reserved_bytes           bigint [not null]
   retained_bytes           bigint [not null]
-  content_type             text [not null]
+  content_type             text [note: "As declared by the response; null when absent. 1 to 255 bytes (CHECK)"]
   http_status              integer [not null, note: "100 to 599 (CHECK)"]
   content_length           bigint [note: "As declared by the response; null when absent. Not negative (CHECK)"]
-  retained_digest          text
+  retained_digest          text [note: "sha256:<hex>, computed by trigger from the stored chunks; null while staging"]
   created_at               timestamptz [not null]
   finalized_at             timestamptz
 
   Indexes {
     (run_id, id) [unique, name: "uniq_artifact_run_id"]
     (run_id, attempt_id, id) [unique, name: "uniq_artifact_attempt_identity"]
-    (run_id, attempt_id) [name: "idx_artifact_attempt"]
+    (run_id, attempt_id) [unique, name: "uniq_artifact_one_per_attempt"]
   }
 
-  Note: "Application-level HTTP data only, not wire bytes. Lifecycle (staging/finalized) is separate from capture completeness (complete/incomplete); a finalized artifact may be incomplete. Staging has no finalized completeness value; finalized has exactly one, finalized_at is set, and reserved_bytes is zero. Always retained_bytes <= max_retained_bytes; while staging, reserved_bytes = max_retained_bytes. Response metadata is limited to status, content type, and content length. Triggers on this table, artifact_chunks, and run_capture_accounting refuse any new capture once the run's capture is closed. Finalized artifacts require exact retained byte count and digest, including the digest of empty bytes for a zero-byte complete response. Incomplete capture requires a bounded reason code; complete capture has none. Immutability: a BEFORE UPDATE trigger must reject any update where OLD.lifecycle = 'finalized', so the one staging-to-finalized transition is permitted and every later write to a finalized row is rejected regardless of role. Enforce valid combinations, reservation accounting, and finalization with database constraints/transactions; DBML notes do not enforce them."
+  Note: "Application-level HTTP data only, not wire bytes. Lifecycle (staging/finalized) is separate from capture completeness (complete/incomplete); a finalized artifact may be incomplete. Staging has no finalized completeness value; finalized has exactly one, finalized_at is set, and reserved_bytes is zero. Always retained_bytes <= max_retained_bytes; while staging, reserved_bytes = max_retained_bytes. Response metadata is limited to status, content type, and content length. Triggers on this table, artifact_chunks, and run_capture_accounting refuse any new capture once the run's capture is closed. Finalizing requires chunks without gaps that add up to retained_bytes. A deferred trigger refuses the commit unless the artifact_finalized event, its link, and the observation exist and agree with the row. Incomplete capture requires a bounded reason code; complete capture has none. Immutability: a BEFORE UPDATE trigger must reject any update where OLD.lifecycle = 'finalized', so the one staging-to-finalized transition is permitted and every later write to a finalized row is rejected regardless of role. Enforce valid combinations, reservation accounting, and finalization with database constraints/transactions; DBML notes do not enforce them."
 }
 
 Table attempt_observations {
@@ -452,7 +451,7 @@ Table attempt_observations {
     (run_id, attempt_id) [unique, name: "uniq_attempt_observation"]
   }
 
-  Note: "Execution outcome remains an attempt fact and is not inferred from this observation. event_id references the accepted observation_recorded event. Unavailable requires a reason and no artifact; complete requires a finalized complete artifact and no reason; incomplete requires a reason and may reference a finalized incomplete artifact or no artifact when nothing was retained. A zero-byte complete response has a finalized artifact with zero retained bytes and the digest of empty bytes; it is not unavailable. Enforce cross-row state agreement and event-kind/linkage rules transactionally."
+  Note: "Execution outcome remains an attempt fact and is not inferred from this observation. event_id references the accepted observation_recorded event. Unavailable requires a reason and no artifact; complete requires a finalized complete artifact and no reason; incomplete requires a finalized incomplete artifact with the same reason. CHECK constraints and a deferred trigger enforce this, including agreement with the event."
 }
 
 Table artifact_chunks {
@@ -467,7 +466,7 @@ Table artifact_chunks {
     (run_id, artifact_id, chunk_number) [pk, name: "pk_artifact_chunk_position"]
   }
 
-  Note: "Bound chunk size at the production read/write boundary and verify byte_count equals octet_length(chunk_bytes) and is positive. Finalization requires the chunk bytes to equal the artifact's retained_bytes. Immutability: a BEFORE INSERT OR DELETE trigger must look up the parent evidence_artifacts row by (run_id, artifact_id) and reject the statement if its lifecycle is 'finalized'; no role is ever granted UPDATE on this table, so no UPDATE branch is needed. This is how finalized artifacts reject chunk insert/delete. Cleanup of abandoned staging or orphaned rows is bounded and audited (docs/m1-protocol.md#per-service-database-roles-and-table-privileges)."
+  Note: "byte_count equals octet_length(chunk_bytes) and is 1 to 16384; chunk_number is not negative (CHECK). A trigger adds each inserted chunk to the artifact's retained_bytes; a delete does not lower it. Immutability: a BEFORE INSERT OR DELETE trigger must look up the parent evidence_artifacts row by (run_id, artifact_id) and reject the statement if its lifecycle is 'finalized'; no role is ever granted UPDATE on this table, so no UPDATE branch is needed. This is how finalized artifacts reject chunk insert/delete. Cleanup of abandoned staging or orphaned rows is bounded and audited (docs/m1-protocol.md#per-service-database-roles-and-table-privileges)."
 }
 
 Table artifact_event_links {

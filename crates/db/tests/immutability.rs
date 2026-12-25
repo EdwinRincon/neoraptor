@@ -4,13 +4,15 @@
 mod common;
 
 use common::{
-    TestEnv, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, sqlstate,
-    start_env,
+    TestEnv, record_finalization, seed_attempt_chain, seed_deployment_identity, seed_operator,
+    seed_run, sqlstate, start_env,
 };
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 async fn seed_finalized_artifact(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) -> Uuid {
     let artifact_id = Uuid::now_v7();
+    let mut tx = env.ingestion.begin().await.expect("begin");
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, capture_completeness, max_retained_bytes, \
@@ -21,9 +23,13 @@ async fn seed_finalized_artifact(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) 
     .bind(artifact_id)
     .bind(run_id)
     .bind(attempt_id)
-    .execute(&env.ingestion)
+    .execute(&mut *tx)
     .await
     .expect("seed finalized artifact as neoraptor_ingestion");
+    record_finalization(&mut tx, artifact_id, 2)
+        .await
+        .expect("record the finalization");
+    tx.commit().await.expect("commit finalized artifact");
     artifact_id
 }
 
@@ -245,7 +251,20 @@ async fn add_chunk(
     .map(|_| ())
 }
 
+/// Finalizes with a digest that does not match the stored bytes.
 async fn finalize(env: &TestEnv, artifact_id: Uuid, retained: i64) -> Result<(), sqlx::Error> {
+    let mut tx = env.ingestion.begin().await?;
+    finalize_only(&mut tx, artifact_id, retained).await?;
+    record_finalization(&mut tx, artifact_id, 2).await?;
+    tx.commit().await
+}
+
+/// Only the artifact row, which cannot be committed as finalized on its own.
+async fn finalize_only(
+    conn: &mut PgConnection,
+    artifact_id: Uuid,
+    retained: i64,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE neoraptor.evidence_artifacts \
          SET lifecycle = 'finalized', capture_completeness = 'complete', reserved_bytes = 0, \
@@ -254,7 +273,7 @@ async fn finalize(env: &TestEnv, artifact_id: Uuid, retained: i64) -> Result<(),
     )
     .bind(artifact_id)
     .bind(retained)
-    .execute(&env.ingestion)
+    .execute(conn)
     .await
     .map(|_| ())
 }
@@ -302,4 +321,148 @@ async fn an_empty_chunk_is_rejected() {
     .await
     .expect_err("empty chunk must be rejected");
     assert_eq!(sqlstate(&err), "23514", "got {err}");
+}
+
+async fn chunk_at(
+    env: &TestEnv,
+    run_id: Uuid,
+    artifact_id: Uuid,
+    number: i32,
+    bytes: Vec<u8>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO neoraptor.artifact_chunks (run_id, artifact_id, chunk_number, chunk_bytes, byte_count, created_at) \
+         VALUES ($1, $2, $3, $4, octet_length($4), now())",
+    )
+    .bind(run_id)
+    .bind(artifact_id)
+    .bind(number)
+    .bind(bytes)
+    .execute(&env.ingestion)
+    .await
+    .map(|_| ())
+}
+
+#[tokio::test]
+async fn a_supplied_digest_is_replaced() {
+    let (env, _run, artifact_id) = staging_with_chunk(b"abc").await;
+    finalize(&env, artifact_id, 3).await.expect("finalize");
+    let digest: String = sqlx::query_scalar(
+        "SELECT retained_digest FROM neoraptor.evidence_artifacts WHERE id = $1",
+    )
+    .bind(artifact_id)
+    .fetch_one(&env.control)
+    .await
+    .expect("read digest");
+    assert_eq!(
+        digest,
+        "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[tokio::test]
+async fn staging_bytes_past_the_reservation_are_rejected() {
+    let (env, run_id, artifact_id) = staging_with_chunk(b"abc").await;
+    chunk_at(&env, run_id, artifact_id, 1, vec![0; 7])
+        .await
+        .expect("exactly at the limit of 10");
+    let err = chunk_at(&env, run_id, artifact_id, 2, vec![0])
+        .await
+        .expect_err("one byte past the limit");
+    assert_eq!(sqlstate(&err), "23514", "got {err}");
+}
+
+#[tokio::test]
+async fn a_chunk_over_16_kib_is_rejected() {
+    let (env, run_id, artifact_id) = staging_with_chunk(b"abc").await;
+    let err = chunk_at(&env, run_id, artifact_id, 1, vec![0; 16_385])
+        .await
+        .expect_err("oversized chunk");
+    assert_eq!(sqlstate(&err), "23514", "got {err}");
+    assert!(err.to_string().contains("artifact_chunks_size"), "{err}");
+}
+
+#[tokio::test]
+async fn finalizing_with_a_missing_chunk_is_rejected() {
+    let (env, run_id, artifact_id) = staging_with_chunk(b"abc").await;
+    chunk_at(&env, run_id, artifact_id, 2, b"d".to_vec())
+        .await
+        .expect("a gap in staging");
+    let err = finalize(&env, artifact_id, 4)
+        .await
+        .expect_err("must be rejected");
+    assert_eq!(sqlstate(&err), "22023", "got {err}");
+}
+
+#[tokio::test]
+async fn a_finalized_artifact_without_its_observation_is_refused() {
+    let (env, _run, artifact_id) = staging_with_chunk(b"abc").await;
+    let mut tx = env.ingestion.begin().await.expect("begin");
+    finalize_only(&mut tx, artifact_id, 3)
+        .await
+        .expect("finalize the row");
+    let err = tx.commit().await.expect_err("must be refused");
+    assert_eq!(sqlstate(&err), "22023", "got {err}");
+}
+
+/// The event and the observation row each have to agree with the artifact.
+#[tokio::test]
+async fn a_finalization_that_disagrees_with_its_records_is_refused() {
+    let (env, _run, artifact_id) = staging_with_chunk(b"abc").await;
+    for change in [
+        "UPDATE neoraptor.run_events SET payload = payload || '{\"retained_bytes\": 4}' \
+         WHERE kind = 'artifact_finalized'",
+        "UPDATE neoraptor.run_events SET payload = payload || '{\"availability\": \"incomplete\"}' \
+         WHERE kind = 'observation_recorded'",
+        "UPDATE neoraptor.attempt_observations \
+         SET availability = 'incomplete', reason_code = 'source_error'",
+    ] {
+        // The owner connection, because no service role can change these rows.
+        let mut tx = env.migrator.begin().await.expect("begin");
+        finalize_only(&mut tx, artifact_id, 3)
+            .await
+            .expect("finalize the row");
+        record_finalization(&mut tx, artifact_id, 2)
+            .await
+            .expect("record");
+        sqlx::query(change)
+            .execute(&mut *tx)
+            .await
+            .expect("make a record disagree");
+        let err = tx.commit().await.expect_err(change);
+        assert_eq!(sqlstate(&err), "22023", "got {err}");
+    }
+}
+
+#[tokio::test]
+async fn an_observation_of_a_staging_artifact_is_refused() {
+    let (env, _run, artifact_id) = staging_with_chunk(b"abc").await;
+    let mut tx = env.ingestion.begin().await.expect("begin");
+    let event_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO neoraptor.run_events \
+         (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, attempt_id, \
+          payload, recorded_at) \
+         SELECT $1, run_id, 2, 1, 'observation_recorded', 'worker_report', 'test', attempt_id, \
+                jsonb_build_object('availability', 'complete', 'artifact_id', id), now() \
+         FROM neoraptor.evidence_artifacts WHERE id = $2",
+    )
+    .bind(event_id)
+    .bind(artifact_id)
+    .execute(&mut *tx)
+    .await
+    .expect("observation event");
+    sqlx::query(
+        "INSERT INTO neoraptor.attempt_observations \
+         (id, run_id, attempt_id, availability, artifact_id, event_id, recorded_at) \
+         SELECT $1, run_id, attempt_id, 'complete', id, $1, now() \
+         FROM neoraptor.evidence_artifacts WHERE id = $2",
+    )
+    .bind(event_id)
+    .bind(artifact_id)
+    .execute(&mut *tx)
+    .await
+    .expect("observation row");
+    let err = tx.commit().await.expect_err("must be refused");
+    assert_eq!(sqlstate(&err), "22023", "got {err}");
 }

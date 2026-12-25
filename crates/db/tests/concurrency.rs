@@ -6,7 +6,8 @@
 mod common;
 
 use common::{
-    seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
+    record_finalization, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run,
+    sqlstate, start_env,
 };
 use uuid::Uuid;
 
@@ -172,6 +173,9 @@ async fn chunk_insert_during_finalization_waits_and_is_rejected() {
     .execute(&mut *finalization)
     .await
     .expect("finalize without committing");
+    record_finalization(&mut finalization, artifact_id, 2)
+        .await
+        .expect("record the finalization");
 
     let pool = env.ingestion.clone();
     let insert = tokio::spawn(async move {

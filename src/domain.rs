@@ -216,6 +216,10 @@ impl FixtureConfigRevision {
     }
 }
 
+/// Largest artifact that may be approved. The database builds the whole artifact
+/// in memory once, to compute its digest.
+pub const MAX_ARTIFACT_CAPTURE_BYTES: u64 = 64 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResourceLimitsInput {
     pub execution_runtime: Duration,
@@ -248,6 +252,7 @@ pub enum ResourceLimitsError {
     ZeroConnectTimeout,
     ConnectTimeoutExceedsExecutionRuntime,
     ZeroArtifactCapture,
+    ArtifactCaptureTooLarge,
     ZeroRunCapture,
     ZeroWorkerMemory,
     ZeroWorkerCpu,
@@ -263,6 +268,7 @@ impl fmt::Display for ResourceLimitsError {
                 "connect timeout must not exceed the execution runtime"
             }
             Self::ZeroArtifactCapture => "artifact capture limit must be greater than zero",
+            Self::ArtifactCaptureTooLarge => "artifact capture limit must not exceed 64 MiB",
             Self::ZeroRunCapture => "run capture limit must be greater than zero",
             Self::ZeroWorkerMemory => "worker memory limit must be greater than zero",
             Self::ZeroWorkerCpu => "worker CPU limit must be greater than zero",
@@ -287,6 +293,9 @@ impl ResourceLimits {
         }
         if input.artifact_capture_bytes == 0 {
             return Err(ResourceLimitsError::ZeroArtifactCapture);
+        }
+        if input.artifact_capture_bytes > MAX_ARTIFACT_CAPTURE_BYTES {
+            return Err(ResourceLimitsError::ArtifactCaptureTooLarge);
         }
         if input.run_capture_bytes == 0 {
             return Err(ResourceLimitsError::ZeroRunCapture);
