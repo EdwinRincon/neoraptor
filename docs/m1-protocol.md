@@ -199,7 +199,8 @@ consistency check, not a startup step ([ADR-001](adr/ADR-001-event-sourcing.md))
 #### Replay
 
 **Implemented** as `load_run` in [`replay.rs`](../crates/db/src/replay.rs), which runs as
-the control role. The rules it applies are in the
+the control role. [Aborting a run](#stopping-work) applies the same derivation inside its
+own transaction. The rules it applies are in the
 [domain model](domain-model.md#run-lifecycle-derivation).
 
 - **Scope.** The caller passes the tenant and engagement of the authenticated context. A
@@ -506,12 +507,8 @@ establish exact approval.
 
 Run lifecycle changes only as defined in
 [Run lifecycle derivation](domain-model.md#run-lifecycle-derivation). A denied, busy,
-or rejected start and a `not_started` outcome change nothing, so the operator ends such
-a run with `run_aborted`. That event is accepted for a `Created` or `Active` run, only
-when every attempt of the run has an accepted `attempt_outcome_recorded` event and no
-attempt of the run holds the execution slot; the check reads authoritative
-events and live claim state after the run append lock is held, taking no
-additional lock.
+or rejected start and a `not_started` outcome change nothing, so the operator
+[aborts](#stopping-work) such a run.
 
 There is one broker instance per dedicated host, protected by an exclusive
 OS-level service lock and protected deployment/instance identifiers; no
@@ -589,6 +586,30 @@ and its reason are non-authoritative mirrors of accepted events, and later
 reconciliation appends supported facts, preserving prior events. Observation
 availability and evidence completeness are independent of outcome.
 
+#### Stopping work
+
+**Implemented** in [`stop.rs`](../crates/db/src/stop.rs) as two commands, which run as the
+control role. Both require an active operator, under the same class 0 lock as
+[admission](#admission-and-start-idempotency). Repeating either one, by any operator,
+succeeds, writes nothing, and names the operator who recorded it first. After a lost
+acknowledgement, return `Indeterminate` and retry the same request.
+
+**`revoke_policy`** withdraws one policy revision of a run. It takes the run authorization
+and run append locks, then stores the revocation and `policy_revoked` in one commit. If a
+launch under that policy is authorized, its worker is not confirmed stopped, and no
+cancellation was requested, the same commit appends `cancellation_requested`, so a crash
+cannot separate the two. Stopping the worker is the broker's task (`Proposed`). Any
+revision can be revoked, including one that expired or whose run ended. The caller gives
+the reason `operator_requested` or `security_concern`; `superseded_by_new_revision` is
+reserved for [creating a policy revision](#current-revisions).
+
+**`abort_run`** ends a run by appending `run_aborted`. It takes the run append lock,
+[replays](#replay) the run, and appends only if replay accepts the abort: the run is
+`Created` or `Active` and its attempt, if any, has an outcome. It also requires that no
+attempt of the run holds the execution slot, and takes no lock for that check. A run whose
+history cannot be replayed is not aborted. An abort does not cancel anything: an attempt
+that was admitted but not launched holds the slot until the broker resolves it.
+
 ### Broker transition contract
 
 The claim stores launch progress, worker presence, cancellation status, and a
@@ -610,7 +631,7 @@ not another runtime call.
 | Admission and slot reservation | Authenticated, valid new start; control service | One idempotency result with its outcome-specific writes (canonical outcomes above) | Same-key request returns the stored result; mismatch conflicts | Resolve ambiguity by original key; never repeat dispatch blindly; fail closed if unresolved |
 | Broker claim | Reserved attempt and claim; slot points to attempt; broker holds the host lock and assigns itself owner once | Set owner and claimed progress; append claim fact | Same owner returns current claim; other owner rejected; no second launch | Owner mismatch or unresolved prior broker keeps dispatch disabled; no lease takeover |
 | Launch authorization | Claimed, not cancelled, no create/start request, final permission valid; owning broker | Commit final check and launch-authorized fact | Returns the recorded result; authorizes nothing new | Denial prevents create; ambiguous commit is queried first |
-| Policy revocation | Policy revision exists, revocation not committed; operator (the `policy_revoked` event requires `actor = operator`) | Append revocation; if launch is authorized, request cancellation independently | Existing revocation returns its recorded result; conflicting payload does not overwrite | Lock order serializes against final authorization; persistence failure blocks dispatch and triggers bounded cancellation |
+| Policy revocation | Policy revision exists, revocation not committed; operator (the `policy_revoked` event requires `actor = operator`) | [Append revocation](#stopping-work); if launch is authorized, request cancellation in the same commit | Succeeds and names the operator who recorded it; a different reason does not overwrite | Lock order serializes against final authorization; persistence failure blocks dispatch and triggers bounded cancellation |
 | Container creation | Launch authorized, no cancellation; owning broker | Commit `create_requested`, call Docker outside the transaction, then record container ID and created state | Inspect persisted identity; never create again blindly | Timeout/error is ambiguous: inspect owned resources; if absence is unproven, mark presence unknown and keep the slot |
 | Container start | Creation confirmed, no cancellation; owning broker | Before the Docker call establish monotonic deadlines; commit start-requested and a wall-clock report timestamp; call Docker; record a confirmed result | Inspect; no second start | Lost acknowledgement or timeout is ambiguous: timer continues; inspect and cancel/reconcile; no unconditional repeat |
 | Cancellation | Progress not conclusively stopped; control service records, owning broker acts | Set cancellation requested and append the fact; broker checks before create/start and signals stop | Idempotent; returns current state | Does not wait for the runtime deadline; an unavailable broker keeps cleanup unresolved and the slot held |

@@ -92,6 +92,14 @@ yet: the broker and cancellation do not exist. The event must name its attempt.
 | `outcome` | `not_started`, `completed`, `interrupted`, or `unknown` |
 | `reason` | Present only for `not_started`: `denied`, `cancelled`, or `launch_failed` |
 
+### Stop payloads
+
+**Implemented** in [`stop.rs`](../crates/db/src/stop.rs), schema version 1.
+`policy_revoked` names its policy revision and has one field, `reason`:
+`operator_requested` or `security_concern`. `run_aborted` has no fields.
+`cancellation_requested` has none either, and names the attempt and the revoked policy
+revision.
+
 ### Evidence payloads
 
 **Implemented**, schema version 1. The database refuses a commit in which the payload of

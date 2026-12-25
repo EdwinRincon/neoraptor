@@ -41,6 +41,16 @@ pub struct RunState {
     pub last_sequence: u64,
 }
 
+impl RunState {
+    /// The state after one more fact. A command checks a fact here before it records
+    /// it, so it never writes a history that replay would refuse.
+    pub fn after(self, fact: RunFact) -> Result<Self, ReplayError> {
+        let mut history = RunHistory { state: self };
+        history.apply(self.last_sequence.saturating_add(1), fact)?;
+        history.finish()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReplayError {
     /// The run has no events.
@@ -227,6 +237,22 @@ mod tests {
             history.apply(sequence, *fact)?;
         }
         history.finish()
+    }
+
+    #[test]
+    fn a_state_accepts_exactly_the_facts_that_replay_accepts() {
+        let started = [PREPARED];
+        let denied = [PREPARED, outcome(DENIED)];
+        for (facts, next) in [
+            (&[][..], RunFact::Aborted),
+            (&started[..], RunFact::Aborted),
+            (&denied[..], RunFact::Aborted),
+            (&denied[..], outcome(DENIED)),
+        ] {
+            let state = replay(facts).expect("valid history");
+            let whole: Vec<_> = facts.iter().copied().chain([next]).collect();
+            assert_eq!(state.after(next), replay(&whole), "{whole:?}");
+        }
     }
 
     #[test]

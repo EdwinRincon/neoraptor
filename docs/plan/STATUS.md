@@ -64,13 +64,16 @@ authorization.
   verified. Nothing calls capture or recovery yet: no worker exists.
 - Loading a run by [replay](../m1-protocol.md#replay), in a read-only transaction, only
   for its own tenant and engagement.
+- [Stopping work](../m1-protocol.md#stopping-work): revoking a policy, which also requests
+  cancellation of a launch under it, and aborting a run. No broker exists to act on a
+  cancellation.
 
-**Evidence**, 2026-12-25, cargo 1.95.0, Docker 29.10.2, incremental build with
+**Evidence**, 2026-12-26, cargo 1.95.0, Docker 29.10.2, incremental build with
 sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 262 passed, 0 failed: 72 domain, 189 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. `actor_binding` was rerun after one of its tests was corrected. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 280 passed, 0 failed: 73 domain, 206 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -88,7 +91,7 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-Revocation and abort commands, API and authentication, broker, worker, network
+Policy, request, and approval commands, API and authentication, broker, worker, network
 enforcement, and client.
 
 ## Open items
@@ -123,4 +126,5 @@ event.
 
 ## Next eligible task
 
-The operator commands that end work: revoking a policy and aborting a run.
+The operator commands that prepare work: creating a policy revision, proposing a request,
+and approving it. Tests insert these rows directly today.

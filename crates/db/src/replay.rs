@@ -94,6 +94,15 @@ pub async fn load_run(pool: &PgPool, request: &LoadRun) -> Result<RunState, Load
     if !run_exists(&mut tx, request).await? {
         return Err(LoadRunError::NotFound);
     }
+    replay(&mut tx, request).await
+}
+
+/// Derives the state of a run known to exist, inside the caller's transaction. A
+/// caller that will act on it holds the run append lock.
+pub(crate) async fn replay(
+    conn: &mut PgConnection,
+    request: &LoadRun,
+) -> Result<RunState, LoadRunError> {
     let mut history = RunHistory::new(Run::new(
         RunId::from_bytes(*request.run_id.as_bytes()),
         TenantId::from_bytes(*request.tenant_id.as_bytes()),
@@ -101,7 +110,7 @@ pub async fn load_run(pool: &PgPool, request: &LoadRun) -> Result<RunState, Load
     ));
     let mut after = 0;
     loop {
-        let page = load_page(&mut tx, request.run_id, after).await?;
+        let page = load_page(conn, request.run_id, after).await?;
         for event in &page {
             history.apply(event.sequence()?, event.fact()?)?;
             after = event.event_sequence;
@@ -111,7 +120,7 @@ pub async fn load_run(pool: &PgPool, request: &LoadRun) -> Result<RunState, Load
         }
     }
     let state = history.finish()?;
-    if load_attempts(&mut tx, request.run_id).await? != recorded_attempt(&state) {
+    if load_attempts(conn, request.run_id).await? != recorded_attempt(&state) {
         return Err(LoadRunError::Inconsistent);
     }
     Ok(state)

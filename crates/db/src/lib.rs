@@ -10,6 +10,7 @@ mod locks;
 pub mod recovery;
 pub mod replay;
 pub mod runs;
+pub mod stop;
 mod transaction;
 
 /// The three M1 application roles. Each test connects as one of these, never
