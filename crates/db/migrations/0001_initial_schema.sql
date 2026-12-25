@@ -107,8 +107,8 @@ CREATE TABLE neoraptor.resource_limits (
   execution_runtime_ms   BIGINT NOT NULL CHECK (execution_runtime_ms > 0),
   connect_timeout_ms     BIGINT NOT NULL CHECK (connect_timeout_ms > 0),
   response_header_bytes  BIGINT NOT NULL CHECK (response_header_bytes >= 0),
-  artifact_capture_bytes BIGINT NOT NULL CHECK (artifact_capture_bytes >= 0),
-  run_capture_bytes      BIGINT NOT NULL CHECK (run_capture_bytes >= 0),
+  artifact_capture_bytes BIGINT NOT NULL CHECK (artifact_capture_bytes > 0),
+  run_capture_bytes      BIGINT NOT NULL CHECK (run_capture_bytes > 0),
   worker_memory_bytes    BIGINT NOT NULL CHECK (worker_memory_bytes > 0),
   worker_cpu_cores       INTEGER NOT NULL CHECK (worker_cpu_cores > 0),
   worker_processes       INTEGER NOT NULL CHECK (worker_processes > 0),
@@ -145,6 +145,8 @@ CREATE TABLE neoraptor.runs (
   engagement_id UUID NOT NULL REFERENCES neoraptor.deployment_identity (engagement_id),
   created_by    UUID NOT NULL REFERENCES neoraptor.operators (id),
   created_at    TIMESTAMPTZ NOT NULL,
+  -- Always 1. Lets fk_run_first_event require the run's first event.
+  first_event_sequence BIGINT NOT NULL GENERATED ALWAYS AS (1) STORED,
   CONSTRAINT uniq_run_identity_owner UNIQUE (id, created_by)
 );
 
@@ -298,6 +300,10 @@ CREATE TABLE neoraptor.run_events (
   recorded_at        TIMESTAMPTZ NOT NULL,
   CONSTRAINT uniq_run_event_sequence UNIQUE (run_id, event_sequence),
   CONSTRAINT uniq_run_event_id UNIQUE (run_id, id),
+  -- A history starts with run_created, which appears nowhere else.
+  CONSTRAINT run_events_first_event CHECK (
+    event_sequence >= 1 AND (kind = 'run_created') = (event_sequence = 1)
+  ),
   CHECK (
     kind NOT IN ('run_created', 'approval_recorded', 'policy_revoked', 'run_aborted',
                  'capture_closed_unverified')
@@ -480,6 +486,17 @@ CREATE INDEX idx_cleanup_log_artifact ON neoraptor.artifact_cleanup_log (run_id,
 -- ============================================================
 -- Composite foreign keys (mirrors schema.dbml's bottom Ref: block)
 -- ============================================================
+
+-- A run is stored with its accounting and first event, or not at all. Checked
+-- at commit, because these rows also reference the run.
+ALTER TABLE neoraptor.runs
+  ADD CONSTRAINT fk_run_capture_accounting
+    FOREIGN KEY (id) REFERENCES neoraptor.run_capture_accounting (run_id)
+    DEFERRABLE INITIALLY DEFERRED,
+  ADD CONSTRAINT fk_run_first_event
+    FOREIGN KEY (id, first_event_sequence)
+    REFERENCES neoraptor.run_events (run_id, event_sequence)
+    DEFERRABLE INITIALLY DEFERRED;
 
 ALTER TABLE neoraptor.approvals
   ADD CONSTRAINT fk_approval_request

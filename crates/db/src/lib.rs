@@ -6,6 +6,8 @@ pub mod admission;
 mod authorization;
 pub mod events;
 mod locks;
+pub mod runs;
+mod transaction;
 
 /// The three M1 application roles. Each test connects as one of these, never
 /// as a superuser or the migration role.

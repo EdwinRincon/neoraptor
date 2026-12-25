@@ -2,7 +2,8 @@
 
 use crate::authorization::{Denial, Evaluation, authorize};
 use crate::events::{NewEvent, current_revision, insert_event};
-use crate::locks::{LockClass, lock, lock_operator_status};
+use crate::locks::{LockClass, lock};
+use crate::transaction::{commit_was_refused, lock_active_operator};
 use neoraptor::capture::CaptureAccounting;
 use neoraptor::domain::{
     AdmissionOutcome, AdmissionRejection, AuthorizationDenial, CaptureBudget, ExecutionSlotState,
@@ -99,8 +100,9 @@ pub async fn start_run(
         return Err(StartError::InvalidKey);
     }
     let mut tx = pool.begin().await?;
-    lock_operator_status(&mut tx, request.operator_id).await?;
-    require_active_operator(&mut tx, request.operator_id).await?;
+    if !lock_active_operator(&mut tx, request.operator_id).await? {
+        return Err(StartError::OperatorNotActive);
+    }
     lock(&mut tx, LockClass::Slot, None).await?;
     if let Some(stored) = stored_result(&mut tx, request).await? {
         return Ok(stored);
@@ -146,28 +148,13 @@ pub async fn start_run(
 }
 
 async fn commit(tx: Transaction<'_, Postgres>) -> Result<(), StartError> {
-    tx.commit().await.map_err(|e| match e {
-        // The server answered, so the transaction did not commit.
-        sqlx::Error::Database(_) => StartError::Database(e),
-        _ => StartError::Indeterminate(e),
+    tx.commit().await.map_err(|e| {
+        if commit_was_refused(&e) {
+            StartError::Database(e)
+        } else {
+            StartError::Indeterminate(e)
+        }
     })
-}
-
-/// Authentication proves who is calling; whether that operator may still act
-/// is stored state, so it is read in the admission transaction.
-async fn require_active_operator(
-    conn: &mut PgConnection,
-    operator_id: Uuid,
-) -> Result<(), StartError> {
-    let active: Option<bool> =
-        sqlx::query_scalar("SELECT active FROM neoraptor.operators WHERE id = $1")
-            .bind(operator_id)
-            .fetch_optional(conn)
-            .await?;
-    match active {
-        Some(true) => Ok(()),
-        _ => Err(StartError::OperatorNotActive),
-    }
 }
 
 async fn stored_result(

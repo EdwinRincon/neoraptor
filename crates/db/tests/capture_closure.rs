@@ -42,14 +42,12 @@ impl Ctx {
             .await
             .attempt_id;
         sqlx::query(
-            "INSERT INTO neoraptor.run_capture_accounting \
-             (run_id, capture_limit, reserved_bytes, retained_bytes, updated_at) \
-             VALUES ($1, 100, 10, 0, now())",
+            "UPDATE neoraptor.run_capture_accounting SET reserved_bytes = 10 WHERE run_id = $1",
         )
         .bind(run_id)
-        .execute(&self.env.control)
+        .execute(&self.env.ingestion)
         .await
-        .expect("seed accounting");
+        .expect("seed reservation");
         let capture = Capture {
             run_id,
             attempt_id,
@@ -77,7 +75,7 @@ impl Ctx {
     }
 
     async fn close(&self, c: Capture) {
-        close(&self.env.control, c.run_id, self.operator_id, 1)
+        close(&self.env.control, c.run_id, self.operator_id, 2)
             .await
             .expect("close the run's capture");
     }
@@ -217,7 +215,7 @@ async fn a_closed_run_accepts_an_unavailable_observation() {
         "INSERT INTO neoraptor.run_events \
          (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, attempt_id, \
           payload, recorded_at) \
-         VALUES ($1, $2, 2, 1, 'observation_recorded', 'worker_report', 'test', $3, \
+         VALUES ($1, $2, 3, 1, 'observation_recorded', 'worker_report', 'test', $3, \
                  '{}'::jsonb, now())",
     )
     .bind(event_id)
@@ -257,7 +255,7 @@ async fn a_second_closure_is_rejected() {
     let ctx = Ctx::new().await;
     let c = ctx.capture().await;
     ctx.close(c).await;
-    let err = close(&ctx.env.control, c.run_id, ctx.operator_id, 2)
+    let err = close(&ctx.env.control, c.run_id, ctx.operator_id, 3)
         .await
         .expect_err("a run's capture closes once");
     assert_eq!(sqlstate(&err), "23505", "{err}");
@@ -270,7 +268,7 @@ async fn a_reservation_racing_a_closure_waits_and_is_rejected() {
     let before = ctx.counters(c).await;
 
     let mut closing = ctx.env.control.begin().await.expect("begin closure");
-    close(&mut *closing, c.run_id, ctx.operator_id, 1)
+    close(&mut *closing, c.run_id, ctx.operator_id, 2)
         .await
         .expect("close without committing");
 

@@ -247,6 +247,8 @@ pub enum ResourceLimitsError {
     ZeroExecutionRuntime,
     ZeroConnectTimeout,
     ConnectTimeoutExceedsExecutionRuntime,
+    ZeroArtifactCapture,
+    ZeroRunCapture,
     ZeroWorkerMemory,
     ZeroWorkerCpu,
     ZeroWorkerProcesses,
@@ -260,6 +262,8 @@ impl fmt::Display for ResourceLimitsError {
             Self::ConnectTimeoutExceedsExecutionRuntime => {
                 "connect timeout must not exceed the execution runtime"
             }
+            Self::ZeroArtifactCapture => "artifact capture limit must be greater than zero",
+            Self::ZeroRunCapture => "run capture limit must be greater than zero",
             Self::ZeroWorkerMemory => "worker memory limit must be greater than zero",
             Self::ZeroWorkerCpu => "worker CPU limit must be greater than zero",
             Self::ZeroWorkerProcesses => "worker process limit must be greater than zero",
@@ -280,6 +284,12 @@ impl ResourceLimits {
         }
         if input.connect_timeout > input.execution_runtime {
             return Err(ResourceLimitsError::ConnectTimeoutExceedsExecutionRuntime);
+        }
+        if input.artifact_capture_bytes == 0 {
+            return Err(ResourceLimitsError::ZeroArtifactCapture);
+        }
+        if input.run_capture_bytes == 0 {
+            return Err(ResourceLimitsError::ZeroRunCapture);
         }
         if input.worker_memory_bytes == 0 {
             return Err(ResourceLimitsError::ZeroWorkerMemory);

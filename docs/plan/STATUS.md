@@ -45,6 +45,9 @@ authorization.
 - Refusal of any reservation, artifact write, or chunk write after a run's capture is
   closed, including one that races the closure
   ([ADR-023](../adr/ADR-023-event-ownership-and-scoped-reconciliation.md#closing-a-runs-capture)).
+- Run creation, refusing a tenant or engagement that is not the deployment's. The
+  database refuses a run without its capture accounting and `run_created` event
+  ([protocol](../m1-protocol.md#run-creation)).
 - Per-run event append (ADR-009).
 - Admission with start idempotency (ADR-011), including active-operator and
   current-policy checks.
@@ -52,11 +55,11 @@ authorization.
   lock, so a policy that expires during a lock wait is denied.
 
 **Evidence**, 2026-12-25, cargo 1.95.0, Docker 29.10.2, incremental build with
-capture accounting:
+sqlx 0.9.1 and run creation:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast --test <name>` for every file in `crates/db/tests` | 169 passed, 0 failed: 62 domain, 106 against `postgres:18-alpine`, 1 container-free. Single run. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast --test <name>` for every file in `crates/db/tests` | 188 passed, 0 failed: 62 domain, 125 against `postgres:18-alpine`, 1 container-free. Single run. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -74,11 +77,11 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-Run creation, revocation, abort, and close-capture commands, storing capture
+Loading runs, revocation, abort, and close-capture commands, storing capture
 reservations, artifact finalization, recovery, replay, API and authentication, broker, worker, network
 enforcement, and client.
 
-When run creation or loading is written, it must verify that the stored tenant and
+When run loading is written, it must verify that the stored tenant and
 engagement match the authorized context and fail closed on a mismatch. Comparing
 `Run` values with `==` is not that check.
 
@@ -91,9 +94,9 @@ engagement match the authorized context and fail closed on a mismatch. Comparing
   established. One candidate is that the image's temporary init server satisfies
   the readiness check before the real server listens. The harness now keeps the
   container logs when the connection fails.
-- **Zero capture limits.** `ResourceLimits` and the `resource_limits` table accept zero
-  capture bytes, but accounting refuses them. Reject zero in both when run creation is
-  written.
+- **Approved capture limits.** An approval may allow fewer capture bytes than the run's
+  `capture_limit`, which accounting alone does not enforce. When reservations are
+  stored, each must also stay within the approved artifact and run limits.
 - **Cleanup log.** The database does not check `deleted_row_count` against the rows
   actually removed.
 - **Approvals are not signed.** A compromised control service could insert one in an
@@ -121,5 +124,5 @@ event.
 
 ## Next eligible task
 
-Run creation with its accounting row. After that: artifact finalization, recovery with
+Artifact finalization, including stored capture reservations. After that: recovery with
 the close-capture command, and replay.

@@ -9,6 +9,7 @@ use common::{
 use neoraptor_db::events::{AppendError, NewEvent, append_events};
 use uuid::Uuid;
 
+/// A run at revision 1, which holds `run_created`.
 async fn seeded() -> (TestEnv, Uuid, Uuid) {
     let env = start_env().await;
     let operator_id = seed_operator(&env).await;
@@ -20,7 +21,7 @@ async fn seeded() -> (TestEnv, Uuid, Uuid) {
 fn event(operator_id: Uuid) -> NewEvent {
     NewEvent {
         id: Uuid::now_v7(),
-        kind: "run_created".into(),
+        kind: "cancellation_requested".into(),
         schema_version: 1,
         actor: "operator".into(),
         actor_operator_id: Some(operator_id),
@@ -43,14 +44,14 @@ async fn event_count(env: &TestEnv, run_id: Uuid) -> i64 {
 #[tokio::test]
 async fn appends_take_consecutive_sequences() {
     let (env, op, run) = seeded().await;
-    let first = append_events(&env.control, run, 0, &[event(op)])
+    let first = append_events(&env.control, run, 1, &[event(op)])
         .await
         .unwrap();
-    let rest = append_events(&env.control, run, 1, &[event(op), event(op)])
+    let rest = append_events(&env.control, run, 2, &[event(op), event(op)])
         .await
         .unwrap();
-    assert_eq!(first.sequences, [1]);
-    assert_eq!(rest.sequences, [2, 3]);
+    assert_eq!(first.sequences, [2]);
+    assert_eq!(rest.sequences, [3, 4]);
 }
 
 #[tokio::test]
@@ -66,7 +67,7 @@ async fn every_application_role_can_append() {
     append_events(
         &env.control,
         run,
-        0,
+        1,
         &[as_role("control_service", "attempt_prepared")],
     )
     .await
@@ -74,7 +75,7 @@ async fn every_application_role_can_append() {
     append_events(
         &env.broker,
         run,
-        1,
+        2,
         &[as_role("broker", "execution_claimed")],
     )
     .await
@@ -82,7 +83,7 @@ async fn every_application_role_can_append() {
     append_events(
         &env.ingestion,
         run,
-        2,
+        3,
         &[as_role("worker_report", "observation_recorded")],
     )
     .await
@@ -97,7 +98,7 @@ async fn a_lost_commit_acknowledgement_is_indeterminate_and_a_retry_returns_the_
     let original = event(op);
     let lossy = commit_acknowledgement_losing_control_pool(&env, t).await;
     t.mark("lossy pool built");
-    let err = append_events(&lossy, run, 0, std::slice::from_ref(&original))
+    let err = append_events(&lossy, run, 1, std::slice::from_ref(&original))
         .await
         .unwrap_err();
     t.mark(format!(
@@ -109,58 +110,58 @@ async fn a_lost_commit_acknowledgement_is_indeterminate_and_a_retry_returns_the_
         matches!(err, AppendError::Indeterminate(_)),
         "lossy append: {err:?}"
     );
-    let retry = append_events(&env.control, run, 0, &[original])
+    let retry = append_events(&env.control, run, 1, &[original])
         .await
         .expect("retry with identical events");
     t.mark("retry returned");
-    assert_eq!(retry.sequences, [1]);
-    assert_eq!(event_count(&env, run).await, 1);
+    assert_eq!(retry.sequences, [2]);
+    assert_eq!(event_count(&env, run).await, 2);
 }
 
 #[tokio::test]
 async fn a_stale_expected_revision_appends_nothing() {
     let (env, op, run) = seeded().await;
-    append_events(&env.control, run, 0, &[event(op)])
+    append_events(&env.control, run, 1, &[event(op)])
         .await
         .unwrap();
-    let err = append_events(&env.control, run, 0, &[event(op)])
+    let err = append_events(&env.control, run, 1, &[event(op)])
         .await
         .unwrap_err();
     assert!(
-        matches!(err, AppendError::StaleExpectedRevision { current: 1 }),
+        matches!(err, AppendError::StaleExpectedRevision { current: 2 }),
         "{err}"
     );
-    assert_eq!(event_count(&env, run).await, 1);
+    assert_eq!(event_count(&env, run).await, 2);
 }
 
 #[tokio::test]
 async fn an_identical_retry_returns_the_original_result() {
     let (env, op, run) = seeded().await;
     let original = event(op);
-    let first = append_events(&env.control, run, 0, std::slice::from_ref(&original))
+    let first = append_events(&env.control, run, 1, std::slice::from_ref(&original))
         .await
         .unwrap();
     let retry = NewEvent {
         payload: r#"{ "b": 2, "a": 1 }"#.into(),
         ..original
     };
-    let second = append_events(&env.control, run, 0, &[retry]).await.unwrap();
+    let second = append_events(&env.control, run, 1, &[retry]).await.unwrap();
     assert_eq!(first, second);
-    assert_eq!(event_count(&env, run).await, 1);
+    assert_eq!(event_count(&env, run).await, 2);
 }
 
 #[tokio::test]
 async fn reusing_an_event_id_with_different_content_conflicts() {
     let (env, op, run) = seeded().await;
     let original = event(op);
-    append_events(&env.control, run, 0, std::slice::from_ref(&original))
+    append_events(&env.control, run, 1, std::slice::from_ref(&original))
         .await
         .unwrap();
     let changed = NewEvent {
         payload: "{}".into(),
         ..original
     };
-    let err = append_events(&env.control, run, 1, &[changed])
+    let err = append_events(&env.control, run, 2, &[changed])
         .await
         .unwrap_err();
     assert!(
@@ -176,11 +177,11 @@ async fn a_failing_event_rolls_back_the_whole_batch() {
         actor: "broker".into(),
         ..event(op)
     };
-    let err = append_events(&env.control, run, 0, &[event(op), bad])
+    let err = append_events(&env.control, run, 1, &[event(op), bad])
         .await
         .unwrap_err();
     assert!(matches!(err, AppendError::Database(_)), "{err}");
-    assert_eq!(event_count(&env, run).await, 0);
+    assert_eq!(event_count(&env, run).await, 1);
 }
 
 #[tokio::test]
@@ -198,15 +199,15 @@ async fn concurrent_appends_serialize_on_the_run() {
     let one = [event(op)];
     let two = [event(op)];
     let (a, b) = tokio::join!(
-        append_events(&env.control, run, 0, &one),
-        append_events(&env.control, run, 0, &two)
+        append_events(&env.control, run, 1, &one),
+        append_events(&env.control, run, 1, &two)
     );
     let loser = match (a, b) {
         (Ok(_), Err(e)) | (Err(e), Ok(_)) => e,
         other => panic!("exactly one append must win, got {other:?}"),
     };
     assert!(
-        matches!(loser, AppendError::StaleExpectedRevision { current: 1 }),
+        matches!(loser, AppendError::StaleExpectedRevision { current: 2 }),
         "{loser}"
     );
 }
@@ -231,16 +232,16 @@ async fn no_application_role_can_row_lock_a_run() {
 async fn a_batch_mixing_stored_and_new_events_conflicts() {
     let (env, op, run) = seeded().await;
     let stored = event(op);
-    append_events(&env.control, run, 0, std::slice::from_ref(&stored))
+    append_events(&env.control, run, 1, std::slice::from_ref(&stored))
         .await
         .unwrap();
     let stored_id = stored.id;
-    let err = append_events(&env.control, run, 1, &[stored, event(op)])
+    let err = append_events(&env.control, run, 2, &[stored, event(op)])
         .await
         .unwrap_err();
     assert!(
         matches!(err, AppendError::EventUuidContentMismatch { event_id } if event_id == stored_id),
         "{err}"
     );
-    assert_eq!(event_count(&env, run).await, 1);
+    assert_eq!(event_count(&env, run).await, 2);
 }

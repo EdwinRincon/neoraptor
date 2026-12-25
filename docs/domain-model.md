@@ -26,8 +26,9 @@ implemented. Sections and concepts marked `Proposed` are not.
 
 The fixture-key syntax and request-equality rules are in the
 [fixed request](m1-protocol.md#fixed-request-and-observation) section.
-`ResourceLimits` rejects a zero runtime, connect timeout, memory, CPU, or process
-limit, and a connect timeout longer than the runtime. Byte limits may be zero.
+`ResourceLimits` rejects a zero runtime, connect timeout, artifact capture, run
+capture, memory, CPU, or process limit, and a connect timeout longer than the runtime.
+The response header and temporary storage limits may be zero.
 
 ## Independent dimensions
 

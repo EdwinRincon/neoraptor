@@ -55,14 +55,14 @@ async fn concurrent_inserts_at_the_same_event_sequence_do_not_both_succeed() {
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
 
-    let insert_at_sequence_one = || {
+    let insert_at_sequence_two = || {
         let pool = env.control.clone();
         async move {
             sqlx::query(
                 "INSERT INTO neoraptor.run_events \
                  (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
                   actor_reference, payload, recorded_at) \
-                 VALUES ($1, $2, 1, 1, 'run_created', 'operator', $3, 'test', '{}'::jsonb, now())",
+                 VALUES ($1, $2, 2, 1, 'run_aborted', 'operator', $3, 'test', '{}'::jsonb, now())",
             )
             .bind(Uuid::now_v7())
             .bind(run_id)
@@ -72,7 +72,7 @@ async fn concurrent_inserts_at_the_same_event_sequence_do_not_both_succeed() {
         }
     };
 
-    let (a, b) = tokio::join!(insert_at_sequence_one(), insert_at_sequence_one());
+    let (a, b) = tokio::join!(insert_at_sequence_two(), insert_at_sequence_two());
     let successes = [&a, &b].iter().filter(|r| r.is_ok()).count();
     assert_eq!(
         successes, 1,
@@ -97,15 +97,6 @@ async fn concurrent_reservations_never_exceed_the_capture_limit() {
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
-
-    sqlx::query(
-        "INSERT INTO neoraptor.run_capture_accounting (run_id, capture_limit, reserved_bytes, retained_bytes, updated_at) \
-         VALUES ($1, 100, 0, 0, now())",
-    )
-    .bind(run_id)
-    .execute(&env.control)
-    .await
-    .expect("seed run_capture_accounting");
 
     let reserve = |amount: i64| {
         // neoraptor_ingestion, not neoraptor_control, holds UPDATE on this

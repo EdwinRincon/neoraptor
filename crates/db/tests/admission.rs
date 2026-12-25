@@ -4,7 +4,7 @@ mod common;
 
 use common::{
     Phases, TestEnv, commit_acknowledgement_losing_control_pool, insert_limits,
-    seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
+    seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env, until_waiting,
 };
 use neoraptor::domain::{AdmissionRejection, ApprovalBindingError, AuthorizationDenial};
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
@@ -159,15 +159,6 @@ impl Ctx {
         .execute(&self.env.control)
         .await
         .expect("seed approval");
-        sqlx::query(
-            "INSERT INTO neoraptor.run_capture_accounting \
-             (run_id, capture_limit, reserved_bytes, retained_bytes, updated_at) \
-             VALUES ($1, 100, 0, 0, now())",
-        )
-        .bind(run_id)
-        .execute(&self.env.control)
-        .await
-        .expect("seed accounting");
         p
     }
 
@@ -267,12 +258,12 @@ impl Ctx {
         .expect("count")
     }
 
-    /// (key records, attempts, events)
+    /// (key records, attempts, events after `run_created`)
     async fn footprint(&self) -> (i64, i64, i64) {
         (
             self.count("start_idempotency").await,
             self.count("execution_attempts").await,
-            self.count("run_events").await,
+            self.count("run_events").await - self.count("runs").await,
         )
     }
 
@@ -343,7 +334,12 @@ async fn an_accepted_start_records_the_allowed_decision() {
     .expect("event kinds");
     assert_eq!(
         kinds,
-        ["policy_evaluated", "attempt_prepared", "dispatch_intent"]
+        [
+            "run_created",
+            "policy_evaluated",
+            "attempt_prepared",
+            "dispatch_intent"
+        ]
     );
     let decisions = ctx.decisions(p.run_id).await;
     assert_eq!(decisions[0].decision, "allowed");
@@ -647,7 +643,7 @@ async fn an_aborted_run_is_rejected() {
         "INSERT INTO neoraptor.run_events \
          (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
           actor_reference, payload, recorded_at) \
-         VALUES ($1, $2, 1, 1, 'run_aborted', 'operator', $3, 'test', '{}'::jsonb, now())",
+         VALUES ($1, $2, 2, 1, 'run_aborted', 'operator', $3, 'test', '{}'::jsonb, now())",
     )
     .bind(Uuid::now_v7())
     .bind(p.run_id)
@@ -672,12 +668,13 @@ async fn an_occupied_slot_is_busy() {
         StartResult::Busy
     );
     assert_eq!(ctx.footprint().await, (2, 1, 4));
-    let kind: String =
-        sqlx::query_scalar("SELECT kind::text FROM neoraptor.run_events WHERE run_id = $1")
-            .bind(other.run_id)
-            .fetch_one(&ctx.env.control)
-            .await
-            .expect("event");
+    let kind: String = sqlx::query_scalar(
+        "SELECT kind::text FROM neoraptor.run_events WHERE run_id = $1 AND event_sequence = 2",
+    )
+    .bind(other.run_id)
+    .fetch_one(&ctx.env.control)
+    .await
+    .expect("event");
     assert_eq!(kind, "start_busy");
 }
 
@@ -706,6 +703,9 @@ async fn an_exhausted_budget_is_rejected() {
 async fn missing_capture_accounting_fails_closed() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare(1).await;
+    // The schema forbids this state, so the test removes that protection first.
+    ctx.exec("ALTER TABLE neoraptor.runs DROP CONSTRAINT fk_run_capture_accounting")
+        .await;
     ctx.exec("DELETE FROM neoraptor.run_capture_accounting")
         .await;
     let err = ctx.start(p, "k").await.unwrap_err();
@@ -787,21 +787,6 @@ async fn an_inactive_operator_cannot_replay_a_result() {
         .await;
     let err = ctx.start(p, "k").await.unwrap_err();
     assert!(matches!(err, StartError::OperatorNotActive), "{err}");
-}
-
-/// Returns once `count` backends wait on a lock, or `done` already holds.
-async fn until_waiting(env: &TestEnv, count: i64, done: impl Fn() -> bool) {
-    while !done() {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'",
-        )
-        .fetch_one(&env.migrator)
-        .await
-        .expect("read pg_stat_activity");
-        if waiting >= count {
-            return;
-        }
-    }
 }
 
 fn spawn_start(

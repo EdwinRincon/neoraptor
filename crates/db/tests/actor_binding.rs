@@ -219,7 +219,7 @@ async fn ingestion_cannot_assert_operator_actor_kind() {
     let err = insert_event(
         &env.ingestion,
         run_id,
-        1,
+        2,
         "observation_recorded",
         "operator",
         Some(operator_id),
@@ -242,7 +242,7 @@ async fn ingestion_can_assert_worker_report_actor_kind() {
     insert_event(
         &env.ingestion,
         run_id,
-        1,
+        2,
         "observation_recorded",
         "worker_report",
         None,
@@ -260,7 +260,7 @@ async fn broker_cannot_assert_worker_report_actor_kind() {
     let err = insert_event(
         &env.broker,
         run_id,
-        1,
+        2,
         "observation_recorded",
         "worker_report",
         None,
@@ -280,7 +280,7 @@ async fn broker_cannot_assert_worker_report_actor_kind() {
 async fn broker_can_assert_broker_actor_kind() {
     let (env, _operator_id, run_id) = seeded().await;
 
-    insert_event(&env.broker, run_id, 1, "launch_authorized", "broker", None)
+    insert_event(&env.broker, run_id, 2, "launch_authorized", "broker", None)
         .await
         .expect("broker asserting broker must succeed");
 }
@@ -293,7 +293,7 @@ async fn ingestion_cannot_record_launch_authorized() {
     let err = insert_as(
         &env,
         run_id,
-        1,
+        2,
         "launch_authorized",
         "worker_report",
         operator_id,
@@ -315,7 +315,7 @@ async fn ingestion_cannot_record_attempt_outcome() {
     let err = insert_as(
         &env,
         run_id,
-        1,
+        2,
         "attempt_outcome_recorded",
         "worker_report",
         operator_id,
@@ -338,7 +338,7 @@ async fn ingestion_cannot_record_execution_reconciliation() {
     let err = insert_as(
         &env,
         run_id,
-        1,
+        2,
         "execution_reconciliation_recorded",
         "worker_report",
         operator_id,
@@ -361,7 +361,7 @@ async fn an_operator_execution_reconciliation_requires_attribution() {
     let err = insert_event(
         &env.control,
         run_id,
-        1,
+        2,
         "execution_reconciliation_recorded",
         "operator",
         None,
@@ -377,7 +377,7 @@ async fn an_operator_execution_reconciliation_requires_attribution() {
     insert_event(
         &env.control,
         run_id,
-        1,
+        2,
         "execution_reconciliation_recorded",
         "operator",
         Some(operator_id),
@@ -395,7 +395,7 @@ async fn the_unscoped_reconciliation_kind_does_not_exist() {
     let err = insert_event(
         &env.ingestion,
         run_id,
-        1,
+        2,
         "reconciliation_recorded",
         "worker_report",
         None,
@@ -416,7 +416,7 @@ async fn a_capture_closure_requires_attribution() {
     let err = insert_event(
         &env.control,
         run_id,
-        1,
+        2,
         "capture_closed_unverified",
         "operator",
         None,
@@ -433,7 +433,7 @@ async fn the_attempt_interrupted_kind_does_not_exist() {
     let err = insert_event(
         &env.control,
         run_id,
-        1,
+        2,
         "attempt_interrupted",
         "control_service",
         None,
@@ -453,7 +453,9 @@ async fn every_forbidden_actor_kind_pair_is_rejected() {
     assert_eq!(pairs.len(), 70, "forbidden-pair table changed");
 
     for (kind, actor) in pairs {
-        let err = insert_as(&env, run_id, 1, kind, actor, operator_id)
+        // The only sequence its kind may take, so ownership is what refuses it.
+        let sequence = if kind == "run_created" { 1 } else { 2 };
+        let err = insert_as(&env, run_id, sequence, kind, actor, operator_id)
             .await
             .expect_err(&format!("{actor} must not record {kind}"));
         assert_eq!(
@@ -477,9 +479,13 @@ async fn every_forbidden_actor_kind_pair_is_rejected() {
 async fn every_owner_can_record_its_event_kinds() {
     let (env, operator_id, run_id) = seeded().await;
     seed_attempt_chain(&env, run_id, operator_id).await;
-    let mut sequence = 0_i64;
+    // `seeded` recorded `run_created`, which a run holds exactly once.
+    let mut sequence = 1_i64;
 
-    for (kind, owners) in OWNED_KINDS {
+    for (kind, owners) in OWNED_KINDS
+        .into_iter()
+        .filter(|(kind, _)| *kind != "run_created")
+    {
         for actor in owners {
             sequence += 1;
             insert_as(&env, run_id, sequence, kind, actor, operator_id)
@@ -535,7 +541,7 @@ async fn a_malformed_decision_is_rejected() {
             ..Decision::denied(&env, run_id).await
         };
         let err = decision
-            .insert(&env.control, 1, "control_service", None)
+            .insert(&env.control, 2, "control_service", None)
             .await
             .expect_err(name);
         assert_eq!(
@@ -550,7 +556,7 @@ async fn a_malformed_decision_is_rejected() {
         attempt_id: attempt,
         ..Decision::denied(&env, run_id).await
     }
-    .insert(&env.control, 1, "control_service", None)
+    .insert(&env.control, 2, "control_service", None)
     .await
     .expect("a well-formed allow must succeed");
 }
@@ -562,11 +568,11 @@ async fn a_duplicate_denial_is_rejected() {
     seed_attempt_chain(&env, run_id, operator_id).await;
     let decision = Decision::denied(&env, run_id).await;
     decision
-        .insert(&env.control, 1, "control_service", None)
+        .insert(&env.control, 2, "control_service", None)
         .await
         .expect("first denial");
     let err = decision
-        .insert(&env.control, 2, "control_service", None)
+        .insert(&env.control, 3, "control_service", None)
         .await
         .expect_err("the same denial again");
     assert_eq!(constraint(&err), Some("uniq_run_event_denial"), "{err}");

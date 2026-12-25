@@ -369,6 +369,29 @@ takes the per-run lock once, reads the revision once, checks the expected
 revision once against it, and appends its events in order, each taking the next
 sequence; failure of any append rolls back all of them.
 
+#### Run creation
+
+**Implemented** in [`runs.rs`](../crates/db/src/runs.rs). The caller supplies the run ID,
+which identifies the request on a retry, and the authenticated operator, tenant, and
+engagement. One transaction does this in order:
+
+1. Require an active operator, under the same class 0 lock as
+   [admission](#admission-and-start-idempotency).
+2. Require the tenant and engagement to equal the stored deployment identity. This
+   comes before any run is read, so a mismatched caller learns nothing about runs.
+3. Take the run append lock and look up the run ID. An identical request succeeds and
+   writes nothing, even after later events; any difference is `Conflict`.
+4. Read the execution configuration with the highest revision. Its
+   `run_capture_bytes` becomes the run's `capture_limit`. The caller cannot choose a
+   configuration, so it cannot select an older, larger limit.
+5. Insert the run, its capture accounting with both counters at zero, and
+   `run_created` at sequence 1. The payload records `execution_config_revision_id` and
+   `capture_limit`.
+
+The database refuses to commit a run without its accounting and first event, whatever
+code writes it, and `run_created` can only be a run's first event. After a lost
+acknowledgement, return `Indeterminate` and retry the same request.
+
 #### Admission and start idempotency
 
 The decisions behind this section are in
@@ -443,9 +466,8 @@ original key with the same request. A stored result is returned as is; if none
 exists, the transaction runs normally. If records disagree, fail closed. Never
 retry with a new key, and never dispatch from a retry.
 
-**Capture accounting.** The transaction that appends `run_created` also creates
-the run's `run_capture_accounting` row, with `capture_limit` set to the per-run cap
-and both counters at zero. Admission only reads it; a missing row or non-positive
+**Capture accounting.** [Run creation](#run-creation) stores the run's
+`run_capture_accounting` row. Admission only reads it; a missing row or non-positive
 limit fails closed.
 
 **Resource limits.** Configurations, policies, and approvals each reference one
