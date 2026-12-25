@@ -9,6 +9,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use testcontainers_modules::{
     postgres::Postgres,
     testcontainers::{ContainerAsync, ImageExt, core::IntoContainerPort, runners::AsyncRunner},
@@ -32,37 +33,64 @@ pub struct TestEnv {
     pub migrator: PgPool,
 }
 
-pub async fn start_env() -> TestEnv {
-    let container = Postgres::default()
-        .with_tag_and_digest(
-            "18-alpine",
-            "sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d",
-        )
-        .start()
-        .await
-        .expect("start disposable postgres:18-alpine container");
-    let host = container.get_host().await.expect("container host");
-    let port = container
-        .get_host_port_ipv4(5432.tcp())
-        .await
-        .expect("container port");
-    let base = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+/// Containers tried before a test gives up on getting a database.
+const CONTAINER_ATTEMPTS: usize = 3;
 
-    // A container can report ready and still refuse the first connection;
-    // keep its logs with the failure so the cause is not lost.
-    let migrator = match PgPool::connect(&base).await {
-        Ok(pool) => pool,
-        Err(e) => {
-            let stdout = container.stdout_to_vec().await.unwrap_or_default();
-            let stderr = container.stderr_to_vec().await.unwrap_or_default();
-            panic!(
-                "connect as migrator (container superuser) at {host}:{port}: {e:?}\n\
-                 --- container stdout ---\n{}\n--- container stderr ---\n{}",
-                String::from_utf8_lossy(&stdout),
-                String::from_utf8_lossy(&stderr),
-            );
+/// Starts a container that answers on its published port, and returns it with that
+/// host and port.
+///
+/// Docker Desktop occasionally publishes a port that refuses every connection for
+/// the container's whole life, while the server inside is healthy. Waiting does not
+/// help, so the container is replaced. Nothing under test has run yet, so this
+/// cannot hide a failure of the code.
+async fn start_reachable_postgres() -> (ContainerAsync<Postgres>, String) {
+    let mut failures = Vec::new();
+    for _ in 0..CONTAINER_ATTEMPTS {
+        let started = Postgres::default()
+            .with_tag_and_digest(
+                "18-alpine",
+                "sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d",
+            )
+            .start()
+            .await;
+        let container = match started {
+            Ok(container) => container,
+            Err(e) => {
+                failures.push(format!("start: {e:?}"));
+                continue;
+            }
+        };
+        let host = container.get_host().await.expect("container host");
+        let port = container
+            .get_host_port_ipv4(5432.tcp())
+            .await
+            .expect("container port");
+        let address = format!("{host}:{port}");
+        // The pool retries a refused connection until this timeout.
+        let answered = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_secs(5))
+            .connect(&superuser_url(&address))
+            .await;
+        match answered {
+            Ok(pool) => {
+                pool.close().await;
+                return (container, address);
+            }
+            Err(e) => failures.push(format!("connect to {address}: {e:?}")),
         }
-    };
+    }
+    panic!("no reachable postgres:18-alpine container: {failures:#?}");
+}
+
+fn superuser_url(address: &str) -> String {
+    format!("postgres://postgres:postgres@{address}/postgres")
+}
+
+pub async fn start_env() -> TestEnv {
+    let (container, address) = start_reachable_postgres().await;
+    let migrator = PgPool::connect(&superuser_url(&address))
+        .await
+        .expect("connect as migrator (container superuser)");
 
     sqlx::migrate!("./migrations")
         .run(&migrator)
@@ -83,7 +111,7 @@ pub async fn start_env() -> TestEnv {
     }
 
     let connect_as = |role: &str| {
-        let url = format!("postgres://{role}:{TEST_PASSWORD}@{host}:{port}/postgres");
+        let url = format!("postgres://{role}:{TEST_PASSWORD}@{address}/postgres");
         PgPool::connect_lazy(&url).expect("build lazy per-role pool")
     };
 

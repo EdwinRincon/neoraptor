@@ -66,7 +66,7 @@ sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 240 tests: 64 domain, 175 against `postgres:18-alpine`, 1 container-free. Run per test file, some files at the same time. All passed, two of them only when `admission` was rerun alone: their containers had failed to connect (see [open items](#open-items)). |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 240 passed, 0 failed: 64 domain, 175 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. Single run. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -93,13 +93,13 @@ engagement match the authorized context and fail closed on a mismatch. Comparing
 
 ## Open items
 
-- **Test containers fail to start intermittently.** Every database test starts its
-  own container. Two failures were seen before the test body:
-  `WaitContainer(StartupTimeout)` (3 of 80 runs) and `PoolTimedOut` on the first
-  connection (1 of 240 runs, and 2 tests on 2026-12-25 while two test commands ran at
-  once). In those 2, the container log shows the real server ready about 0.1 s after the
-  image's temporary init server stopped, so the server was not slow. The likely cause is
-  a first connection made in that gap that never gets an answer; it is not confirmed.
+- **Docker Desktop sometimes publishes a dead port.** Every database test starts its
+  own container. With 32 starting at once, 4 of 800 refused every connection while
+  PostgreSQL inside was healthy; the 3 watched for 20 more seconds never recovered. The
+  test harness now replaces such a container, at most twice: in a second 800, it
+  replaced 10 and all 800 were usable. It also replaces a container that does not start
+  (`WaitContainer(StartupTimeout)`, 3 of 80 earlier runs), whose cause is unknown and
+  which costs 60 seconds each time.
 - **Approvals are not signed.** A compromised control service could insert one in an
   operator's name ([ADR-018](../adr/ADR-018-principal-model.md#signed-approvals)).
 - **Broker.** Its final permission check must require an active operator, but its
