@@ -13,12 +13,12 @@ use sqlx::Row;
 use uuid::Uuid;
 
 async fn seed_staging_artifact_with_chunk(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) -> Uuid {
-    let artifact_id = Uuid::new_v4();
+    let artifact_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
-          retained_bytes, content_type, response_metadata, created_at) \
-         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', '{}'::jsonb, now())",
+          retained_bytes, content_type, http_status, created_at) \
+         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', 200, now())",
     )
     .bind(artifact_id)
     .bind(run_id)
@@ -71,7 +71,7 @@ async fn abandoned_staging_cleanup_pairs_two_deletes_with_two_log_rows() {
          (id, run_id, artifact_id, table_name, deleted_row_count, reason_code, deleted_at) \
          VALUES ($1, $2, $3, 'artifact_chunks', $4, 'abandoned_staging', now())",
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(run_id)
     .bind(artifact_id)
     .bind(chunks_deleted as i32)
@@ -90,7 +90,7 @@ async fn abandoned_staging_cleanup_pairs_two_deletes_with_two_log_rows() {
          (id, run_id, artifact_id, table_name, deleted_row_count, reason_code, deleted_at) \
          VALUES ($1, $2, $3, 'evidence_artifacts', $4, 'abandoned_staging', now())",
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(run_id)
     .bind(artifact_id)
     .bind(artifacts_deleted as i32)
@@ -172,7 +172,7 @@ async fn orphaned_chunk_cleanup_survives_the_parent_artifact() {
          (id, run_id, artifact_id, table_name, deleted_row_count, reason_code, deleted_at) \
          VALUES ($1, $2, $3, 'artifact_chunks', 1, 'orphaned_chunk', now())",
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(run_id)
     .bind(artifact_id)
     .execute(&mut *tx)
@@ -239,7 +239,7 @@ async fn a_failed_log_insert_rolls_back_its_paired_delete() {
          (id, run_id, artifact_id, table_name, deleted_row_count, reason_code, deleted_at) \
          VALUES ($1, $2, $3, 'not_a_real_table', 1, 'orphaned_chunk', now())",
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(run_id)
     .bind(artifact_id)
     .execute(&mut *tx)
@@ -304,12 +304,12 @@ async fn artifact_delete_without_a_cleanup_log_row_is_rejected_at_commit() {
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
     let chain = seed_attempt_chain(&env, run_id, operator_id).await;
-    let artifact_id = Uuid::new_v4();
+    let artifact_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
-          retained_bytes, content_type, response_metadata, created_at) \
-         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', '{}'::jsonb, now())",
+          retained_bytes, content_type, http_status, created_at) \
+         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', 200, now())",
     )
     .bind(artifact_id)
     .bind(run_id)
@@ -336,7 +336,7 @@ async fn cleanup_log_row_from_an_earlier_transaction_does_not_cover_a_delete() {
          (id, run_id, artifact_id, table_name, deleted_row_count, reason_code, deleted_at) \
          VALUES ($1, $2, $3, 'artifact_chunks', 1, 'orphaned_chunk', now())",
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(run_id)
     .bind(artifact_id)
     .execute(&env.ingestion)

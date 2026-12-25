@@ -1,7 +1,11 @@
 //! M1 persistence crate: the `neoraptor` PostgreSQL schema migration and its
 //! integration tests. See `docs/m1-protocol.md` and `crates/db/schema.dbml`
-//! for the design this crate implements; this crate holds no application
-//! logic yet.
+//! for the design this crate implements.
+
+pub mod admission;
+mod authorization;
+pub mod events;
+mod locks;
 
 /// The three M1 application roles. Each test connects as one of these, never
 /// as a superuser or the migration role.

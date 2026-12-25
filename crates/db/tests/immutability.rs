@@ -10,13 +10,13 @@ use common::{
 use uuid::Uuid;
 
 async fn seed_finalized_artifact(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) -> Uuid {
-    let artifact_id = Uuid::new_v4();
+    let artifact_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, capture_completeness, max_retained_bytes, \
-          reserved_bytes, retained_bytes, content_type, response_metadata, retained_digest, \
+          reserved_bytes, retained_bytes, content_type, http_status, retained_digest, \
           created_at, finalized_at) \
-         VALUES ($1, $2, $3, 'finalized', 'complete', 10, 0, 0, 'text/plain', '{}'::jsonb, 'deadbeef', now(), now())",
+         VALUES ($1, $2, $3, 'finalized', 'complete', 10, 0, 0, 'text/plain', 200, 'deadbeef', now(), now())",
     )
     .bind(artifact_id)
     .bind(run_id)
@@ -28,12 +28,12 @@ async fn seed_finalized_artifact(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) 
 }
 
 async fn seed_staging_artifact(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) -> Uuid {
-    let artifact_id = Uuid::new_v4();
+    let artifact_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, \
-          retained_bytes, content_type, response_metadata, created_at) \
-         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', '{}'::jsonb, now())",
+          retained_bytes, content_type, http_status, created_at) \
+         VALUES ($1, $2, $3, 'staging', 10, 10, 0, 'text/plain', 200, now())",
     )
     .bind(artifact_id)
     .bind(run_id)
@@ -90,6 +90,51 @@ async fn delete_of_a_finalized_artifact_is_rejected() {
         "22023",
         "expected the trigger's own error, got {err}"
     );
+}
+
+/// A staging artifact, for the response-metadata checks.
+async fn staging_artifact() -> (TestEnv, Uuid) {
+    let env = start_env().await;
+    let operator_id = seed_operator(&env).await;
+    let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
+    let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
+    let chain = seed_attempt_chain(&env, run_id, operator_id).await;
+    let artifact_id = seed_staging_artifact(&env, run_id, chain.attempt_id).await;
+    (env, artifact_id)
+}
+
+#[tokio::test]
+async fn an_invalid_http_status_is_rejected() {
+    let (env, artifact_id) = staging_artifact().await;
+    let set_status = |status: i32| {
+        sqlx::query(
+            "UPDATE neoraptor.evidence_artifacts SET http_status = $1::integer WHERE id = $2",
+        )
+        .bind(status)
+        .bind(artifact_id)
+        .execute(&env.ingestion)
+    };
+    for status in [99, 600] {
+        let err = set_status(status)
+            .await
+            .expect_err("a status outside 100-599 must be rejected");
+        assert_eq!(sqlstate(&err), "23514", "{status}: {err}");
+    }
+    for status in [100, 599] {
+        set_status(status).await.expect("100 and 599 are allowed");
+    }
+}
+
+#[tokio::test]
+async fn a_negative_content_length_is_rejected() {
+    let (env, artifact_id) = staging_artifact().await;
+    let err =
+        sqlx::query("UPDATE neoraptor.evidence_artifacts SET content_length = -1 WHERE id = $1")
+            .bind(artifact_id)
+            .execute(&env.ingestion)
+            .await
+            .expect_err("a negative content length must be rejected");
+    assert_eq!(sqlstate(&err), "23514", "{err}");
 }
 
 /// Positive control: updating a still-staging artifact succeeds.
@@ -172,7 +217,7 @@ async fn insert_and_delete_chunk_for_a_staging_artifact_succeeds() {
          (id, run_id, artifact_id, table_name, deleted_row_count, reason_code, deleted_at) \
          VALUES ($1, $2, $3, 'artifact_chunks', 1, 'orphaned_chunk', now())",
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(run_id)
     .bind(artifact_id)
     .execute(&mut *tx)

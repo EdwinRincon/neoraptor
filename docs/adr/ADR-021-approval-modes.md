@@ -1,72 +1,88 @@
 # ADR-021: Approval Modes Over One Enforced Core
 
-**Status:** Proposed — not implemented; depends on ADR-014, ADR-015, ADR-018
+**Status:** Accepted; depends on ADR-014, ADR-015, ADR-018
 
 ## Context
 
-The product direction describes two usages: supervised assessments for
-business clients, and higher-autonomy use against authorized bug-bounty
-targets. A naive design would build two execution paths with different
-enforcement. That duplicates the authorization boundary and makes autonomous
-use the weaker path.
+NEORAPTOR serves two kinds of use. Companies and consultancies want speed but
+need a human in control of risky actions. A bug-bounty researcher, starting with
+the project's own author, wants the platform to run a whole assessment inside a
+program's scope. Building a separate engine for each would duplicate the
+authorization boundary and make the autonomous one the weaker path.
 
-[ADR-003](ADR-003-fail-closed-governance.md) defines a single fail-closed
-authorization and execution-boundary enforcement. [ADR-018](ADR-018-principal-model.md)
-states that only a human principal can approve and that agents and service
-accounts can never approve.
+Bug-bounty platforms also set limits. HackerOne's
+[Code of Conduct](https://www.hackerone.com/policies/code-of-conduct) (effective
+2026-12-10) says automated hackers "must not operate in a fully autonomous
+manner" and requires a human to validate every finding before submission.
 
 ## Decision
 
-Model supervised and autonomous use as two **policy profiles over one enforced
-core**, not two engines or two enforcement paths. A mode is a typed
-configuration that selects an **approval policy** and a **budget profile**. A
-mode never relaxes scope, destination, or execution-boundary enforcement; those
-are evaluated identically regardless of mode, per ADR-003.
+Offer three modes as **policy profiles over one enforced core**. A mode decides
+only who approves an action and how much may run before a human looks.
 
-- **Supervised mode:** a human principal approves actions, gated by the action
-  risk tier (the future amendment in [ADR-002](ADR-002-typed-probes.md),
-  merged from [ADR-015](ADR-015-typed-action-contracts.md)).
-- **Autonomous mode:** approvals within a pre-approved envelope are minted from
-  a **standing human authorization** that fixes scope, validity window, budget,
-  and the maximum self-approvable risk tier. Actions above that tier still
-  require per-action human approval. The agent proposes; it never approves,
-  changes policy, selects destinations, or holds credentials
-  (ADR-018, [ADR-020](ADR-020-untrusted-pluggable-agent-runtime.md),
+| Mode | Who approves actions | Intended use |
+|---|---|---|
+| Supervised | A human approves every action | New targets, sensitive systems, first use of a check |
+| Hybrid | Actions up to a chosen risk tier run under a standing authorization; higher tiers wait for a human | Default for companies and consultancies |
+| Auto | All permitted actions run under a standing authorization until the work or a budget is finished | Authorized bug-bounty programs and owned labs |
+
+**Standing authorization.** A human grants it before a hybrid or auto run. It
+fixes the scope, validity window, highest risk tier, request rate, and time and
+cost budgets. Risk tiers come from [ADR-002](ADR-002-typed-probes.md). Auto still
+has a highest tier: an action above it is skipped and reported, not run.
+
+**In every mode:**
+
+- Scope, destination, and execution-boundary checks are identical
+  ([ADR-003](ADR-003-fail-closed-governance.md)).
+- The agent proposes. It never approves, changes policy, picks a destination
+  outside scope, or holds credentials ([ADR-018](ADR-018-principal-model.md),
+  [ADR-020](ADR-020-untrusted-pluggable-agent-runtime.md),
   [ADR-016](ADR-016-credential-custody.md)).
+- A human can stop the run at any time.
+- Findings stay drafts until a human confirms them, and only a human submits.
 
-Autonomous mode's scope is ingested into the same policy representation that
-the enforced core evaluates ([ADR-014](ADR-014-declarative-versioned-policy.md)).
-Assets outside that scope are never target-facing.
+**Human review before submission.** Auto mode ends with draft findings, never
+with a submission. For each finding the reviewer sees the steps to reproduce, the
+captured evidence, the action log, the graph of how it was reached, and the draft
+report text, and then chooses one verdict:
+
+| Verdict | Effect |
+|---|---|
+| Confirm | The finding can be exported for submission or delivery |
+| Reject, with a reason | The finding is kept in the run's history and left out of the report |
+| Needs more evidence | The finding stays a draft; new checks run only inside the standing authorization |
+
+- Verdicts are given one finding at a time. There is no "confirm all".
+- Each verdict records who decided, when, and which version of the finding they
+  saw. If its evidence, severity, or text changes, it becomes a draft again.
+- The human submits to the program themselves. The platform holds no credentials
+  for bug-bounty platforms and has no submit action. The human can record the
+  program's reference and answer afterwards.
+
+**Extra conditions for auto mode.** The program's rules are captured in the
+policy: in-scope and out-of-scope assets, forbidden test types, rate limit,
+required headers, and whether automation is allowed. Auto refuses to start if the
+program forbids automation or its answer is unknown. A change in the program's
+scope requires a new authorization.
 
 ## Consequences
 
-- A single authorization boundary serves both usages; autonomous use is not a
-  weaker path.
-- Autonomous "run to completion" is bounded by the budgets of
-  [ADR-004](ADR-004-bounded-queues.md) and the bounded shutdown of
-  [ADR-006](ADR-006-startup-typestate.md).
-- The standing authorization is attributable to the human principal who set it,
-  consistent with ADR-018.
-- Mode selection and the standing-authorization envelope become reviewable,
-  versioned policy inputs rather than runtime flags.
-
-## Alternatives considered
-
-- **Separate autonomous and supervised engines:** rejected; it duplicates the
-  enforcement boundary and tends to weaken the autonomous path.
-- **A runtime or prompt-level "autonomous" flag on the agent:** rejected; it
-  places a trust decision inside the untrusted component (ADR-020).
+- Auto is not a weaker path. It removes waiting, not checks.
+- "Does everything" means discovery, testing, validation, evidence, and a draft
+  report. Confirming and submitting stay human, which also protects the
+  researcher's standing on the platform.
+- Mode and authorization are versioned policy, so each run shows which applied.
+- Reviewing findings one by one takes time. [Validation](ADR-029-finding-validation.md)
+  runs first, and proven findings are shown before inconclusive ones.
 
 ## What can change later
 
-The set of modes, the risk-tier thresholds, and the budget-profile fields can
-change through versioned policy schemas. The rules that mode never relaxes
-scope or execution-boundary enforcement, and that agents never approve, do not.
+Modes, tier thresholds, and budget fields can change through versioned policy.
+Three rules do not: a mode never relaxes scope or boundary enforcement, agents
+never approve, and the platform never submits.
 
 ## References
 
-- [Product direction](../product.md)
-- [ADR-003: Fail-Closed Authorization and Execution Enforcement](ADR-003-fail-closed-governance.md)
+- [Product direction](../product.md#operating-modes)
 - [ADR-014: Declarative, Versioned Policy](ADR-014-declarative-versioned-policy.md)
-- [ADR-018: Principal Model](ADR-018-principal-model.md)
-- [ADR-020: Untrusted, Pluggable Agent Runtime](ADR-020-untrusted-pluggable-agent-runtime.md)

@@ -12,9 +12,9 @@ target credentials.
 
 ## Decision
 
-Target credentials are stored only in the broker, an egress proxy, or a vault
-service, scoped to a tenant and engagement. They are injected into an
-approved action at execution time by the runner. Agents, model prompts,
+Target credentials are stored encrypted by the runner, scoped to a tenant and
+engagement. Its [egress gateway](ADR-030-egress-gateway.md#credentials) injects them
+into an approved request as it leaves. Agents, model prompts,
 events, logs, and exported evidence never contain secret values; they may
 reference a credential by identifier. Use of a credential is part of the
 structured action request and is authorized like any other action.
@@ -23,15 +23,20 @@ structured action request and is authorized like any other action.
 
 - An agent compromised through prompt injection cannot exfiltrate stored
   credentials it never received.
-- Redaction must run before evidence is persisted or exported.
-- Runners need secure retrieval, short-lived handling, and revocation.
+- **Login sessions:** the gateway keeps one cookie store per test account. It replaces
+  session cookies and tokens with an alias before the worker sees the response, so a
+  session cannot be stolen or mixed with another account's.
+- **Masking:** known secret values are replaced in the gateway, before evidence is
+  stored. A secret the target reveals for the first time cannot be recognized with
+  certainty, so captures stay restricted and expire
+  ([ADR-025](ADR-025-run-learning-and-data-retention.md#6-retention)).
+- **End of life:** a credential is usable only while the engagement is authorized, and
+  is erased when it closes. The report reminds the customer to disable test accounts.
 
 ## Alternatives considered
 
-- **Pass credentials to the agent or tool container:** simplest, but exposes
-  secrets to untrusted content; rejected.
-- **Operator supplies credentials per run:** reduces storage but still
-  exposes secrets during execution unless injected by the runner.
+- **The customer's own vault:** better when a customer already runs one and does not
+  allow copies of credentials. The gateway then reads each secret when it needs it.
 
 ## What can change later
 

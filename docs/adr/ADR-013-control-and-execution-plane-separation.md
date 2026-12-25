@@ -30,20 +30,22 @@ gRPC transport.
 ## Consequences
 
 - The M1 broker design is unchanged; this decision names its role.
-- A non-local runner needs a separate decision covering identity, enrollment,
-  revocation, transport, and unreachable-runner recovery.
+- A runner inside a customer's network, when one is needed, works like this:
 
-## Alternatives considered
+| Concern | Design |
+|---|---|
+| Connection | The runner connects out to the control plane over mutual TLS. The customer opens no inbound port. |
+| Enrollment | A single-use token that expires in 15 minutes. The runner creates its own key, which never leaves it. |
+| Identity | A 24-hour certificate, renewed automatically and tied to one tenant |
+| Revocation | The control plane refuses the runner and does not renew it |
+| Lost contact | The runner stops target traffic after 60 seconds. Its attempts have no recorded outcome until it reconnects and reports; if it never does, an operator records `unknown`. |
 
-- **Control service launches workers directly:** rejected by the existing
-  privilege-separation design.
-- **Transport-independent runner protocol now:** deferred; no second runner
-  exists to validate it.
+The times are starting values. Nothing here is built until a customer needs it.
 
 ## What can change later
 
-Remote transport, runner enrollment, scheduling across runners, and isolation
-backends can be added by a later decision that keeps the runner rules above.
+The remote protocol, scheduling across runners, and isolation backends, as long as
+the runner rules above hold.
 
 ## References
 

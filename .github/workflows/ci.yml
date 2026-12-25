@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [master]
+  # Any base branch, so a pull request stacked on another one is checked too.
   pull_request:
-    branches: [master]
 
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: cargo clippy (workspace, -D warnings)
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: cargo deny (advisories + bans + sources)
         uses: EmbarkStudios/cargo-deny-action@v2
@@ -50,11 +50,11 @@ jobs:
           command: check advisories bans sources
 
       - name: cargo build --workspace
-        run: cargo build --workspace --all-targets
+        run: cargo build --locked --workspace --all-targets
         env:
           SQLX_OFFLINE: "true"
 
       - name: cargo test --workspace
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
         env:
           SQLX_OFFLINE: "true"

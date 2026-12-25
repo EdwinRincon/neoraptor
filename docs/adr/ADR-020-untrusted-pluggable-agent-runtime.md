@@ -17,22 +17,36 @@ authoritative events, or launch execution. All proposals pass the same policy
 and runner checks regardless of which agent produced them. Proposals use the
 structured requests of [ADR-002](ADR-002-typed-probes.md).
 
+**How agents work together**
+
+- A **coordinator**, written in ordinary Rust, owns the plan, budgets, and stop
+  conditions. It never reads target text as instructions.
+- Each **agent** is short-lived: one objective, a fresh context, and at most 80 steps
+  (starting value). It ends with a structured result, so a confused or manipulated
+  agent cannot affect the next one.
+- They share the asset graph, which holds facts from recorded events under aliases
+  ([ADR-025](ADR-025-run-learning-and-data-retention.md)), not each other's
+  conversations.
+- M3 runs one agent at a time. Running several in parallel is a later capability.
+
+**No shell.** An agent picks actions from the reviewed catalog. Running code that an
+agent wrote is a later capability with its own high risk tier; the
+[egress gateway](ADR-030-egress-gateway.md) would then hold the scope, not a review of
+the code.
+
 ## Consequences
 
 - A compromised or misbehaving agent is limited to submitting proposals that
   policy and runners can reject.
 - Agent and model identity and version are recorded with each proposal.
 - Third-party agents can be supported without granting them trust.
-- This rule is what makes an autonomous approval mode safe: the agent may run a
+- This rule is what makes hybrid and auto modes safe: the agent may run a
   bounded loop to completion, but it never approves, authorizes, or holds
   credentials ([ADR-021](ADR-021-approval-modes.md)).
-
-## Alternatives considered
-
-- **Embed one agent framework with direct tool access:** faster to build,
-  but scope and safety then depend on that framework; rejected.
-- **No agent support until later:** avoids the risk but leaves the M3
-  interface undefined.
+- A fixed catalog cannot express every attack. When an agent needs a missing action, it
+  records the gap, and a person decides whether to add it to the catalog.
+- An agent's claim that it found something is only a candidate until it is
+  [validated](ADR-029-finding-validation.md).
 
 ## What can change later
 

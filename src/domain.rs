@@ -657,7 +657,8 @@ pub struct AuthorizationInput<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthorizationDenial {
-    PolicyNotCurrent,
+    PolicyNotYetValid,
+    PolicyExpired,
     Binding(ApprovalBindingError),
 }
 
@@ -688,8 +689,11 @@ impl AuthorizationDecision {
 
         let outcome = match approval.validate(request, policy, fixture_config, execution_config) {
             Err(error) => AuthorizationOutcome::Denied(AuthorizationDenial::Binding(error)),
+            Ok(()) if evaluated_at < policy.valid_from => {
+                AuthorizationOutcome::Denied(AuthorizationDenial::PolicyNotYetValid)
+            }
             Ok(()) if !policy.is_valid_at(evaluated_at) => {
-                AuthorizationOutcome::Denied(AuthorizationDenial::PolicyNotCurrent)
+                AuthorizationOutcome::Denied(AuthorizationDenial::PolicyExpired)
             }
             Ok(()) => AuthorizationOutcome::Allowed,
         };
@@ -835,8 +839,17 @@ pub enum CaptureBudget {
     Exhausted,
 }
 
+/// Whether a run can still be started.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RunEligibility {
+    /// The run is `Created` and has no attempt.
+    Eligible,
+    NotEligible,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdmissionRejection {
+    RunNotEligible,
     CaptureBudgetExhausted,
 }
 
@@ -851,15 +864,22 @@ pub enum AdmissionOutcome {
 /// authorization, policy evaluation, request/approval validation, idempotency
 /// handling, and the broker's final permission check. It is not permission to
 /// execute.
-pub const fn decide_admission(slot: ExecutionSlotState, budget: CaptureBudget) -> AdmissionOutcome {
-    match (slot, budget) {
-        (ExecutionSlotState::Occupied | ExecutionSlotState::RecoveryDisabled, _) => {
+pub const fn decide_admission(
+    run: RunEligibility,
+    slot: ExecutionSlotState,
+    budget: CaptureBudget,
+) -> AdmissionOutcome {
+    match (run, slot, budget) {
+        (RunEligibility::NotEligible, _, _) => {
+            AdmissionOutcome::Rejected(AdmissionRejection::RunNotEligible)
+        }
+        (_, ExecutionSlotState::Occupied | ExecutionSlotState::RecoveryDisabled, _) => {
             AdmissionOutcome::Busy
         }
-        (ExecutionSlotState::Free, CaptureBudget::Exhausted) => {
+        (_, ExecutionSlotState::Free, CaptureBudget::Exhausted) => {
             AdmissionOutcome::Rejected(AdmissionRejection::CaptureBudgetExhausted)
         }
-        (ExecutionSlotState::Free, CaptureBudget::Available) => AdmissionOutcome::Accepted,
+        (_, ExecutionSlotState::Free, CaptureBudget::Available) => AdmissionOutcome::Accepted,
     }
 }
 

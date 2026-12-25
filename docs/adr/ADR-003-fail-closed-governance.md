@@ -42,14 +42,10 @@ No particular authentication mechanism, storage mechanism, or builder/typestate 
 
 ### Trade-offs
 
-- The final check depends on current policy/configuration state and a trusted clock.
-- A check immediately before work narrows but does not eliminate races unless the execution protocol coordinates policy changes and dispatch.
-- Cancellation cannot reverse target-side effects already produced.
-- Every implementation path to target-facing execution must enforce the same checks; type signatures and ownership patterns do not prove this.
-
-## Verification requirements
-
-Before controlled fixture execution, define and verify tests for malformed and unsupported requests, exact request/policy/fixture-configuration binding, configuration revision changes, expiry and revocation before dispatch, and destination/capability restrictions at the execution boundary. These are requirements, not claimed tests or implementation results.
+- **Race with revocation:** the broker takes the run authorization lock, makes the final check, and records `launch_authorized` in one transaction. Revocation takes the same lock, so it either blocks the launch or arrives after it and cancels the work.
+- **Clock:** the check reads the clock after the last lock, as admission does ([ADR-024](ADR-024-recorded-authorization-decisions.md)).
+- **One path to a target:** only the broker can launch a worker, and the worker's network is closed until it does. From M2 the [egress gateway](ADR-030-egress-gateway.md) repeats the scope check on every request.
+- **Cancellation cannot undo what already happened on the target.** Tests use the least harmful proof, and record and clean up what they create ([ADR-029](ADR-029-finding-validation.md)).
 
 ## Revision note
 
@@ -57,5 +53,6 @@ This revision supersedes planning-only enforcement, the fixed startup `ScopeCont
 
 ## References
 
-- [Security architecture](../security.md) — proposed policy and execution controls.
+- [Security architecture](../security.md) — policy and execution controls.
 - [Domain model](../domain-model.md) — `ScopePolicy`, `ProbeRequest`, and authorization decisions.
+- [Testing strategy](../testing.md) — required coverage.
