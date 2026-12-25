@@ -5,8 +5,8 @@
 //! assertions begin.
 #![allow(dead_code)]
 
-use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use testcontainers_modules::{
@@ -74,8 +74,9 @@ pub async fn start_env() -> TestEnv {
         neoraptor_db::roles::BROKER,
         neoraptor_db::roles::INGESTION,
     ] {
+        // ALTER ROLE takes no bind parameters; both values are constants.
         let stmt = format!("ALTER ROLE {role} WITH LOGIN PASSWORD '{TEST_PASSWORD}'");
-        sqlx::query(&stmt)
+        sqlx::query(AssertSqlSafe(stmt))
             .execute(&migrator)
             .await
             .unwrap_or_else(|e| panic!("set test password for {role}: {e}"));
@@ -179,7 +180,8 @@ pub async fn insert_limits(
                  $8::bigint, $9::bigint, $10::bigint)"
     );
     let id = Uuid::now_v7();
-    let mut query = sqlx::query(&sql).bind(id);
+    // Only the constant column names of `LIMITS` are formatted in; values are bound.
+    let mut query = sqlx::query(AssertSqlSafe(sql)).bind(id);
     for (column, default) in LIMITS {
         let value = overrides
             .iter()
