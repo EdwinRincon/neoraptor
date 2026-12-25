@@ -158,7 +158,7 @@ Table fixture_config_revisions {
   created_by        uuid [not null, ref: > operators.id]
   created_at        timestamptz [not null]
 
-  Note: "Immutable deployment configuration. fixture_key uses the M1 ASCII rule [A-Za-z0-9][A-Za-z0-9._-]{0,127}, case-sensitive, without trimming or normalization; request keys use the same validation and must match exactly. Database/application constraints must reject changes after creation. IPv4 syntax, port range, endpoint allowlist, and fixed path are validated before readiness."
+  Note: "Immutable deployment configuration; the highest revision for a fixture_key is current. fixture_key uses the M1 ASCII rule [A-Za-z0-9][A-Za-z0-9._-]{0,127}, case-sensitive, without trimming or normalization; request keys use the same validation and must match exactly. Database/application constraints must reject changes after creation. IPv4 syntax, port range, endpoint allowlist, and fixed path are validated before readiness."
 }
 
 Table resource_limits {
@@ -187,7 +187,7 @@ Table execution_config_revisions {
   created_by            uuid [not null, ref: > operators.id]
   created_at            timestamptz [not null]
 
-  Note: "Immutable deployment configuration including pinned image digests, network/firewall profile identity, and bounded execution settings. A changed revision requires policy reevaluation."
+  Note: "Immutable deployment configuration; the highest revision is current. Includes pinned image digests, network/firewall profile identity, and bounded execution settings. A changed revision requires policy reevaluation."
 }
 
 Table runs {
@@ -232,7 +232,7 @@ Table scope_policies {
     (run_id, id, fixture_config_revision_id, execution_config_revision_id) [unique, name: "uniq_policy_approved_configuration"]
   }
 
-  Note: "Immutable policy revision. Enforce valid_from < valid_until and prevent update/delete through database constraints/roles in the eventual migration. resource_limits_id names the policy's ceilings, and approvals are checked against them."
+  Note: "Immutable policy revision; the run's highest is current. A trigger takes the run authorization lock on insert. Enforce valid_from < valid_until and prevent update/delete through database constraints/roles in the eventual migration. resource_limits_id names the policy's ceilings, and approvals are checked against them."
 }
 
 Table probe_requests {
@@ -283,7 +283,7 @@ Table policy_revocations {
     (run_id, policy_revision_id) [unique, name: "uniq_policy_revocation"]
   }
 
-  Note: "Append-only revocation fact. Revocation is serialized against launch authorization using the transaction protocol in docs/m1-protocol.md. reason_code's value set is provisional (see the enum definition above), not derived from an existing specification."
+  Note: "Append-only revocation fact. A trigger takes the run authorization lock on insert, so a revocation is ordered against every authorization check (docs/m1-protocol.md). reason_code's value set is provisional (see the enum definition above), not derived from an existing specification."
 }
 
 Table execution_attempts {

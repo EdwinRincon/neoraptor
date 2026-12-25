@@ -18,6 +18,9 @@ is not evidence that a test exists.
   that expires while admission waits for a lock is denied.
 - An unknown or inactive operator is refused, including on a key retry.
   Deactivation and admission are strictly ordered.
+- An approval of a superseded policy, fixture configuration, or execution
+  configuration is denied. A revocation or new policy revision is strictly ordered
+  against admission.
 - Tenant or engagement mismatch fails closed.
 
 **Admission**

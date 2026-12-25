@@ -21,7 +21,9 @@ pub(crate) struct Evaluation {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Denial {
     Revoked,
-    Superseded,
+    PolicySuperseded,
+    FixtureConfigSuperseded,
+    ExecutionConfigSuperseded,
     Domain(AuthorizationDenial),
 }
 
@@ -32,7 +34,9 @@ impl Denial {
         use ApprovalBindingError as Binding;
         match self {
             Self::Revoked => "policy_revoked",
-            Self::Superseded => "policy_superseded",
+            Self::PolicySuperseded => "policy_superseded",
+            Self::FixtureConfigSuperseded => "fixture_config_superseded",
+            Self::ExecutionConfigSuperseded => "execution_config_superseded",
             Self::Domain(AuthorizationDenial::PolicyNotYetValid) => "policy_not_yet_valid",
             Self::Domain(AuthorizationDenial::PolicyExpired) => "policy_expired",
             Self::Domain(AuthorizationDenial::Binding(error)) => match error {
@@ -52,7 +56,9 @@ impl From<Denial> for StartError {
     fn from(denial: Denial) -> Self {
         match denial {
             Denial::Revoked => Self::Revoked,
-            Denial::Superseded => Self::PolicySuperseded,
+            Denial::PolicySuperseded => Self::PolicySuperseded,
+            Denial::FixtureConfigSuperseded => Self::FixtureConfigSuperseded,
+            Denial::ExecutionConfigSuperseded => Self::ExecutionConfigSuperseded,
             Denial::Domain(denial) => Self::Denied(denial),
         }
     }
@@ -111,20 +117,8 @@ pub(crate) async fn authorize(
         return Ok(evaluation(Err(Denial::Revoked)));
     }
 
-    // The current policy is the run's highest revision; an approval of any
-    // earlier revision no longer authorizes, revoked or not.
-    let current: bool = sqlx::query_scalar(
-        "SELECT p.revision = (SELECT max(revision) FROM neoraptor.scope_policies \
-                              WHERE run_id = $1) \
-         FROM neoraptor.scope_policies p WHERE p.id = $2 AND p.run_id = $1",
-    )
-    .bind(request.run_id)
-    .bind(policy_id)
-    .fetch_optional(&mut *conn)
-    .await?
-    .ok_or(StartError::Inconsistent)?;
-    if !current {
-        return Ok(evaluation(Err(Denial::Superseded)));
+    if let Some(denial) = superseded(conn, request.run_id, policy_id).await? {
+        return Ok(evaluation(Err(denial)));
     }
 
     let probe = load_probe_request(conn, request).await?;
@@ -178,6 +172,43 @@ pub(crate) async fn authorize(
         AuthorizationOutcome::Allowed => Ok(()),
         AuthorizationOutcome::Denied(denial) => Err(Denial::Domain(denial)),
     }))
+}
+
+/// Whether a newer revision replaced the policy or a configuration it names. The
+/// current revision is the highest: of the run's policies, of the configurations
+/// for the same fixture, and of the execution configurations. An approval of an
+/// earlier one no longer authorizes.
+async fn superseded(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    policy_id: Uuid,
+) -> Result<Option<Denial>, StartError> {
+    let (policy, fixture_config, execution_config): (bool, bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM neoraptor.scope_policies n \
+                        WHERE n.run_id = p.run_id AND n.revision > p.revision), \
+                EXISTS (SELECT 1 FROM neoraptor.fixture_config_revisions n \
+                        WHERE n.fixture_key = f.fixture_key AND n.revision > f.revision), \
+                EXISTS (SELECT 1 FROM neoraptor.execution_config_revisions n \
+                        WHERE n.revision > e.revision) \
+         FROM neoraptor.scope_policies p \
+         JOIN neoraptor.fixture_config_revisions f ON f.id = p.fixture_config_revision_id \
+         JOIN neoraptor.execution_config_revisions e ON e.id = p.execution_config_revision_id \
+         WHERE p.id = $1 AND p.run_id = $2",
+    )
+    .bind(policy_id)
+    .bind(run_id)
+    .fetch_optional(conn)
+    .await?
+    .ok_or(StartError::Inconsistent)?;
+    Ok(if policy {
+        Some(Denial::PolicySuperseded)
+    } else if fixture_config {
+        Some(Denial::FixtureConfigSuperseded)
+    } else if execution_config {
+        Some(Denial::ExecutionConfigSuperseded)
+    } else {
+        None
+    })
 }
 
 fn domain_id<T: From<[u8; 16]>>(id: Uuid) -> T {

@@ -49,17 +49,19 @@ authorization.
   database refuses a run without its capture accounting and `run_created` event
   ([protocol](../m1-protocol.md#run-creation)).
 - Per-run event append (ADR-009).
-- Admission with start idempotency (ADR-011), including active-operator and
-  current-policy checks.
+- Admission with start idempotency (ADR-011), including checks for an active operator
+  and for [current](../m1-protocol.md#current-revisions) policy and configurations.
+- Strict ordering of admission against a revocation or a new policy revision, enforced
+  by triggers.
 - Recorded authorization decisions (ADR-024). The clock is read after the last
   lock, so a policy that expires during a lock wait is denied.
 
 **Evidence**, 2026-12-25, cargo 1.95.0, Docker 29.10.2, incremental build with
-sqlx 0.9.1 and run creation:
+sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast --test <name>` for every file in `crates/db/tests` | 188 passed, 0 failed: 62 domain, 125 against `postgres:18-alpine`, 1 container-free. Single run. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 195 passed, 0 failed: 63 domain, 131 against `postgres:18-alpine`, 1 container-free. Single run. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -95,16 +97,14 @@ engagement match the authorized context and fail closed on a mismatch. Comparing
   the readiness check before the real server listens. The harness now keeps the
   container logs when the connection fails.
 - **Approved capture limits.** An approval may allow fewer capture bytes than the run's
-  `capture_limit`, which accounting alone does not enforce. When reservations are
-  stored, each must also stay within the approved artifact and run limits.
+  `capture_limit`. The [reservation rule](../m1-protocol.md#artifact-staging-and-bounded-storage)
+  covers this, but the ingestion role cannot read approvals or `resource_limits` yet.
 - **Cleanup log.** The database does not check `deleted_row_count` against the rows
   actually removed.
 - **Approvals are not signed.** A compromised control service could insert one in an
   operator's name ([ADR-018](../adr/ADR-018-principal-model.md#signed-approvals)).
 - **Broker.** Its final permission check must require an active operator, but its
   role has no `SELECT` on `operators` yet.
-- **Revocation.** The command, when written, must take the run authorization lock.
-  Its race with admission is untested until then.
 - **Retention.** Decided in
   [ADR-025](../adr/ADR-025-run-learning-and-data-retention.md#6-retention), but
   nothing deletes data yet.

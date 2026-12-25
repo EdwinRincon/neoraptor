@@ -363,7 +363,8 @@ CREATE TABLE neoraptor.run_events (
         (payload ->> 'decision' = 'allowed' AND NOT payload ? 'reason' AND attempt_id IS NOT NULL)
         OR (payload ->> 'decision' = 'denied' AND attempt_id IS NULL
             AND payload ->> 'reason' IN (
-              'policy_revoked', 'policy_superseded', 'policy_not_yet_valid', 'policy_expired',
+              'policy_revoked', 'policy_superseded', 'fixture_config_superseded',
+              'execution_config_superseded', 'policy_not_yet_valid', 'policy_expired',
               'run_mismatch', 'request_mismatch', 'policy_revision_mismatch',
               'fixture_config_mismatch', 'execution_config_mismatch', 'fixture_key_mismatch',
               'resource_limits_exceeded'))
@@ -815,6 +816,30 @@ CREATE TRIGGER operators_status_lock
   BEFORE UPDATE OR DELETE ON neoraptor.operators
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.lock_operator_status();
+
+-- Adding a policy revision or a revocation takes the run authorization lock
+-- (class 3, docs/m1-protocol.md), so it is strictly ordered against an
+-- authorization check of that run, however it is written.
+CREATE FUNCTION neoraptor.lock_run_authorization()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(3, hashtext(NEW.run_id::text));
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER scope_policies_authorization_lock
+  BEFORE INSERT ON neoraptor.scope_policies
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.lock_run_authorization();
+
+CREATE TRIGGER policy_revocations_authorization_lock
+  BEFORE INSERT ON neoraptor.policy_revocations
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.lock_run_authorization();
 
 -- ============================================================
 -- Privileges

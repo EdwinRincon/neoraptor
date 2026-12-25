@@ -31,8 +31,9 @@ Four separate checks apply to every action
 next.
 
 1. **Structural validation.** Syntax, bounds, supported check, and parameters.
-2. **Policy evaluation, at admission.** The exact request against its approval
-   and the run's current policy revision. The decision is recorded with the
+2. **Policy evaluation, at admission.** The exact request against its approval,
+   which must name the [current](m1-protocol.md#current-revisions) policy and
+   configuration revisions. The decision is recorded with the
    revisions and time evaluated
    ([ADR-024](adr/ADR-024-recorded-authorization-decisions.md)).
 3. **Final permission, at the broker.** After claiming the attempt and

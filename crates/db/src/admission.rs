@@ -46,6 +46,10 @@ pub enum StartError {
     Revoked,
     /// The approval's policy revision is not the run's highest revision.
     PolicySuperseded,
+    /// A newer configuration of the approved fixture exists.
+    FixtureConfigSuperseded,
+    /// A newer execution configuration exists.
+    ExecutionConfigSuperseded,
     Denied(AuthorizationDenial),
     /// Stored state is missing or unreadable.
     Inconsistent,
@@ -63,6 +67,12 @@ impl std::fmt::Display for StartError {
             Self::NotFound => f.write_str("request or approval not found"),
             Self::Revoked => f.write_str("policy is revoked"),
             Self::PolicySuperseded => f.write_str("policy revision is superseded"),
+            Self::FixtureConfigSuperseded => {
+                f.write_str("fixture configuration revision is superseded")
+            }
+            Self::ExecutionConfigSuperseded => {
+                f.write_str("execution configuration revision is superseded")
+            }
             Self::Denied(denial) => write!(f, "authorization denied: {denial:?}"),
             Self::Inconsistent => f.write_str("stored state is inconsistent"),
             Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),

@@ -18,7 +18,7 @@ Enforcement has four distinct stages:
 
 1. **Structural validation** checks syntax, bounds, supported capability, and parameter schema. It does not imply authorization.
 2. **Policy evaluation** determines whether the exact request is permitted by a specific policy revision and records allow or deny. A rejection may reference the policy evaluated without implying authorization.
-3. **Final execution-time permission** immediately before target-facing work verifies the current policy and configuration revisions, revocation status, run state, exact request identity, required approval, validity window, resource budget, fixture mapping, and execution configuration using a trusted clock.
+3. **Final execution-time permission** immediately before target-facing work verifies the [current](../m1-protocol.md#current-revisions) policy and configuration revisions, revocation status, run state, exact request identity, required approval, validity window, resource budget, fixture mapping, and execution configuration using a trusted clock.
 4. **Execution-boundary restrictions** constrain the broker and worker to the permitted fixture, supported capability, and reviewed resource limits. Policy checks do not replace network or worker restrictions.
 
 For the restricted fixture milestone, the fixture identifier resolves only through trusted configuration. The request and planner cannot redefine the endpoint. Policy creation for an authorized new run is permitted during service operation; previously approved policy revisions are not silently mutated. A policy denial or failed final check blocks dispatch.
@@ -37,12 +37,13 @@ No particular authentication mechanism, storage mechanism, or builder/typestate 
 
 - Structural validity, policy authorization, and permission to execute now are not conflated.
 - Authorization is tied to the content and revisions that were actually evaluated.
-- Configuration changes and revocation can block stale queued work at the execution boundary.
+- Configuration changes and revocation block stale work at admission, before it uses the run's only attempt, and again at the execution boundary.
 - The broker/worker restrictions remain an independent enforcement layer.
 
 ### Trade-offs
 
 - **Race with revocation:** the broker takes the run authorization lock, makes the final check, and records `launch_authorized` in one transaction. Revocation takes the same lock, so it either blocks the launch or arrives after it and cancels the work.
+- **A configuration change makes every unstarted approval stale.** Each such run needs a new policy revision and approval, because its operator approved limits, images, or an endpoint that no longer apply.
 - **Clock:** the check reads the clock after the last lock, as admission does ([ADR-024](ADR-024-recorded-authorization-decisions.md)).
 - **One path to a target:** only the broker can launch a worker, and the worker's network is closed until it does. From M2 the [egress gateway](ADR-030-egress-gateway.md) repeats the scope check on every request.
 - **Cancellation cannot undo what already happened on the target.** Tests use the least harmful proof, and record and clean up what they create ([ADR-029](ADR-029-finding-validation.md)).

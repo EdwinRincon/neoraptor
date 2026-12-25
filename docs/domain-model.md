@@ -51,7 +51,7 @@ An event records a fact that was accepted. It is never a command, and replaying
 it has no side effects
 ([replay rule](m1-protocol.md#postgresql-authorities-and-durability)).
 
-Each event carries a caller-supplied stable ID, run ID, per-run sequence, schema
+Each event carries a stable ID, run ID, per-run sequence, schema
 version, kind, actor, recorded time, and payload, plus request, attempt, and
 policy references where they apply. Order comes from the sequence, not from
 timestamps.
@@ -77,7 +77,7 @@ an old event lacks a fact, that fact stays unknown when schemas change.
 | Field | Value |
 |---|---|
 | `decision` | `allowed` or `denied` |
-| `reason` | Present only when denied: `policy_revoked`, `policy_superseded`, `policy_not_yet_valid`, `policy_expired`, `run_mismatch`, `request_mismatch`, `policy_revision_mismatch`, `fixture_config_mismatch`, `execution_config_mismatch`, `fixture_key_mismatch`, or `resource_limits_exceeded` |
+| `reason` | Present only when denied: `policy_revoked`, `policy_superseded`, `fixture_config_superseded`, `execution_config_superseded`, `policy_not_yet_valid`, `policy_expired`, `run_mismatch`, `request_mismatch`, `policy_revision_mismatch`, `fixture_config_mismatch`, `execution_config_mismatch`, `fixture_key_mismatch`, or `resource_limits_exceeded` |
 | `approval_id`, `requested_by` | The approval used and the operator who asked |
 | `fixture_config_revision_id`, `execution_config_revision_id` | The configuration evaluated |
 | `evaluated_at_unix_us` | The clock value the decision used |

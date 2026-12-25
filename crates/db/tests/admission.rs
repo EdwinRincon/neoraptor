@@ -45,6 +45,9 @@ struct Ctx {
     env: TestEnv,
     operator_id: Uuid,
     tenant: (Uuid, Uuid),
+    ceilings: Uuid,
+    fixture_config_id: Uuid,
+    execution_config_id: Uuid,
 }
 
 /// A run with an approved request, ready to start.
@@ -56,28 +59,94 @@ struct Prepared {
     policy_id: Uuid,
 }
 
+async fn insert_fixture_config(
+    env: &TestEnv,
+    operator_id: Uuid,
+    revision: i32,
+    fixture_key: &str,
+) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO neoraptor.fixture_config_revisions \
+         (id, revision, fixture_key, endpoint_ipv4, endpoint_port, config_digest, created_by, created_at) \
+         VALUES ($1, $2, $3, '127.0.0.1', 8080, $4, $5, now())",
+    )
+    .bind(id)
+    .bind(revision)
+    .bind(fixture_key)
+    .bind(id.to_string())
+    .bind(operator_id)
+    .execute(&env.control)
+    .await
+    .expect("insert fixture config");
+    id
+}
+
+async fn insert_execution_config(
+    env: &TestEnv,
+    operator_id: Uuid,
+    revision: i32,
+    limits_id: Uuid,
+) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO neoraptor.execution_config_revisions \
+         (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
+          resource_limits_id, config_digest, created_by, created_at) \
+         VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', $3, $4, $5, now())",
+    )
+    .bind(id)
+    .bind(revision)
+    .bind(limits_id)
+    .bind(id.to_string())
+    .bind(operator_id)
+    .execute(&env.control)
+    .await
+    .expect("insert execution config");
+    id
+}
+
+/// A policy revision that follows the policy bound as `$2`, with ID `$1`.
+const NEXT_POLICY_REVISION: &str = "INSERT INTO neoraptor.scope_policies \
+     (id, run_id, revision, fixture_config_revision_id, execution_config_revision_id, \
+      resource_limits_id, valid_from, valid_until, created_by, created_at) \
+     SELECT $1, run_id, revision + 1, fixture_config_revision_id, \
+            execution_config_revision_id, resource_limits_id, valid_from, valid_until, \
+            created_by, now() \
+     FROM neoraptor.scope_policies WHERE id = $2";
+
+const REVOKE: &str = "INSERT INTO neoraptor.policy_revocations \
+     (id, run_id, policy_revision_id, operator_id, reason_code, revoked_at) \
+     SELECT $1, run_id, id, created_by, 'operator_requested', now() \
+     FROM neoraptor.scope_policies WHERE id = $2";
+
 impl Ctx {
     async fn new() -> Self {
         let env = start_env().await;
         let operator_id = seed_operator(&env).await;
         let tenant = seed_deployment_identity(&env).await;
+        let ceilings = insert_limits(&env.control, &[])
+            .await
+            .expect("seed ceilings");
+        let fixture_config_id = insert_fixture_config(&env, operator_id, 1, "fixture").await;
+        let execution_config_id = insert_execution_config(&env, operator_id, 1, ceilings).await;
         Self {
             env,
             operator_id,
             tenant,
+            ceilings,
+            fixture_config_id,
+            execution_config_id,
         }
     }
 
-    async fn prepare(&self, revision: i32) -> Prepared {
-        self.prepare_with(revision, &[]).await
+    async fn prepare(&self) -> Prepared {
+        self.prepare_with(&[]).await
     }
 
     /// `approved` overrides the approval's limits; the policy and
     /// configuration keep the defaults.
-    async fn prepare_with(&self, revision: i32, approved: &[(&str, Option<i64>)]) -> Prepared {
-        let ceilings = insert_limits(&self.env.control, &[])
-            .await
-            .expect("seed ceilings");
+    async fn prepare_with(&self, approved: &[(&str, Option<i64>)]) -> Prepared {
         let approved = insert_limits(&self.env.control, approved)
             .await
             .expect("seed approved limits");
@@ -88,33 +157,6 @@ impl Ctx {
             approval_id: Uuid::now_v7(),
             policy_id: Uuid::now_v7(),
         };
-        let (fixture_id, config_id) = (Uuid::now_v7(), Uuid::now_v7());
-        sqlx::query(
-            "INSERT INTO neoraptor.fixture_config_revisions \
-             (id, revision, fixture_key, endpoint_ipv4, endpoint_port, config_digest, created_by, created_at) \
-             VALUES ($1, $2, 'fixture', '127.0.0.1', 8080, $3, $4, now())",
-        )
-        .bind(fixture_id)
-        .bind(revision)
-        .bind(fixture_id.to_string())
-        .bind(self.operator_id)
-        .execute(&self.env.control)
-        .await
-        .expect("seed fixture config");
-        sqlx::query(
-            "INSERT INTO neoraptor.execution_config_revisions \
-             (id, revision, worker_image_digest, fixture_image_digest, firewall_profile, \
-              resource_limits_id, config_digest, created_by, created_at) \
-             VALUES ($1, $2, 'sha256:0', 'sha256:0', 'default', $3, $4, $5, now())",
-        )
-        .bind(config_id)
-        .bind(revision)
-        .bind(ceilings)
-        .bind(config_id.to_string())
-        .bind(self.operator_id)
-        .execute(&self.env.control)
-        .await
-        .expect("seed execution config");
         sqlx::query(
             "INSERT INTO neoraptor.scope_policies \
              (id, run_id, revision, fixture_config_revision_id, execution_config_revision_id, \
@@ -124,9 +166,9 @@ impl Ctx {
         )
         .bind(p.policy_id)
         .bind(run_id)
-        .bind(fixture_id)
-        .bind(config_id)
-        .bind(ceilings)
+        .bind(self.fixture_config_id)
+        .bind(self.execution_config_id)
+        .bind(self.ceilings)
         .bind(self.operator_id)
         .execute(&self.env.control)
         .await
@@ -152,8 +194,8 @@ impl Ctx {
         .bind(run_id)
         .bind(p.request_id)
         .bind(p.policy_id)
-        .bind(fixture_id)
-        .bind(config_id)
+        .bind(self.fixture_config_id)
+        .bind(self.execution_config_id)
         .bind(self.operator_id)
         .bind(approved)
         .execute(&self.env.control)
@@ -192,18 +234,12 @@ impl Ctx {
     }
 
     async fn revoke(&self, p: Prepared) {
-        sqlx::query(
-            "INSERT INTO neoraptor.policy_revocations \
-             (id, run_id, policy_revision_id, operator_id, reason_code, revoked_at) \
-             VALUES ($1, $2, $3, $4, 'operator_requested', now())",
-        )
-        .bind(Uuid::now_v7())
-        .bind(p.run_id)
-        .bind(p.policy_id)
-        .bind(self.operator_id)
-        .execute(&self.env.control)
-        .await
-        .expect("revoke");
+        sqlx::query(REVOKE)
+            .bind(Uuid::now_v7())
+            .bind(p.policy_id)
+            .execute(&self.env.control)
+            .await
+            .expect("revoke");
     }
 
     /// The run's recorded decisions, in event order.
@@ -278,7 +314,7 @@ impl Ctx {
 #[tokio::test]
 async fn an_approved_start_is_accepted() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     let result = ctx.start(p, "k").await.expect("start");
     let StartResult::Accepted { attempt_id } = result else {
         panic!("expected Accepted, got {result:?}");
@@ -296,7 +332,7 @@ async fn an_approved_start_is_accepted() {
 #[tokio::test]
 async fn an_identical_retry_returns_the_original_result() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     let first = ctx.start(p, "k").await.expect("start");
     let second = ctx.start(p, "k").await.expect("retry");
     assert_eq!(first, second);
@@ -306,8 +342,8 @@ async fn an_identical_retry_returns_the_original_result() {
 #[tokio::test]
 async fn a_key_reused_for_another_request_conflicts() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
-    let other = ctx.prepare(2).await;
+    let p = ctx.prepare().await;
+    let other = ctx.prepare().await;
     ctx.start(p, "k").await.expect("start");
     let err = ctx.start(other, "k").await.unwrap_err();
     assert!(matches!(err, StartError::KeyConflict), "{err}");
@@ -318,7 +354,7 @@ async fn a_key_reused_for_another_request_conflicts() {
 async fn an_accepted_start_records_the_allowed_decision() {
     test_clock!(clock, NOW, OPENS + 7);
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.use_fixed_window(p).await;
     let result = ctx.start_at(p, "k", clock).await.expect("start");
     let StartResult::Accepted { attempt_id } = result else {
@@ -356,7 +392,7 @@ async fn an_accepted_start_records_the_allowed_decision() {
 async fn an_expired_policy_is_denied_and_recorded() {
     test_clock!(clock, NOW, CLOSES + 5);
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.use_fixed_window(p).await;
     let err = ctx.start_at(p, "k", clock).await.unwrap_err();
     assert!(
@@ -371,7 +407,7 @@ async fn an_expired_policy_is_denied_and_recorded() {
 async fn a_policy_before_its_validity_is_denied_and_recorded() {
     test_clock!(clock, NOW, OPENS - 1);
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.use_fixed_window(p).await;
     let err = ctx.start_at(p, "k", clock).await.unwrap_err();
     assert!(
@@ -389,7 +425,7 @@ async fn a_policy_before_its_validity_is_denied_and_recorded() {
 async fn a_policy_is_expired_exactly_at_valid_until() {
     test_clock!(clock, NOW, CLOSES);
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.use_fixed_window(p).await;
     let err = ctx.start_at(p, "k", clock).await.unwrap_err();
     assert!(
@@ -404,7 +440,7 @@ async fn a_policy_is_expired_exactly_at_valid_until() {
 #[tokio::test]
 async fn limits_above_the_policy_are_denied_and_recorded() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare_with(1, &[("worker_processes", Some(17))]).await;
+    let p = ctx.prepare_with(&[("worker_processes", Some(17))]).await;
     let err = ctx.start(p, "k").await.unwrap_err();
     assert!(
         matches!(
@@ -422,7 +458,7 @@ async fn limits_above_the_policy_are_denied_and_recorded() {
 async fn a_repeated_denial_is_recorded_once() {
     test_clock!(clock, NOW, CLOSES);
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.use_fixed_window(p).await;
     for attempt in 0..10 {
         let err = ctx
@@ -442,7 +478,7 @@ async fn a_repeated_denial_is_recorded_once() {
 #[tokio::test]
 async fn concurrent_identical_denials_record_one_event() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.revoke(p).await;
     let (a, b) = tokio::join!(ctx.start(p, "k1"), ctx.start(p, "k2"));
     for result in [a, b] {
@@ -455,7 +491,7 @@ async fn concurrent_identical_denials_record_one_event() {
 async fn a_different_denial_reason_is_recorded_separately() {
     test_clock!(clock, NOW, OPENS - 1);
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.use_fixed_window(p).await;
     ctx.start_at(p, "k", clock).await.unwrap_err();
     NOW.store(CLOSES, Ordering::SeqCst);
@@ -473,7 +509,7 @@ async fn a_different_denial_reason_is_recorded_separately() {
 async fn a_denial_does_not_consume_the_idempotency_key() {
     test_clock!(clock, NOW, OPENS - 1);
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.use_fixed_window(p).await;
     ctx.start_at(p, "k", clock).await.unwrap_err();
     assert_eq!(ctx.count("start_idempotency").await, 0);
@@ -485,9 +521,9 @@ async fn a_denial_does_not_consume_the_idempotency_key() {
 #[tokio::test]
 async fn a_request_that_is_not_evaluated_records_no_decision() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
-    let other = ctx.prepare(2).await;
-    let unreadable = ctx.prepare(3).await;
+    let p = ctx.prepare().await;
+    let other = ctx.prepare().await;
+    let unreadable = ctx.prepare().await;
     // A request version that this build does not support.
     sqlx::query("UPDATE neoraptor.probe_requests SET schema_version = 999 WHERE id = $1")
         .bind(unreadable.request_id)
@@ -518,8 +554,8 @@ async fn a_request_that_is_not_evaluated_records_no_decision() {
 #[tokio::test]
 async fn busy_and_rejected_starts_record_no_allowed_decision() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
-    let other = ctx.prepare(2).await;
+    let p = ctx.prepare().await;
+    let other = ctx.prepare().await;
     ctx.start(p, "k1").await.expect("start");
     assert_eq!(
         ctx.start(p, "k2").await.expect("second start"),
@@ -536,7 +572,7 @@ async fn busy_and_rejected_starts_record_no_allowed_decision() {
 #[tokio::test]
 async fn a_lost_commit_on_a_denial_is_indeterminate_and_a_retry_is_denied() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.revoke(p).await;
     let lossy = commit_acknowledgement_losing_control_pool(&ctx.env, Phases::start()).await;
     let err = start_run(&lossy, &ctx.request(p, "k"), SystemTime::now)
@@ -551,7 +587,7 @@ async fn a_lost_commit_on_a_denial_is_indeterminate_and_a_retry_is_denied() {
 #[tokio::test]
 async fn a_revoked_policy_is_denied_and_recorded() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.revoke(p).await;
     let err = ctx.start(p, "k").await.unwrap_err();
     assert!(matches!(err, StartError::Revoked), "{err}");
@@ -562,7 +598,7 @@ async fn a_revoked_policy_is_denied_and_recorded() {
 async fn a_lost_commit_acknowledgement_is_indeterminate_and_a_retry_returns_the_committed_result() {
     let t = Phases::start();
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     t.mark("environment prepared");
     let lossy = commit_acknowledgement_losing_control_pool(&ctx.env, t).await;
     t.mark("lossy pool built");
@@ -587,32 +623,57 @@ async fn a_lost_commit_acknowledgement_is_indeterminate_and_a_retry_returns_the_
 #[tokio::test]
 async fn a_superseded_policy_is_denied_and_recorded() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     // A later revision of the same run, with no revocation of the first.
-    sqlx::query(
-        "INSERT INTO neoraptor.scope_policies \
-         (id, run_id, revision, fixture_config_revision_id, execution_config_revision_id, \
-          resource_limits_id, valid_from, valid_until, created_by, created_at) \
-         SELECT $1, run_id, revision + 1, fixture_config_revision_id, \
-                execution_config_revision_id, resource_limits_id, valid_from, valid_until, \
-                created_by, now() \
-         FROM neoraptor.scope_policies WHERE id = $2",
-    )
-    .bind(Uuid::now_v7())
-    .bind(p.policy_id)
-    .execute(&ctx.env.control)
-    .await
-    .expect("insert a later policy revision");
+    sqlx::query(NEXT_POLICY_REVISION)
+        .bind(Uuid::now_v7())
+        .bind(p.policy_id)
+        .execute(&ctx.env.control)
+        .await
+        .expect("insert a later policy revision");
     let err = ctx.start(p, "k").await.unwrap_err();
     assert!(matches!(err, StartError::PolicySuperseded), "{err}");
     ctx.assert_only_denial(p, "policy_superseded").await;
 }
 
 #[tokio::test]
+async fn a_superseded_fixture_configuration_is_denied_and_recorded() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    insert_fixture_config(&ctx.env, ctx.operator_id, 2, "fixture").await;
+    let err = ctx.start(p, "k").await.unwrap_err();
+    assert!(matches!(err, StartError::FixtureConfigSuperseded), "{err}");
+    ctx.assert_only_denial(p, "fixture_config_superseded").await;
+}
+
+#[tokio::test]
+async fn a_superseded_execution_configuration_is_denied_and_recorded() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    insert_execution_config(&ctx.env, ctx.operator_id, 2, ctx.ceilings).await;
+    let err = ctx.start(p, "k").await.unwrap_err();
+    assert!(
+        matches!(err, StartError::ExecutionConfigSuperseded),
+        "{err}"
+    );
+    ctx.assert_only_denial(p, "execution_config_superseded")
+        .await;
+}
+
+#[tokio::test]
+async fn a_newer_configuration_of_another_fixture_does_not_supersede() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    insert_fixture_config(&ctx.env, ctx.operator_id, 2, "other").await;
+    let result = ctx.start(p, "k").await.expect("start");
+    assert!(matches!(result, StartResult::Accepted { .. }), "{result:?}");
+}
+
+#[tokio::test]
 async fn an_approval_from_another_run_is_not_found() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
-    let other = ctx.prepare(2).await;
+    let p = ctx.prepare().await;
+    let other = ctx.prepare().await;
     let mixed = Prepared {
         approval_id: other.approval_id,
         ..p
@@ -624,7 +685,7 @@ async fn an_approval_from_another_run_is_not_found() {
 #[tokio::test]
 async fn a_second_start_of_a_run_is_rejected() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.start(p, "k1").await.expect("start");
     let result = ctx.start(p, "k2").await.expect("second start");
     assert_eq!(
@@ -638,7 +699,7 @@ async fn a_second_start_of_a_run_is_rejected() {
 #[tokio::test]
 async fn an_aborted_run_is_rejected() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     sqlx::query(
         "INSERT INTO neoraptor.run_events \
          (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
@@ -660,8 +721,8 @@ async fn an_aborted_run_is_rejected() {
 #[tokio::test]
 async fn an_occupied_slot_is_busy() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
-    let other = ctx.prepare(2).await;
+    let p = ctx.prepare().await;
+    let other = ctx.prepare().await;
     ctx.start(p, "k1").await.expect("start");
     assert_eq!(
         ctx.start(other, "k2").await.expect("busy"),
@@ -681,7 +742,7 @@ async fn an_occupied_slot_is_busy() {
 #[tokio::test]
 async fn a_disabled_slot_is_busy() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.exec("UPDATE neoraptor.deployment_execution_slot SET state = 'recovery_disabled'")
         .await;
     assert_eq!(ctx.start(p, "k").await.expect("busy"), StartResult::Busy);
@@ -690,7 +751,7 @@ async fn a_disabled_slot_is_busy() {
 #[tokio::test]
 async fn an_exhausted_budget_is_rejected() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.exec("UPDATE neoraptor.run_capture_accounting SET retained_bytes = capture_limit")
         .await;
     assert_eq!(
@@ -702,7 +763,7 @@ async fn an_exhausted_budget_is_rejected() {
 #[tokio::test]
 async fn missing_capture_accounting_fails_closed() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     // The schema forbids this state, so the test removes that protection first.
     ctx.exec("ALTER TABLE neoraptor.runs DROP CONSTRAINT fk_run_capture_accounting")
         .await;
@@ -716,7 +777,7 @@ async fn missing_capture_accounting_fails_closed() {
 #[tokio::test]
 async fn concurrent_starts_with_one_key_give_one_result() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     let (a, b) = tokio::join!(ctx.start(p, "k"), ctx.start(p, "k"));
     assert_eq!(a.expect("first"), b.expect("second"));
     assert_eq!(ctx.footprint().await, (1, 1, 3));
@@ -725,8 +786,8 @@ async fn concurrent_starts_with_one_key_give_one_result() {
 #[tokio::test]
 async fn concurrent_starts_of_two_runs_admit_one() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
-    let other = ctx.prepare(2).await;
+    let p = ctx.prepare().await;
+    let other = ctx.prepare().await;
     let (a, b) = tokio::join!(ctx.start(p, "k1"), ctx.start(other, "k2"));
     let results = [a.expect("first"), b.expect("second")];
     let busy = results.iter().filter(|r| **r == StartResult::Busy).count();
@@ -737,7 +798,7 @@ async fn concurrent_starts_of_two_runs_admit_one() {
 #[tokio::test]
 async fn an_empty_or_oversized_key_is_rejected() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     for key in [String::new(), "k".repeat(129)] {
         let err = ctx.start(p, &key).await.unwrap_err();
         assert!(matches!(err, StartError::InvalidKey), "{err}");
@@ -750,7 +811,7 @@ async fn an_empty_or_oversized_key_is_rejected() {
 #[tokio::test]
 async fn the_database_rejects_an_oversized_key() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     let err = sqlx::query(
         "INSERT INTO neoraptor.start_idempotency \
          (id, operator_id, idempotency_key, outcome, run_id, request_id, created_at) \
@@ -769,7 +830,7 @@ async fn the_database_rejects_an_oversized_key() {
 #[tokio::test]
 async fn an_inactive_operator_is_refused_and_stores_nothing() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.exec("UPDATE neoraptor.operators SET active = false")
         .await;
     let err = ctx.start(p, "k").await.unwrap_err();
@@ -781,7 +842,7 @@ async fn an_inactive_operator_is_refused_and_stores_nothing() {
 #[tokio::test]
 async fn an_inactive_operator_cannot_replay_a_result() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.start(p, "k").await.expect("start");
     ctx.exec("UPDATE neoraptor.operators SET active = false")
         .await;
@@ -811,7 +872,7 @@ fn spawn_start(
 #[tokio::test]
 async fn admission_waits_for_an_in_flight_deactivation() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     let mut deactivation = ctx.env.migrator.begin().await.expect("begin");
     sqlx::query("UPDATE neoraptor.operators SET active = false")
         .execute(&mut *deactivation)
@@ -830,7 +891,7 @@ async fn admission_waits_for_an_in_flight_deactivation() {
 #[tokio::test]
 async fn deactivation_waits_for_an_in_flight_admission() {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     // Holding the slot lock pauses an admission part way through.
     let mut pause = ctx.env.migrator.begin().await.expect("begin");
     sqlx::query("SELECT pg_advisory_xact_lock(1, 0)")
@@ -860,11 +921,78 @@ async fn deactivation_waits_for_an_in_flight_admission() {
         .expect("then deactivation");
 }
 
+/// Runs `change` on the policy without committing, starts the run, commits the
+/// change, and returns the start's error.
+async fn start_during_policy_change(ctx: &Ctx, p: Prepared, change: &'static str) -> StartError {
+    let mut tx = ctx.env.control.begin().await.expect("begin");
+    sqlx::query(change)
+        .bind(Uuid::now_v7())
+        .bind(p.policy_id)
+        .execute(&mut *tx)
+        .await
+        .expect("change the policy without committing");
+    let start = spawn_start(ctx, p, SystemTime::now);
+    until_waiting(&ctx.env, 1, || start.is_finished()).await;
+    tx.commit().await.expect("commit");
+    start.await.expect("task").expect_err("must be denied")
+}
+
+#[tokio::test]
+async fn admission_waits_for_an_in_flight_revocation() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    let err = start_during_policy_change(&ctx, p, REVOKE).await;
+    assert!(matches!(err, StartError::Revoked), "{err}");
+    ctx.assert_only_denial(p, "policy_revoked").await;
+}
+
+#[tokio::test]
+async fn admission_waits_for_an_in_flight_policy_revision() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    let err = start_during_policy_change(&ctx, p, NEXT_POLICY_REVISION).await;
+    assert!(matches!(err, StartError::PolicySuperseded), "{err}");
+    ctx.assert_only_denial(p, "policy_superseded").await;
+}
+
+#[tokio::test]
+async fn revocation_waits_for_an_in_flight_admission() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    // Holding the append lock pauses an admission that has the authorization lock.
+    let mut pause = ctx.env.migrator.begin().await.expect("begin");
+    sqlx::query("SELECT pg_advisory_xact_lock(7, hashtext($1::text))")
+        .bind(p.run_id)
+        .execute(&mut *pause)
+        .await
+        .expect("hold append lock");
+    let start = spawn_start(&ctx, p, SystemTime::now);
+    until_waiting(&ctx.env, 1, || start.is_finished()).await;
+
+    let pool = ctx.env.control.clone();
+    let revocation = tokio::spawn(async move {
+        sqlx::query(REVOKE)
+            .bind(Uuid::now_v7())
+            .bind(p.policy_id)
+            .execute(&pool)
+            .await
+    });
+    until_waiting(&ctx.env, 2, || revocation.is_finished()).await;
+    assert!(
+        !revocation.is_finished(),
+        "revocation must wait for the admission"
+    );
+    pause.commit().await.expect("release");
+
+    start.await.expect("task").expect("admission came first");
+    revocation.await.expect("task").expect("then revocation");
+}
+
 /// Holds the run lock of `class`, lets the policy expire while an admission
 /// waits for it, and returns after checking the denial.
 async fn assert_expiry_during_lock_wait(class: i32, clock: fn() -> SystemTime, now: &AtomicI64) {
     let ctx = Ctx::new().await;
-    let p = ctx.prepare(1).await;
+    let p = ctx.prepare().await;
     ctx.use_fixed_window(p).await;
     let mut hold = ctx.env.migrator.begin().await.expect("begin");
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::text))")

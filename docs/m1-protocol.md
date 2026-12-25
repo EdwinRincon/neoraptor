@@ -311,7 +311,7 @@ but never return to an earlier one.
 | 0 | Operator status (advisory; shared for admission, exclusive for deactivation) |
 | 1 | The execution slot (advisory) |
 | 2 | The scoped `start_idempotency` key, through its unique constraint |
-| 3 | Run authorization: policy and revocation (advisory, by run) |
+| 3 | Run authorization: policy revisions and revocations (advisory, by run) |
 | 4 | Attempt, claim, and broker-incarnation rows |
 | 5 | Run capture: accounting, and closing the run's capture (advisory, by run) |
 | 6 | Artifact and chunk rows |
@@ -321,6 +321,11 @@ PostgreSQL requires `UPDATE` privilege for a row lock, so a class uses row locks
 only where every transaction taking it holds that privilege. Otherwise all of them
 use the transaction-scoped `pg_advisory_xact_lock(class, hashtext(key))`. Immutable
 rows need no lock.
+
+Triggers take class 3 on every insert into `scope_policies` and `policy_revocations`,
+so a policy change is strictly ordered against an authorization check however it is
+written. A command that writes either table must still take the lock in class order,
+before any later class.
 
 **Commit each durable transition before calling Docker, and never hold a
 transaction open across a Docker operation.** A failed transaction or lost commit
@@ -337,7 +342,7 @@ identity.
 
 In one transaction, take the per-run advisory lock, require a valid run, then
 read the current revision
-(the highest accepted sequence, or zero). Resolve an existing event UUID first:
+(the highest accepted sequence). Resolve an existing event UUID first:
 if every caller-supplied immutable field matches, return the original accepted
 result even if the retry's expected revision is now stale; otherwise return
 `Conflict::EventUuidContentMismatch` without changing history. Equality covers
@@ -429,8 +434,9 @@ failure:
 
 1. The request exists and matches its run and immutable configuration.
 2. The approval matches exactly, and its policy is unrevoked, within its validity
-   window, and the run's highest revision. An approval of an earlier revision is
-   denied as superseded, whether or not that revision was revoked.
+   window, and [current](#current-revisions), as are the fixture and execution
+   configurations it names. Anything superseded is denied, whether or not it was
+   revoked.
 3. The run is `Created` and has no attempt; otherwise `Rejected(run_not_eligible)`.
 4. The slot is free; if occupied or `recovery_disabled`, `Busy`.
 5. Run capture budget remains; otherwise `Rejected(capture_budget_exhausted)`.
@@ -494,18 +500,6 @@ defensive `capture_budget_exhausted`. Enforce these with composite unique and
 foreign keys and CHECK/transaction rules; equal content or run ID alone does not
 establish exact approval.
 
-**Policy revision creation and supersession (Proposed).** Neither path exists
-yet. When they are written:
-
-- the broker's final permission check denies an approval whose policy revision
-  is not the run's highest, as admission does;
-- a new revision is numbered `max + 1` for its run;
-- creating a revision takes the run authorization lock, so it serializes
-  against admission and final authorization;
-- the same transaction revokes the previous revision with reason
-  `superseded_by_new_revision`, and the whole transaction fails if that
-  revocation cannot be written.
-
 Run lifecycle changes only as defined in
 [Run lifecycle derivation](domain-model.md#run-lifecycle-derivation). A denied, busy,
 or rejected start and a `not_started` outcome change nothing, so the operator ends such
@@ -552,6 +546,25 @@ stops survivors, records unknown outcomes where necessary, and reenables
 dispatch only after cleanup is established. Late worker reports are validated
 and appended as new facts, never overwriting accepted history; reconciliation
 requires explicit evidence and actor identity.
+
+#### Current revisions
+
+The current revision is the highest one: of a run's policies, of the fixture
+configurations with the same `fixture_key`, and of all execution configurations.
+Admission denies an approval that names an earlier revision of any of them, and the
+broker's final permission check must do the same (`Proposed`). After a configuration
+change, an approved run that has not started needs a new policy revision and approval.
+
+A new configuration takes no lock. It applies to every check that reads it after it
+commits and does not cancel a launch that is already authorized; revoke the policy to
+do that.
+
+**Creating a policy revision (Proposed).** No command exists yet. When it is written:
+
+- a new revision is numbered `max + 1` for its run;
+- the same transaction revokes the previous revision with reason
+  `superseded_by_new_revision`, and the whole transaction fails if that
+  revocation cannot be written.
 
 #### Authoritative execution outcomes
 
