@@ -23,26 +23,23 @@ cross-tenant access control.
 
 ## Consequences
 
-- The proposed M1 schema and the pure-domain run value need run ownership
-  identifiers before persistence is implemented. That change is a separate
-  task; this decision adds no column or migration.
-- Later multi-tenant work can scope runs without rewriting accepted history.
+- The `runs` table and the domain `Run` value both carry the two identifiers.
+- **Isolation between customers is physical.** One deployment serves one tenant and,
+  from M2, many engagements. If we host the product, each tenant gets its own database
+  and signing key, so a query mistake cannot reach another customer, and deleting a
+  customer means deleting one database.
+- **Isolation between engagements is by query.** Every read takes the engagement from
+  the authenticated context, never from the request alone.
 
 ## Alternatives considered
 
-- **Add tenancy later:** rejected; accepted history and evidence would need
-  retroactive ownership.
-- **Tenant ID on every table now:** stronger isolation hooks, but more schema
-  and query surface than one-tenant M1 needs.
-- **Full `tenant -> organization -> engagement -> run` hierarchy with
-  row-level security now:** deferred until multi-tenant use is validated.
+- **One shared database with row-level security:** better if we host hundreds of small
+  tenants, when a database for each costs more to run than it protects.
 
 ## What can change later
 
-Organizations, physical isolation (row-level security, schema per tenant, or
-database per tenant), and hosting model each need a separate decision. The
-requirement that every run carries tenant and engagement identity does not
-change.
+Organizations above tenants, and the hosting model. The requirement that every run
+carries tenant and engagement identity does not change.
 
 ## References
 

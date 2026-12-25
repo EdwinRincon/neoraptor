@@ -9,8 +9,6 @@
 Unbounded internal queues and payloads can exhaust memory or delay control
 signals. Conversely, silently dropping authoritative facts or treating
 overload as a security decision can corrupt run history or mislead operators.
-NEORAPTOR is a scaffold; this ADR records a design decision, not an implemented
-queueing guarantee.
 
 **Decision:**
 
@@ -23,13 +21,10 @@ For M1:
 1. Permit only one active target-facing attempt at a time and maintain no
    waiting execution backlog. A new distinct start request while the slot is
    occupied is rejected explicitly as busy; it is not queued for later.
-2. Resolve duplicate requests according to the M1 protocol: compare the run,
-   request, and full normalized value exactly, return the original result for
-   the same key and those values, and fail closed on a same-key mismatch. No request digest is
-   used. Duplicate dispatch delivery follows the execution-claim protocol.
-   Durable transaction, claim, failure, and recovery behavior remains an
-   implementation-readiness gate. A duplicate is not automatically a new
-   busy request or a new attempt.
+2. A duplicate is not automatically a new busy request or a new attempt.
+   Duplicate requests follow
+   [ADR-011](ADR-011-admission-idempotency-and-retry.md); duplicate dispatch
+   follows the execution-claim protocol.
 3. Bound both internal queue capacity and the size of each queued payload.
    Exact capacities and numeric send deadlines are implementation/deployment
    decisions and must be justified there.
@@ -47,8 +42,9 @@ For M1:
    successful acceptance have explicit outcomes. A successful in-memory send
    does not promise processing, persistence, or delivery across a crash.
 8. Capacity exhaustion in a future human-review workflow must not silently
-   turn a pending item into a substantive security rejection. That workflow
-   requires a separate design.
+   turn a pending item into a substantive security rejection. Items waiting for
+   a person are database rows, not queue entries. When too many wait, the run
+   pauses; nothing is approved, rejected, or dropped.
 
 **Consequences:**
 
@@ -60,11 +56,12 @@ For M1:
   reconstructable UI updates.
 
 **Negative:**
-- Busy rejection can require an operator to retry after checking the active
-  attempt; M1 does not wait in an execution backlog.
-- Choosing capacities, send deadlines, and termination behavior requires
-  workload and deployment evidence.
-- In-memory channels alone cannot provide durable delivery or recovery.
+- A busy rejection makes the operator retry. The response names the active attempt,
+  and the client offers the start again when the slot is free.
+- Capacities and deadlines are configuration with a safe default and a hard maximum.
+  Startup refuses a missing, zero, or larger value.
+- A crash loses whatever is in a channel. No fact depends on one: it is committed to
+  PostgreSQL before anyone is told it happened.
 
 **Deferred:**
 
@@ -75,21 +72,12 @@ for M1.
 
 **Revision note:**
 
-ADR-008 and the M1 protocol supersede the earlier description of request
-idempotency as an unresolved design blocker: exact normalized-value comparison
-and mismatch behavior are now specified. Their durable implementation and
-dispatch-claim recovery remain open.
-
 This revision supersedes the earlier mandatory-actor mailboxes, numeric
 per-role capacities, drop-by-priority behavior, `PriorityShedder` example,
 automatic escalation dispute, and unsupported latency/capacity guarantees.
 The historical proposal's useful bounded-queue and overload-handling intent
-is retained. No code or implementation evidence is implied.
+is retained.
 
 **References:**
 
-- [Runtime architecture](../runtime.md) — proposed execution, overload, and
-  cancellation behavior.
-- [Testing strategy](../testing.md) — proposed verification requirements.
-- [Observability](../observability.md) — diagnostics dependency; not reviewed
-  by this ADR revision.
+- [Runtime](../runtime.md) — overload and cancellation behavior.

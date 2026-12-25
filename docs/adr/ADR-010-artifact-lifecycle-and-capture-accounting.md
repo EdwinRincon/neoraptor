@@ -7,8 +7,7 @@
 The M1 protocol defines bounded artifact capture, but reservation sizing and
 the response to exhausted run capture capacity need an explicit rule. Recovery
 also needs a fail-closed response when accounting counters cannot be reconciled
-with staging and finalized artifacts. This ADR records design intent only; no
-persistence or operational guarantee is implied.
+with staging and finalized artifacts.
 
 ## Decision
 
@@ -29,10 +28,8 @@ Bounded staging/orphan cleanup must be audited; unresolved orphan data is not
 automatically deleted. Event replay and projection rebuild cannot create
 artifacts, change accounting, authorize execution, or launch workers.
 
-The canonical proposed mechanics, including reservation release, exact-cap
-handling, atomic finalization, reconciliation evidence, and cleanup audit
-requirements, are specified in the [M1 protocol](../m1-protocol.md). This ADR
-does not duplicate that contract.
+The mechanics are in the
+[M1 protocol](../m1-protocol.md#artifact-staging-and-bounded-storage).
 
 ## Consequences
 
@@ -44,20 +41,12 @@ does not duplicate that contract.
   distinction between admission failure, unavailable/incomplete observation,
   and unknown execution outcome.
 - An unresolved accounting discrepancy blocks capture and dispatch rather
-  than guessing or silently rewriting accepted facts.
-
-## Non-goals and remaining blockers
-
-This ADR does not authorize implementation or fixture execution. PostgreSQL
-migrations, constraints, transaction enforcement, persistence, crash/recovery
-tests, deployment verification, and admission/idempotency persistence remain
-open. The structured rejection's durable idempotency and retry behavior is
-part of the next admission/idempotency design-closure task.
+  than guessing or silently rewriting accepted facts. The way out is
+  [closing the run's capture](ADR-023-event-ownership-and-scoped-reconciliation.md#closing-a-runs-capture).
 
 ## References
 
-- [M1 deployment and execution protocol](../m1-protocol.md) — canonical
-  artifact, transaction, and recovery mechanics.
 - [ADR-005: Bounded Artifact Capture and Output Limits](ADR-005-output-size-caps.md)
   — accepted bounded-capture limits.
-- [Testing strategy](../testing.md) — proposed verification cases.
+- [ADR-011: Admission Idempotency and Retry](ADR-011-admission-idempotency-and-retry.md)
+  — how the budget rejection survives retries.

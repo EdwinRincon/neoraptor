@@ -50,8 +50,9 @@ recorded without its scope.
 
 ## Pending decisions
 
-- Owners for `request_proposed`, `policy_evaluated`, and `attempt_interrupted`.
-  `worker_report` cannot record them; other actors can until they are decided.
+- Owners for `request_proposed` and `attempt_interrupted`. `worker_report` cannot
+  record them; other actors can until they are decided. `policy_evaluated` is
+  decided by [ADR-024](./ADR-024-recorded-authorization-decisions.md).
 - How an operator reconciles accounting that ingestion cannot verify. The
   [M1 protocol](../m1-protocol.md#recovery-and-cleanup-accounting) surfaces that
   case for operator reconciliation, but no operator-attributed accounting kind
@@ -70,5 +71,5 @@ recorded without its scope.
 
 - [Event ownership](../domain-model.md#event-ownership)
 - [M1 protocol: recovery and cleanup accounting](../m1-protocol.md#recovery-and-cleanup-accounting)
-- [Proposed M1 schema](../../crates/db/schema.dbml)
+- [M1 schema](../../crates/db/schema.dbml)
 - [Initial migration](../../crates/db/migrations/0001_initial_schema.sql)
