@@ -26,6 +26,10 @@ the host. Keeping it out of the control service means a flaw in the
 network-facing process does not directly grant that access
 ([ADR-013](adr/ADR-013-control-and-execution-plane-separation.md)).
 
+Trusted components are written in Rust and the client in TypeScript. From M2,
+untrusted checks and agents are written in Python
+([ADR-031](adr/ADR-031-implementation-languages.md)).
+
 ## Data flow
 
 ```mermaid

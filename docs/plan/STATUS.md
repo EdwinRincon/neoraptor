@@ -29,6 +29,12 @@ authorization.
   separate outcome and observation values.
 - `decide_admission`: the precedence of eligibility, slot, and budget.
 
+**Capture accounting (`src/capture.rs`)**
+
+- Reserving and settling evidence bytes without passing a run's limit
+  ([ADR-010](../adr/ADR-010-artifact-lifecycle-and-capture-accounting.md)). Admission
+  uses it to decide whether budget remains; nothing stores a reservation yet.
+
 **Persistence (`crates/db`)**
 
 - The initial migration: schema, three service roles, grants, and the triggers and
@@ -45,12 +51,12 @@ authorization.
 - Recorded authorization decisions (ADR-024). The clock is read after the last
   lock, so a policy that expires during a lock wait is denied.
 
-**Evidence**, 2026-12-23, cargo 1.95.0, Docker 29.10.2, clean build with the
-typed columns and capture closure:
+**Evidence**, 2026-12-25, cargo 1.95.0, Docker 29.10.2, incremental build with
+capture accounting:
 
 | Command | Result |
 |---|---|
-| `cargo test --workspace --locked --no-fail-fast` | 156 passed, 0 failed: 49 domain, 106 against `postgres:18-alpine`, 1 container-free. Single run. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast --test <name>` for every file in `crates/db/tests` | 169 passed, 0 failed: 62 domain, 106 against `postgres:18-alpine`, 1 container-free. Single run. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -68,8 +74,8 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-Run creation, revocation, abort, and close-capture commands, capture accounting, artifact
-finalization, recovery, replay, API and authentication, broker, worker, network
+Run creation, revocation, abort, and close-capture commands, storing capture
+reservations, artifact finalization, recovery, replay, API and authentication, broker, worker, network
 enforcement, and client.
 
 When run creation or loading is written, it must verify that the stored tenant and
@@ -85,6 +91,9 @@ engagement match the authorized context and fail closed on a mismatch. Comparing
   established. One candidate is that the image's temporary init server satisfies
   the readiness check before the real server listens. The harness now keeps the
   container logs when the connection fails.
+- **Zero capture limits.** `ResourceLimits` and the `resource_limits` table accept zero
+  capture bytes, but accounting refuses them. Reject zero in both when run creation is
+  written.
 - **Cleanup log.** The database does not check `deleted_row_count` against the rows
   actually removed.
 - **Approvals are not signed.** A compromised control service could insert one in an
@@ -112,7 +121,5 @@ event.
 
 ## Next eligible task
 
-Pure-domain capture accounting
-([ADR-010](../adr/ADR-010-artifact-lifecycle-and-capture-accounting.md)). After that:
-run creation with its accounting row, artifact finalization, recovery with the
-close-capture command, and replay.
+Run creation with its accounting row. After that: artifact finalization, recovery with
+the close-capture command, and replay.

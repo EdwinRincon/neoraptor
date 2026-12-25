@@ -3,6 +3,7 @@
 use crate::authorization::{Denial, Evaluation, authorize};
 use crate::events::{NewEvent, current_revision, insert_event};
 use crate::locks::{LockClass, lock, lock_operator_status};
+use neoraptor::capture::CaptureAccounting;
 use neoraptor::domain::{
     AdmissionOutcome, AdmissionRejection, AuthorizationDenial, CaptureBudget, ExecutionSlotState,
     RunEligibility, decide_admission,
@@ -209,19 +210,18 @@ async fn capture_budget(
     conn: &mut PgConnection,
     run_id: Uuid,
 ) -> Result<CaptureBudget, StartError> {
-    let available: bool = sqlx::query_scalar(
-        "SELECT reserved_bytes + retained_bytes < capture_limit \
+    let (limit, reserved, retained): (i64, i64, i64) = sqlx::query_as(
+        "SELECT capture_limit, reserved_bytes, retained_bytes \
          FROM neoraptor.run_capture_accounting WHERE run_id = $1",
     )
     .bind(run_id)
     .fetch_optional(conn)
     .await?
     .ok_or(StartError::Inconsistent)?;
-    Ok(if available {
-        CaptureBudget::Available
-    } else {
-        CaptureBudget::Exhausted
-    })
+    let bytes = |stored: i64| u64::try_from(stored).map_err(|_| StartError::Inconsistent);
+    CaptureAccounting::from_stored(bytes(limit)?, bytes(reserved)?, bytes(retained)?)
+        .map(|accounting| accounting.budget())
+        .map_err(|_| StartError::Inconsistent)
 }
 
 /// A run is eligible while it is `Created` (not aborted) and has no attempt.
