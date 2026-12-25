@@ -181,13 +181,14 @@ pub async fn revoke_policy(pool: &PgPool, request: &RevokePolicy) -> Result<Stop
         return Ok(Stopped::Already { by });
     }
 
-    insert_revocation(&mut tx, request).await?;
-    let payload = format!(r#"{{"reason":"{}"}}"#, request.reason.code());
-    let revoked = NewEvent {
-        policy_revision_id: Some(request.policy_revision_id),
-        ..NewEvent::by_operator("policy_revoked", request.operator_id, payload)
-    };
-    append_next(&mut tx, run_id, &revoked).await?;
+    record_revocation(
+        &mut tx,
+        run_id,
+        request.policy_revision_id,
+        request.operator_id,
+        request.reason.code(),
+    )
+    .await?;
     if let Some(attempt_id) = attempt_to_cancel(&mut tx, request).await? {
         let cancel = NewEvent {
             policy_revision_id: Some(request.policy_revision_id),
@@ -254,9 +255,15 @@ async fn revoked_by(
     .await
 }
 
-async fn insert_revocation(
+/// Stores a revocation and its `policy_revoked` event. `reason` is a
+/// `neoraptor.policy_revocation_reason` label. Hold the run authorization and append
+/// locks.
+pub(crate) async fn record_revocation(
     conn: &mut PgConnection,
-    request: &RevokePolicy,
+    run_id: Uuid,
+    policy_revision_id: Uuid,
+    operator_id: Uuid,
+    reason: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO neoraptor.policy_revocations \
@@ -264,13 +271,18 @@ async fn insert_revocation(
          VALUES ($1, $2, $3, $4, $5::neoraptor.policy_revocation_reason, now())",
     )
     .bind(Uuid::now_v7())
-    .bind(request.run_id)
-    .bind(request.policy_revision_id)
-    .bind(request.operator_id)
-    .bind(request.reason.code())
-    .execute(conn)
+    .bind(run_id)
+    .bind(policy_revision_id)
+    .bind(operator_id)
+    .bind(reason)
+    .execute(&mut *conn)
     .await?;
-    Ok(())
+    let payload = format!(r#"{{"reason":"{reason}"}}"#);
+    let event = NewEvent {
+        policy_revision_id: Some(policy_revision_id),
+        ..NewEvent::by_operator("policy_revoked", operator_id, payload)
+    };
+    append_next(conn, run_id, &event).await
 }
 
 /// The attempt launched under the policy whose worker may still run and whose

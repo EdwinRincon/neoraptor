@@ -92,6 +92,13 @@ yet: the broker and cancellation do not exist. The event must name its attempt.
 | `outcome` | `not_started`, `completed`, `interrupted`, or `unknown` |
 | `reason` | Present only for `not_started`: `denied`, `cancelled`, or `launch_failed` |
 
+### Preparation payloads
+
+**Implemented** in [`approval.rs`](../crates/db/src/approval.rs), schema version 1.
+`request_proposed` names its request and the operator who proposed it, and has no fields.
+`approval_recorded` names its request and policy revision and has one field,
+`approval_id`.
+
 ### Stop payloads
 
 **Implemented** in [`stop.rs`](../crates/db/src/stop.rs), schema version 1.

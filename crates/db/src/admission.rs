@@ -1,13 +1,14 @@
 //! Admission and start idempotency (docs/m1-protocol.md).
 
-use crate::authorization::{Denial, Evaluation, authorize};
+use crate::authorization::{Denial, Evaluation, StartIdentity, authorize};
 use crate::events::{NewEvent, append_next};
 use crate::locks::{LockClass, lock};
+use crate::runs::run_eligibility;
 use crate::transaction::{commit, lock_active_operator};
 use neoraptor::capture::CaptureAccounting;
 use neoraptor::domain::{
     AdmissionOutcome, AdmissionRejection, AuthorizationDenial, CaptureBudget, ExecutionSlotState,
-    RunEligibility, decide_admission,
+    decide_admission,
 };
 use sqlx::{PgConnection, PgPool};
 use std::time::SystemTime;
@@ -122,7 +123,12 @@ pub async fn start_run(
     lock(&mut tx, LockClass::RunAppend, Some(request.run_id)).await?;
     // Read the clock only after the last lock: a policy may expire during any
     // wait before this point.
-    let evaluation = authorize(&mut tx, request, clock()).await?;
+    let start = StartIdentity {
+        run_id: request.run_id,
+        request_id: request.request_id,
+        approval_id: request.approval_id,
+    };
+    let evaluation = authorize(&mut tx, &start, clock()).await?;
     if let Err(denial) = evaluation.verdict {
         if !denial_recorded(&mut tx, request, denial).await? {
             record_decision(&mut tx, request, &evaluation, None).await?;
@@ -133,7 +139,9 @@ pub async fn start_run(
     let policy_id = evaluation.policy_id;
 
     let budget = capture_budget(&mut tx, request.run_id).await?;
-    let eligibility = run_eligibility(&mut tx, request.run_id).await?;
+    let eligibility = run_eligibility(&mut tx, request.run_id)
+        .await?
+        .ok_or(StartError::Inconsistent)?;
     let slot = slot_state(&mut tx).await?;
 
     let result = match decide_admission(eligibility, slot, budget) {
@@ -209,26 +217,6 @@ async fn capture_budget(
     CaptureAccounting::from_stored(bytes(limit)?, bytes(reserved)?, bytes(retained)?)
         .map(|accounting| accounting.budget())
         .map_err(|_| StartError::Inconsistent)
-}
-
-/// A run is eligible while it is `Created` (not aborted) and has no attempt.
-async fn run_eligibility(
-    conn: &mut PgConnection,
-    run_id: Uuid,
-) -> Result<RunEligibility, StartError> {
-    let eligible: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS (SELECT 1 FROM neoraptor.execution_attempts WHERE run_id = $1) \
-            AND NOT EXISTS (SELECT 1 FROM neoraptor.run_events \
-                            WHERE run_id = $1 AND kind = 'run_aborted')",
-    )
-    .bind(run_id)
-    .fetch_one(conn)
-    .await?;
-    Ok(if eligible {
-        RunEligibility::Eligible
-    } else {
-        RunEligibility::NotEligible
-    })
 }
 
 async fn slot_state(conn: &mut PgConnection) -> Result<ExecutionSlotState, StartError> {

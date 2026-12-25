@@ -1,11 +1,46 @@
 //! Loads an approved request from storage and lets the domain decide whether
 //! it is authorized. No authorization rule lives in SQL.
 
-use crate::admission::{StartError, StartRequest};
+use crate::admission::StartError;
+use crate::limits::StoredLimits;
 use neoraptor::domain::*;
 use sqlx::PgConnection;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+/// The approved request to evaluate.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StartIdentity {
+    pub run_id: Uuid,
+    pub request_id: Uuid,
+    pub approval_id: Uuid,
+}
+
+/// Why no evaluation was completed.
+#[derive(Debug)]
+pub(crate) enum EvaluationError {
+    /// No such approval of this request in this run.
+    NotFound,
+    /// Stored state is missing or unreadable.
+    Inconsistent,
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for EvaluationError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl From<EvaluationError> for StartError {
+    fn from(error: EvaluationError) -> Self {
+        match error {
+            EvaluationError::NotFound => Self::NotFound,
+            EvaluationError::Inconsistent => Self::Inconsistent,
+            EvaluationError::Database(e) => Self::Database(e),
+        }
+    }
+}
 
 /// A completed evaluation of one stored policy revision.
 #[derive(Debug)]
@@ -18,11 +53,15 @@ pub(crate) struct Evaluation {
     pub verdict: Result<(), Denial>,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Denial {
+/// Why an approved request may not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
     Revoked,
+    /// The approval's policy revision is not the run's highest revision.
     PolicySuperseded,
+    /// A newer configuration of the approved fixture exists.
     FixtureConfigSuperseded,
+    /// A newer execution configuration exists.
     ExecutionConfigSuperseded,
     Domain(AuthorizationDenial),
 }
@@ -68,16 +107,12 @@ impl From<Denial> for StartError {
 /// error means no evaluation was completed; it is never a denial.
 pub(crate) async fn authorize(
     conn: &mut PgConnection,
-    request: &StartRequest<'_>,
+    request: &StartIdentity,
     now: SystemTime,
-) -> Result<Evaluation, StartError> {
+) -> Result<Evaluation, EvaluationError> {
     // The stored time is the time evaluated: both have microsecond precision,
     // which is also the precision of the policy's validity bounds.
-    let evaluated_at_us = now
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_micros()).ok())
-        .ok_or(StartError::Inconsistent)?;
+    let evaluated_at_us = unix_micros(now).ok_or(EvaluationError::Inconsistent)?;
     let evaluated_at = timestamp(evaluated_at_us)?;
 
     let (policy_id, fixture_id, execution_id, approver, approved_limits_id): (
@@ -96,7 +131,7 @@ pub(crate) async fn authorize(
     .bind(request.request_id)
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or(StartError::NotFound)?;
+    .ok_or(EvaluationError::NotFound)?;
     let evaluation = |verdict| Evaluation {
         policy_id,
         fixture_config_id: fixture_id,
@@ -129,7 +164,7 @@ pub(crate) async fn authorize(
     .fetch_one(&mut *conn)
     .await?;
     let fixture_config = FixtureConfigRevision::try_new(domain_id(fixture_id), fixture_key)
-        .map_err(|_| StartError::Inconsistent)?;
+        .map_err(|_| EvaluationError::Inconsistent)?;
     let execution_limits_id: Uuid = sqlx::query_scalar(
         "SELECT resource_limits_id FROM neoraptor.execution_config_revisions WHERE id = $1",
     )
@@ -182,7 +217,7 @@ async fn superseded(
     conn: &mut PgConnection,
     run_id: Uuid,
     policy_id: Uuid,
-) -> Result<Option<Denial>, StartError> {
+) -> Result<Option<Denial>, EvaluationError> {
     let (policy, fixture_config, execution_config): (bool, bool, bool) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM neoraptor.scope_policies n \
                         WHERE n.run_id = p.run_id AND n.revision > p.revision), \
@@ -199,7 +234,7 @@ async fn superseded(
     .bind(run_id)
     .fetch_optional(conn)
     .await?
-    .ok_or(StartError::Inconsistent)?;
+    .ok_or(EvaluationError::Inconsistent)?;
     Ok(if policy {
         Some(Denial::PolicySuperseded)
     } else if fixture_config {
@@ -217,8 +252,8 @@ fn domain_id<T: From<[u8; 16]>>(id: Uuid) -> T {
 
 async fn load_probe_request(
     conn: &mut PgConnection,
-    request: &StartRequest<'_>,
-) -> Result<ProbeRequest, StartError> {
+    request: &StartIdentity,
+) -> Result<ProbeRequest, EvaluationError> {
     let (version, fixture_key, method, fixed_path): (i32, String, String, String) = sqlx::query_as(
         "SELECT schema_version, fixture_key, method, fixed_path \
              FROM neoraptor.probe_requests WHERE id = $1 AND run_id = $2",
@@ -230,19 +265,19 @@ async fn load_probe_request(
     ProbeRequest::try_new(
         domain_id(request.request_id),
         domain_id(request.run_id),
-        u32::try_from(version).map_err(|_| StartError::Inconsistent)?,
+        u32::try_from(version).map_err(|_| EvaluationError::Inconsistent)?,
         fixture_key,
         &method,
         &fixed_path,
     )
-    .map_err(|_| StartError::Inconsistent)
+    .map_err(|_| EvaluationError::Inconsistent)
 }
 
 async fn load_policy(
     conn: &mut PgConnection,
     run_id: Uuid,
     policy_id: Uuid,
-) -> Result<ScopePolicy, StartError> {
+) -> Result<ScopePolicy, EvaluationError> {
     let (fixture_id, execution_id, limits_id, from_us, until_us): (Uuid, Uuid, Uuid, i64, i64) =
         sqlx::query_as(
             "SELECT fixture_config_revision_id, execution_config_revision_id, resource_limits_id, \
@@ -264,40 +299,24 @@ async fn load_policy(
         timestamp(until_us)?,
         limits,
     )
-    .map_err(|_| StartError::Inconsistent)
+    .map_err(|_| EvaluationError::Inconsistent)
 }
 
-fn timestamp(micros: i64) -> Result<SystemTime, StartError> {
-    let micros = u64::try_from(micros).map_err(|_| StartError::Inconsistent)?;
+async fn load_limits(conn: &mut PgConnection, id: Uuid) -> Result<ResourceLimits, EvaluationError> {
+    StoredLimits::load(conn, id)
+        .await?
+        .validate()
+        .map_err(|_| EvaluationError::Inconsistent)
+}
+
+/// Microseconds since the Unix epoch, the precision that the database stores.
+/// `None` for an earlier time or one too late to represent.
+pub(crate) fn unix_micros(time: SystemTime) -> Option<i64> {
+    let elapsed = time.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(elapsed.as_micros()).ok()
+}
+
+fn timestamp(micros: i64) -> Result<SystemTime, EvaluationError> {
+    let micros = u64::try_from(micros).map_err(|_| EvaluationError::Inconsistent)?;
     Ok(UNIX_EPOCH + Duration::from_micros(micros))
-}
-
-/// The `resource_limits` columns, in the order `load_limits` selects them.
-type LimitColumns = (i64, i64, i64, i64, i64, i64, i32, i32, i64);
-
-async fn load_limits(conn: &mut PgConnection, id: Uuid) -> Result<ResourceLimits, StartError> {
-    let (runtime, connect, header, artifact, run, memory, cpu, processes, temp): LimitColumns =
-        sqlx::query_as(
-            "SELECT execution_runtime_ms, connect_timeout_ms, response_header_bytes, \
-                    artifact_capture_bytes, run_capture_bytes, worker_memory_bytes, \
-                    worker_cpu_cores, worker_processes, writable_temp_bytes \
-             FROM neoraptor.resource_limits WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_one(conn)
-        .await?;
-    let number = |v: i64| u64::try_from(v).map_err(|_| StartError::Inconsistent);
-    let small = |v: i32| u32::try_from(v).map_err(|_| StartError::Inconsistent);
-    ResourceLimits::try_new(ResourceLimitsInput {
-        execution_runtime: Duration::from_millis(number(runtime)?),
-        connect_timeout: Duration::from_millis(number(connect)?),
-        response_header_bytes: number(header)?,
-        artifact_capture_bytes: number(artifact)?,
-        run_capture_bytes: number(run)?,
-        worker_memory_bytes: number(memory)?,
-        worker_cpu_cores: small(cpu)?,
-        worker_processes: small(processes)?,
-        writable_temp_bytes: number(temp)?,
-    })
-    .map_err(|_| StartError::Inconsistent)
 }

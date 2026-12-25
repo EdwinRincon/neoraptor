@@ -406,6 +406,39 @@ The database refuses to commit a run without its accounting and first event, wha
 code writes it, and `run_created` can only be a run's first event. After a lost
 acknowledgement, return `Indeterminate` and retry the same request.
 
+#### Preparing a start
+
+**Implemented** in [`policy.rs`](../crates/db/src/policy.rs) and
+[`approval.rs`](../crates/db/src/approval.rs) as three commands, which run as the control
+role. Each requires an active operator, under the same class 0 lock as
+[admission](#admission-and-start-idempotency), and a run that is `Created` and has no
+attempt. The caller supplies the ID of the new record, which identifies the request on a
+retry: an identical one succeeds and writes nothing, even after the run ended, and any
+difference is `Conflict`. After a lost acknowledgement, return `Indeterminate` and retry
+the same request.
+
+**`create_policy`** takes the run authorization and run append locks and stores the run's
+next policy revision, numbered `max + 1`.
+
+- The caller gives the fixture key, the validity window, and the limits. The policy names
+  the [current](#current-revisions) configurations; the caller cannot choose others.
+- The limits must fit the current execution configuration.
+- The same commit revokes the previous revision, if it is not revoked yet, with reason
+  `superseded_by_new_revision`. The run has no attempt, so this never cancels work.
+
+**`propose_request`** takes the run append lock and stores the request with
+`request_proposed`. It does not check the fixture key against a policy; approval does.
+
+**`approve_request`** takes the run authorization and run append locks and stores the
+approval with `approval_recorded`.
+
+- It names one request and one policy revision. Both are immutable, so their IDs fix
+  everything the operator was shown. The configurations and limits are copied from the
+  policy; narrower limits need a new policy revision.
+- It then runs the evaluation that admission runs, in the same transaction, and stores
+  nothing if a start would be denied. The one exception is a policy that is not valid yet,
+  which can be approved in advance. A refused approval is not recorded.
+
 #### Admission and start idempotency
 
 The decisions behind this section are in
@@ -560,13 +593,6 @@ A new configuration takes no lock. It applies to every check that reads it after
 commits and does not cancel a launch that is already authorized; revoke the policy to
 do that.
 
-**Creating a policy revision (Proposed).** No command exists yet. When it is written:
-
-- a new revision is numbered `max + 1` for its run;
-- the same transaction revokes the previous revision with reason
-  `superseded_by_new_revision`, and the whole transaction fails if that
-  revocation cannot be written.
-
 #### Authoritative execution outcomes
 
 Execution outcomes are authoritative attempt facts in the ordered event
@@ -601,7 +627,7 @@ cancellation was requested, the same commit appends `cancellation_requested`, so
 cannot separate the two. Stopping the worker is the broker's task (`Proposed`). Any
 revision can be revoked, including one that expired or whose run ended. The caller gives
 the reason `operator_requested` or `security_concern`; `superseded_by_new_revision` is
-reserved for [creating a policy revision](#current-revisions).
+reserved for [creating a policy revision](#preparing-a-start).
 
 **`abort_run`** ends a run by appending `run_aborted`. It takes the run append lock,
 [replays](#replay) the run, and appends only if replay accepts the abort: the run is

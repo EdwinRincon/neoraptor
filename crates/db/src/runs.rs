@@ -3,6 +3,7 @@
 use crate::events::{NewEvent, insert_event};
 use crate::locks::{LockClass, lock};
 use crate::transaction::{commit, lock_active_operator};
+use neoraptor::domain::RunEligibility;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -95,6 +96,30 @@ pub async fn create_run(pool: &PgPool, request: &CreateRun) -> Result<(), Create
     insert_event(&mut tx, request.run_id, 1, &run_created(request, &ceiling)).await?;
 
     commit(tx, CreateRunError::Database, CreateRunError::Indeterminate).await
+}
+
+/// Whether the run can still start: it is `Created` (not aborted) and has no
+/// attempt. `None` if it does not exist. Hold the run append lock.
+pub(crate) async fn run_eligibility(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+) -> Result<Option<RunEligibility>, sqlx::Error> {
+    let eligible: Option<bool> = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM neoraptor.execution_attempts WHERE run_id = r.id) \
+            AND NOT EXISTS (SELECT 1 FROM neoraptor.run_events \
+                            WHERE run_id = r.id AND kind = 'run_aborted') \
+         FROM neoraptor.runs r WHERE r.id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(eligible.map(|eligible| {
+        if eligible {
+            RunEligibility::Eligible
+        } else {
+            RunEligibility::NotEligible
+        }
+    }))
 }
 
 async fn require_deployment_identity(

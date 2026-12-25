@@ -49,6 +49,8 @@ authorization.
 - Run creation, refusing a tenant or engagement that is not the deployment's. The
   database refuses a run without its capture accounting and `run_created` event
   ([protocol](../m1-protocol.md#run-creation)).
+- [Preparing a start](../m1-protocol.md#preparing-a-start): creating a policy revision,
+  proposing a request, and approving it. An approval that could not start is refused.
 - Per-run event append (ADR-009).
 - Admission with start idempotency (ADR-011), including checks for an active operator
   and for [current](../m1-protocol.md#current-revisions) policy and configurations.
@@ -73,7 +75,7 @@ sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 280 passed, 0 failed: 73 domain, 206 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 296 passed, 0 failed: 73 domain, 222 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into three commands run at once. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -91,7 +93,7 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-Policy, request, and approval commands, API and authentication, broker, worker, network
+Commands that record a configuration, API and authentication, broker, worker, network
 enforcement, and client.
 
 ## Open items
@@ -126,5 +128,5 @@ event.
 
 ## Next eligible task
 
-The operator commands that prepare work: creating a policy revision, proposing a request,
-and approving it. Tests insert these rows directly today.
+The commands that record a fixture or execution configuration revision: the last records
+the control service must write before a start that only tests insert today.

@@ -3,10 +3,13 @@
 //! for the design this crate implements.
 
 pub mod admission;
+pub mod approval;
 mod authorization;
 pub mod events;
 pub mod evidence;
+mod limits;
 mod locks;
+pub mod policy;
 pub mod recovery;
 pub mod replay;
 pub mod runs;
