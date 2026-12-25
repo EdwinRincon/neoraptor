@@ -299,12 +299,24 @@ pub async fn finalize_capture(
     {
         return Err(CaptureError::LengthMismatch);
     }
+    let finalized = finalize_staging(&mut tx, request, &artifact).await?;
+    commit(tx).await?;
+    Ok(finalized)
+}
 
+/// Settles the reservation of a staging artifact and records it as finalized. Hold
+/// the run capture lock and the artifact's row.
+pub(crate) async fn finalize_staging(
+    conn: &mut PgConnection,
+    request: &FinalizeCapture,
+    artifact: &StoredArtifact,
+) -> Result<Finalized, CaptureError> {
+    let (completeness, reason) = request.completeness.codes();
     let retained_bytes = from_stored(artifact.retained_bytes)?;
-    let mut accounting = load_accounting(&mut tx, request.run_id).await?;
+    let mut accounting = load_accounting(conn, request.run_id).await?;
     let reservation = CaptureReservation::from_stored(from_stored(artifact.reserved_bytes)?);
     accounting.settle(reservation, retained_bytes)?;
-    store_accounting(&mut tx, request.run_id, &accounting).await?;
+    store_accounting(conn, request.run_id, &accounting).await?;
 
     // A trigger computes the digest from the stored chunks.
     let digest: String = sqlx::query_scalar(
@@ -318,10 +330,9 @@ pub async fn finalize_capture(
     .bind(request.artifact_id)
     .bind(completeness)
     .bind(reason)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
-    record_finalized(&mut tx, request, &artifact, &digest).await?;
-    commit(tx).await?;
+    record_finalized(conn, request, artifact, &digest).await?;
     Ok(Finalized {
         retained_bytes,
         digest,
@@ -369,18 +380,37 @@ pub async fn record_unavailable(pool: &PgPool, request: &Unavailable) -> Result<
         return Err(CaptureError::ArtifactExists);
     }
 
-    lock(&mut tx, LockClass::RunAppend, Some(request.run_id)).await?;
+    observe_unavailable(
+        &mut tx,
+        request.run_id,
+        request.attempt_id,
+        request_id,
+        request.reason,
+    )
+    .await?;
+    commit(tx).await
+}
+
+/// Records an attempt that has no observation as unavailable. Hold the run capture
+/// lock.
+pub(crate) async fn observe_unavailable(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+    attempt_id: Uuid,
+    request_id: Uuid,
+    reason: CaptureReasonCode,
+) -> Result<(), sqlx::Error> {
+    lock(conn, LockClass::RunAppend, Some(run_id)).await?;
     let observation = Observation {
-        run_id: request.run_id,
-        attempt_id: request.attempt_id,
+        run_id,
+        attempt_id,
         request_id,
         availability: "unavailable",
-        reason: Some(reason),
+        reason: Some(reason_code(reason)),
         artifact_id: None,
     };
-    let sequence = current_revision(&mut tx, request.run_id).await? + 1;
-    record_observation(&mut tx, &observation, sequence).await?;
-    commit(tx).await
+    let sequence = current_revision(conn, run_id).await? + 1;
+    record_observation(conn, &observation, sequence).await
 }
 
 /// The declared length as stored, once every field is within its limits.
@@ -456,7 +486,7 @@ async fn approved_capture(
 }
 
 #[derive(sqlx::FromRow)]
-struct StoredArtifact {
+pub(crate) struct StoredArtifact {
     attempt_id: Uuid,
     request_id: Uuid,
     finalized: bool,
@@ -471,7 +501,7 @@ struct StoredArtifact {
 }
 
 /// Reads the artifact and locks its row. Hold the run capture lock.
-async fn load_artifact(
+pub(crate) async fn load_artifact(
     conn: &mut PgConnection,
     run_id: Uuid,
     artifact_id: Uuid,
@@ -492,7 +522,10 @@ async fn load_artifact(
     .ok_or(CaptureError::NotFound)
 }
 
-async fn capture_closed(conn: &mut PgConnection, run_id: Uuid) -> Result<bool, sqlx::Error> {
+pub(crate) async fn capture_closed(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM neoraptor.run_events \
                         WHERE run_id = $1 AND kind = 'capture_closed_unverified')",
@@ -684,7 +717,7 @@ fn to_stored(value: u64) -> Result<i64, CaptureError> {
     i64::try_from(value).map_err(|_| CaptureError::Inconsistent)
 }
 
-async fn commit(tx: Transaction<'_, Postgres>) -> Result<(), CaptureError> {
+pub(crate) async fn commit(tx: Transaction<'_, Postgres>) -> Result<(), CaptureError> {
     tx.commit().await.map_err(|e| {
         if commit_was_refused(&e) {
             CaptureError::Database(e)

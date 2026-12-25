@@ -228,8 +228,7 @@ untrusted worker output). Each gets only the grants in the table below.
 **Append-only tables.** No role has `UPDATE` or `DELETE` on `run_events`,
 `scope_policies`, `probe_requests`, `approvals`, `policy_revocations`,
 `fixture_config_revisions`, `execution_config_revisions`, `resource_limits`,
-`start_idempotency`, `broker_instances`, `attempt_observations`, `artifact_event_links`, or
-`artifact_cleanup_log`.
+`start_idempotency`, `broker_instances`, `attempt_observations`, or `artifact_event_links`.
 
 **Actor binding.** A `SECURITY INVOKER` trigger limits which `actor` each role may
 assert on `run_events`: control may write `operator` and `control_service`, broker
@@ -245,20 +244,10 @@ once and never inserted by a service.
 **Operators.** Deployment tooling creates the operator row under a separate
 administrative role. No service role can insert or update `operators`.
 
-**Audited cleanup.** Ingestion alone may delete, and only staging data in
-`evidence_artifacts` and `artifact_chunks`. Triggers reject deleting anything
-finalized. The commit is rejected unless the same transaction adds an
-`artifact_cleanup_log` row for that run, artifact, and table. Write one row per
-`DELETE` statement:
-
-- `abandoned_staging` deletes the chunks and then the artifact, so it writes two
-  log rows.
-- `orphaned_chunk` deletes chunks that fail recovery verification while their
-  staging artifact survives, so it writes one.
-
-The log's `artifact_id` is deliberately not a foreign key; a constraint would
-block the deletion or delete the audit row with it. The trigger does not check
-`deleted_row_count`.
+**No deletion.** No role can delete anything. Recovery finalizes interrupted evidence
+instead, so ingestion, which handles untrusted bytes, never needs to. Deleting evidence
+after its [retention period](adr/ADR-025-run-learning-and-data-retention.md#6-retention)
+needs its own role and design.
 
 **Finalization.** The database refuses to finalize an artifact whose chunks are
 missing or do not add up to `retained_bytes`, and refuses the commit unless the event,
@@ -275,7 +264,7 @@ parent artifact, so they cannot race finalization.
 | `runs` | SELECT, INSERT | SELECT | SELECT |
 | `scope_policies` | SELECT, INSERT | SELECT | — |
 | `probe_requests` | SELECT, INSERT | SELECT | — |
-| `approvals` | SELECT, INSERT | SELECT | SELECT³ |
+| `approvals` | SELECT, INSERT | SELECT | SELECT² |
 | `policy_revocations` | SELECT, INSERT | SELECT | — |
 | `execution_attempts` | SELECT, INSERT | SELECT | SELECT |
 | `start_idempotency` | SELECT, INSERT | — | — |
@@ -285,16 +274,13 @@ parent artifact, so they cannot race finalization.
 | `run_events` | SELECT, INSERT¹ | SELECT, INSERT¹ | SELECT, INSERT¹ |
 | `run_projections` | SELECT, INSERT, UPDATE | — | — |
 | `run_capture_accounting` | SELECT, INSERT | — | SELECT, UPDATE |
-| `evidence_artifacts` | SELECT | — | SELECT, INSERT, UPDATE, DELETE² |
+| `evidence_artifacts` | SELECT | — | SELECT, INSERT, UPDATE |
 | `attempt_observations` | SELECT | — | SELECT, INSERT |
-| `artifact_chunks` | SELECT | — | SELECT, INSERT, DELETE² |
+| `artifact_chunks` | SELECT | — | SELECT, INSERT |
 | `artifact_event_links` | SELECT | — | SELECT, INSERT |
-| `artifact_cleanup_log` | SELECT | — | SELECT, INSERT |
 
 ¹ Constrained per role to its own `actor_kind` values, above.
-² Bounded by the finalized-row trigger; each `DELETE` statement is paired
-with its own `artifact_cleanup_log` insert in the same transaction, above.
-³ Only `id`, `run_id`, and `resource_limits_id`, to find the approved capture limits.
+² Only `id`, `run_id`, and `resource_limits_id`, to find the approved capture limits.
 
 **Residual risk: grants are table-wide.** The database does not stop a correctly
 authenticated broker from updating another attempt's claim. Every statement that
@@ -661,7 +647,7 @@ ingestion role. Every step takes the run capture lock first. The event payloads 
    execution outcome, and is unreachable in M1, which allows one attempt per run.
 2. **Append.** Store chunks of 1 byte to 16 KiB, numbered from zero without gaps, each in
    its own transaction. A trigger adds each chunk to the artifact's `retained_bytes`, so
-   the limit holds during staging too. Deleting a chunk does not lower the total.
+   the limit holds during staging too.
    A chunk that does not fit is refused whole; the caller may store the part that fits
    and then finalizes as `Incomplete(cap_exceeded)`. A stream that ends exactly at its
    limit may be complete; only additional data establishes excess.
@@ -679,39 +665,37 @@ result; different content under the same identity is a conflict.
 Bound all cleanup after failure or termination; detecting excess must not require
 unbounded lookahead, buffering, or draining.
 
-### Recovery and cleanup accounting
+### Recovery and capture accounting
 
-A staging artifact is abandoned only after its capture owner is confirmed
-stopped or absent and no writer can resume it; age alone does not establish
-abandonment. Until then, do not clean staging data, release its reservation, or
-release the slot.
+**Implemented** as `recover_capture` in [`recovery.rs`](../crates/db/src/recovery.rs),
+which runs as the ingestion role. Nothing calls it yet. Ingestion must run it for each
+unsettled run when it starts, before it accepts output: it ends a capture still in
+progress as incomplete.
 
-On recovery, verify chunk ordering, lengths, retained-byte count, and reservation. If
-they hold, finalize the staging artifact as `Incomplete(reason)`. Otherwise do not expose
-it as evidence. Recovery that deletes chunks must also correct the artifact's
-`retained_bytes`. Then compare the accounting row with the artifact records:
-`reserved_bytes` equals the reservations held by staging artifacts,
-`retained_bytes` equals the retained bytes of finalized artifacts, counters are
-nonnegative, and `reserved_bytes + retained_bytes <= capture_limit`. If every
-artifact and reservation is independently verifiable, reconcile the counters in
-a serialized transaction and append an `accounting_reconciliation_recorded`
-event with actor, evidence references, prior and reconciled counters, and affected
-artifact/attempt references (never artifact bytes). Accepted events and
-finalized artifacts are never silently rewritten or deleted. Replay is not
-reconciliation (see the replay rule).
+It takes the run capture lock and, in one transaction:
 
-If accounting disagrees and the evidence cannot establish safe totals, do not
-expose or finalize unverifiable staging data, create reservations, release the
-slot, or re-enable dispatch. Surface the inconsistency, and keep capture and
-dispatch disabled until the state is consistent or an operator closes the run's
-capture. Orphaned chunks without a trustworthy artifact/accounting
-association are not automatically deleted.
+1. Refuses unless every launched attempt has a `worker_stopped` event.
+2. Verifies the evidence: chunks numbered without gaps that add up to each artifact's
+   `retained_bytes`, the digest of each finalized artifact, and a total within
+   `capture_limit`. If anything fails, it writes nothing and reports the reason. The
+   evidence stays hidden, and the slot and dispatch stay blocked, until an operator
+   closes the run's capture.
+3. Compares the run's counters with the verified artifacts. `reserved_bytes` must equal
+   the reservations of staging artifacts and `retained_bytes` the bytes of finalized
+   ones. If not, it replaces them and appends `accounting_reconciliation_recorded`.
+4. Gives each launched attempt without an observation one: its staging artifact is
+   finalized as `Incomplete(recovery_interrupted)`, or it becomes
+   `Unavailable(recovery_interrupted)` if no response arrived.
+
+Finalizing also stops a late writer, whose next chunk is refused. Recovery never deletes
+or rewrites accepted events or finalized artifacts, and repeating it writes nothing.
+Its cost grows with the bytes the run retains, which `capture_limit` bounds. Replay is
+not recovery (see the replay rule).
 
 #### Closing a run's capture
 
-**Partly implemented.** The database enforces who may close a run's capture, that it
-happens once, and that nothing is captured afterwards. The operator command and the
-conditions it checks are `Proposed`. Decided in
+**Implemented** as `close_capture` in [`recovery.rs`](../crates/db/src/recovery.rs),
+which runs as the control role. No API calls it yet. Decided in
 [ADR-023](adr/ADR-023-event-ownership-and-scoped-reconciliation.md#closing-a-runs-capture).
 Nobody can correct counters whose true values are unknown, so an operator may only
 stop that run from capturing anything more.
@@ -721,14 +705,14 @@ The control service appends one `capture_closed_unverified` event, with
 status, run capture, and run append locks, and is refused unless:
 
 - the operator is active;
-- the broker has recorded the worker stopped or absent, and no capture owner can
-  resume;
-- recovery has found an accounting mismatch that it could not reconcile;
+- every launched attempt has a `worker_stopped` event;
+- the evidence fails the same verification that recovery uses, repeated here instead of
+  trusting an earlier report;
 - the run has no earlier `capture_closed_unverified` event (a unique index enforces
   this).
 
-The payload holds the counters as found, the totals recomputed from artifact records,
-the affected artifact IDs, and a reason code. It holds no artifact bytes.
+The payload is in the [domain model](domain-model.md#evidence-payloads). A repeat by the
+same operator succeeds and writes nothing; another operator is told it is closed.
 
 After it commits:
 
@@ -739,18 +723,12 @@ After it commits:
   recovery no longer compares or changes its accounting.
 - **Evidence stays honest.** Unverifiable staging is never shown as evidence.
   Finalized artifacts keep their digests and stay readable. If the attempt has no
-  observation, ingestion records `Unavailable(reason)` without changing a counter.
+  observation, recovery records `Unavailable(integrity_failure)` without changing a
+  counter.
 - **The slot can be released.** The accounting and the reservation count as resolved.
   Every other [slot release](#broker-transition-contract) condition still applies.
 - **Nothing else changes.** The event sets no execution outcome or run state, and does
   not permit another attempt.
-
-Remove abandoned staging chunks only in bounded cleanup transactions. Each
-successful one atomically records an `artifact_cleanup_reconciliation_recorded`
-event with actor and evidence references, affected run/attempt/artifact identifiers, the reason,
-verified chunk and byte counts removed, reservation released, and the cleanup
-result (no artifact bytes). An interrupted cleanup leaves its accounting and
-audit transaction wholly committed or wholly rolled back.
 
 Artifact bytes never go in event JSON. The digest covers retained
 application-level bytes and is not proof of provenance if a privileged actor can
@@ -764,9 +742,8 @@ temporary storage, orphans, and finalization headroom; neither capture caps nor
 `max_wal_size` bounds total disk use. The initial low-space stop is `max(2 GiB, 10% of
 configured usable volume capacity)`, a provisional admission threshold, not a
 storage guarantee; it must be positive and below usable capacity or execution
-readiness stays disabled. At or below it, stop new admission, initiate bounded
-cancellation of active work, and perform bounded staging cleanup. Never
-automatically delete finalized evidence; require operator inspection and
+readiness stays disabled. At or below it, stop new admission, and initiate bounded
+cancellation of active work. Never automatically delete evidence; require operator inspection and
 explicit reconciliation before re-enabling execution.
 
 ## Initial engineering defaults
@@ -833,7 +810,7 @@ established.
 | Run capture accounting disagrees with artifacts | Counters, staging, or finalized records disagree | None authorized | Stop new reservations; do not expose unverifiable staging; reconcile verified totals with an attributed event; otherwise an operator may [close the run's capture](#closing-a-runs-capture) | No until consistent or closed; slot not released while unresolved |
 | Capture cap exceeded | Retained bytes up to cap | Request may have completed or been interrupted | Retain no excess; mark incomplete; terminate and clean stream boundedly | After worker stop and cleanup |
 | Policy expiry/revocation | Approval/revocation and authorization-ordering facts as committed | Effects before cancellation may exist | Before launch deny; after authorization cancel and stop boundedly | Only after current policy and slot are valid |
-| Artifact finalization interrupted | Staging chunks; no finalization link unless the final transaction committed | Outcome independent | Verify chunks, count, reservation, digest; atomically finalize verified bytes as incomplete(reason); clean orphans boundedly | After artifact and attempt reconciliation |
+| Artifact finalization interrupted | Staging chunks; no finalization link unless the final transaction committed | Outcome independent | Verify chunks, count, reservation, digest; atomically finalize verified bytes as incomplete(reason) | After artifact and attempt reconciliation |
 | Worker stop/inspection failure | Stop request; no confirmed stop | Worker may still be active | Retain slot; bounded stop/inspection; surface unresolved cleanup | No |
 | Worker stopped but outcome unknown | Trusted stop/absence evidence; outcome unknown | Prior effects uncertain; no worker remains | Preserve unknown outcome; release only after cleanup and a durable slot transaction | A new run, if other checks pass |
 | Startup orphan or prior broker remains | Persisted slot/ownership plus host state | A worker may be active | Keep dispatch disabled; confirm old broker absent; inspect ownership; stop/reconcile; manual review of unowned ambiguous containers | No until resolved |

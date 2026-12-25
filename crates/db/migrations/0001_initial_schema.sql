@@ -65,8 +65,6 @@ CREATE TYPE neoraptor.capture_reason_code AS ENUM (
 CREATE TYPE neoraptor.policy_revocation_reason AS ENUM (
   'operator_requested', 'superseded_by_new_revision', 'security_concern'
 );
--- Matches the two cleanup cases in docs/m1-protocol.md.
-CREATE TYPE neoraptor.artifact_cleanup_reason AS ENUM ('abandoned_staging', 'orphaned_chunk');
 CREATE TYPE neoraptor.event_kind AS ENUM (
   'run_created', 'request_proposed', 'policy_evaluated', 'start_busy',
   'approval_recorded', 'policy_revoked', 'attempt_prepared', 'dispatch_intent',
@@ -75,7 +73,7 @@ CREATE TYPE neoraptor.event_kind AS ENUM (
   'cancellation_requested', 'worker_stopped', 'launch_failed',
   'attempt_outcome_recorded', 'run_aborted', 'capture_closed_unverified',
   'execution_reconciliation_recorded', 'accounting_reconciliation_recorded',
-  'artifact_cleanup_reconciliation_recorded', 'artifact_finalized'
+  'artifact_finalized'
 );
 
 -- ============================================================
@@ -327,8 +325,7 @@ CREATE TABLE neoraptor.run_events (
   -- Kinds about captured bytes and their accounting: only ingestion.
   CONSTRAINT run_events_worker_report_owned_kinds CHECK (
     kind NOT IN ('artifact_finalized', 'observation_recorded',
-                 'accounting_reconciliation_recorded',
-                 'artifact_cleanup_reconciliation_recorded')
+                 'accounting_reconciliation_recorded')
     OR actor = 'worker_report'
   ),
   -- Execution reconciliation is never written by the role that processes
@@ -341,8 +338,7 @@ CREATE TABLE neoraptor.run_events (
   CONSTRAINT run_events_worker_report_kinds CHECK (
     actor <> 'worker_report'
     OR kind IN ('artifact_finalized', 'observation_recorded',
-                'accounting_reconciliation_recorded',
-                'artifact_cleanup_reconciliation_recorded')
+                'accounting_reconciliation_recorded')
   ),
   -- Recorded authorization decisions (docs/adr/ADR-024). coalesce: a missing
   -- field makes the expression NULL, which a CHECK would otherwise accept.
@@ -471,23 +467,6 @@ CREATE TABLE neoraptor.artifact_event_links (
   CHECK (link_kind = 'artifact_finalized')
 );
 CREATE INDEX idx_artifact_event_link_event ON neoraptor.artifact_event_links (run_id, event_id);
-
-CREATE TABLE neoraptor.artifact_cleanup_log (
-  id                UUID PRIMARY KEY,
-  run_id            UUID NOT NULL REFERENCES neoraptor.runs (id),
-  -- Deliberately not a foreign key to evidence_artifacts or artifact_chunks:
-  -- see docs/m1-protocol.md's "one bounded DELETE" section.
-  artifact_id       UUID NOT NULL,
-  table_name        TEXT NOT NULL,
-  deleted_row_count INTEGER NOT NULL,
-  reason_code       neoraptor.artifact_cleanup_reason NOT NULL,
-  deleted_at        TIMESTAMPTZ NOT NULL,
-  -- Writing transaction, set by trigger; pairs the row with its DELETE.
-  xact_id           xid8 NOT NULL,
-  CHECK (table_name IN ('evidence_artifacts', 'artifact_chunks')),
-  CHECK (deleted_row_count > 0)
-);
-CREATE INDEX idx_cleanup_log_artifact ON neoraptor.artifact_cleanup_log (run_id, artifact_id);
 
 -- ============================================================
 -- Composite foreign keys (mirrors schema.dbml's bottom Ref: block)
@@ -634,9 +613,8 @@ BEGIN
 END;
 $$;
 
--- DELETE stays possible, so staging data can still be cleaned up. Triggers
--- fire in name order: capture_open must sort before the triggers that lock
--- the parent artifact row.
+-- Triggers fire in name order: capture_open must sort before the triggers that
+-- lock the parent artifact row.
 CREATE TRIGGER run_capture_accounting_capture_open
   BEFORE UPDATE ON neoraptor.run_capture_accounting
   FOR EACH ROW
@@ -719,8 +697,7 @@ CREATE TRIGGER artifact_chunks_finalized_immutable
   EXECUTE FUNCTION neoraptor.reject_chunk_write_when_artifact_finalized();
 
 -- Counts each chunk toward its artifact, so the check on max_retained_bytes also
--- bounds staging. Deleting a chunk does not lower the total: recovery verifies
--- and corrects it.
+-- bounds staging.
 CREATE FUNCTION neoraptor.count_staged_chunk()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -740,8 +717,7 @@ CREATE TRIGGER artifact_chunks_counted
   EXECUTE FUNCTION neoraptor.count_staged_chunk();
 
 -- A finalized artifact holds exactly its accounted bytes, in chunks numbered
--- without gaps, so a stray chunk has to be cleaned up while the artifact is
--- still staging. Its digest always comes from those stored bytes.
+-- without gaps. Its digest always comes from those stored bytes.
 CREATE FUNCTION neoraptor.require_finalized_bytes_accounted()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -856,64 +832,6 @@ CREATE CONSTRAINT TRIGGER attempt_observations_supported
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.require_observation_supported();
 
--- Cleanup auditing: a DELETE commits only if the same transaction logged it.
-CREATE FUNCTION neoraptor.stamp_cleanup_log_xact()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-SECURITY INVOKER
-AS $$
-BEGIN
-  NEW.xact_id := pg_current_xact_id();
-  RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER artifact_cleanup_log_stamp_xact
-  BEFORE INSERT ON neoraptor.artifact_cleanup_log
-  FOR EACH ROW
-  EXECUTE FUNCTION neoraptor.stamp_cleanup_log_xact();
-
-CREATE FUNCTION neoraptor.require_cleanup_log_row()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-SECURITY INVOKER
-AS $$
-DECLARE
-  target_artifact_id UUID;
-BEGIN
-  IF TG_TABLE_NAME = 'evidence_artifacts' THEN
-    target_artifact_id := OLD.id;
-  ELSE
-    target_artifact_id := OLD.artifact_id;
-  END IF;
-
-  IF NOT EXISTS (
-    SELECT 1 FROM neoraptor.artifact_cleanup_log
-    WHERE run_id = OLD.run_id
-      AND artifact_id = target_artifact_id
-      AND table_name = TG_TABLE_NAME
-      AND xact_id = pg_current_xact_id()
-  ) THEN
-    RAISE EXCEPTION 'DELETE on % for artifact % has no artifact_cleanup_log row', TG_TABLE_NAME, target_artifact_id
-      USING ERRCODE = '22023';
-  END IF;
-  RETURN NULL;
-END;
-$$;
-
--- Deferred so the log row may be inserted after the DELETE it records.
-CREATE CONSTRAINT TRIGGER evidence_artifacts_cleanup_logged
-  AFTER DELETE ON neoraptor.evidence_artifacts
-  DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW
-  EXECUTE FUNCTION neoraptor.require_cleanup_log_row();
-
-CREATE CONSTRAINT TRIGGER artifact_chunks_cleanup_logged
-  AFTER DELETE ON neoraptor.artifact_chunks
-  DEFERRABLE INITIALLY DEFERRED
-  FOR EACH ROW
-  EXECUTE FUNCTION neoraptor.require_cleanup_log_row();
-
 -- Changing an operator waits for in-flight admissions that hold the shared
 -- side of this lock, however the change is made. A row lock cannot do this:
 -- no application role holds UPDATE on operators.
@@ -1022,19 +940,16 @@ GRANT SELECT, INSERT ON neoraptor.run_capture_accounting TO neoraptor_control;
 GRANT SELECT, UPDATE ON neoraptor.run_capture_accounting TO neoraptor_ingestion;
 
 GRANT SELECT ON neoraptor.evidence_artifacts TO neoraptor_control;
-GRANT SELECT, INSERT, UPDATE, DELETE ON neoraptor.evidence_artifacts TO neoraptor_ingestion;
+GRANT SELECT, INSERT, UPDATE ON neoraptor.evidence_artifacts TO neoraptor_ingestion;
 
 GRANT SELECT ON neoraptor.attempt_observations TO neoraptor_control;
 GRANT SELECT, INSERT ON neoraptor.attempt_observations TO neoraptor_ingestion;
 
 GRANT SELECT ON neoraptor.artifact_chunks TO neoraptor_control;
-GRANT SELECT, INSERT, DELETE ON neoraptor.artifact_chunks TO neoraptor_ingestion;
+GRANT SELECT, INSERT ON neoraptor.artifact_chunks TO neoraptor_ingestion;
 
 GRANT SELECT ON neoraptor.artifact_event_links TO neoraptor_control;
 GRANT SELECT, INSERT ON neoraptor.artifact_event_links TO neoraptor_ingestion;
-
-GRANT SELECT ON neoraptor.artifact_cleanup_log TO neoraptor_control;
-GRANT SELECT, INSERT ON neoraptor.artifact_cleanup_log TO neoraptor_ingestion;
 
 -- Defense in depth: explicitly deny UPDATE/DELETE on every append-only
 -- table, even where no grant was made above, against a future grant added
@@ -1051,6 +966,7 @@ REVOKE UPDATE, DELETE ON
   neoraptor.start_idempotency,
   neoraptor.broker_instances,
   neoraptor.attempt_observations,
-  neoraptor.artifact_event_links,
-  neoraptor.artifact_cleanup_log
+  neoraptor.artifact_event_links
+FROM neoraptor_control, neoraptor_broker, neoraptor_ingestion;
+REVOKE DELETE ON neoraptor.evidence_artifacts, neoraptor.artifact_chunks
 FROM neoraptor_control, neoraptor_broker, neoraptor_ingestion;

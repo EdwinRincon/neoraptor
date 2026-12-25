@@ -84,8 +84,8 @@ an old event lacks a fact, that fact stays unknown when schemas change.
 
 ### Evidence payloads
 
-**Implemented**, schema version 1. The database refuses a commit in which a payload
-disagrees with the stored artifact or observation.
+**Implemented**, schema version 1. The database refuses a commit in which the payload of
+one of the first two disagrees with the stored artifact or observation.
 
 | Event | Field | Value |
 |---|---|---|
@@ -97,6 +97,13 @@ disagrees with the stored artifact or observation.
 | `observation_recorded` | `availability` | `complete`, `incomplete`, or `unavailable` |
 | | `reason` | Absent only when complete |
 | | `artifact_id` | Absent only when unavailable |
+| `accounting_reconciliation_recorded` | `prior_reserved_bytes`, `prior_retained_bytes` | The wrong counters |
+| | `reserved_bytes`, `retained_bytes` | The corrected counters |
+| | `artifact_ids` | The run's artifacts, all verified |
+| `capture_closed_unverified` | `reason` | `chunks_disagree`, `digest_mismatch`, or `totals_exceed_limit` |
+| | `reserved_bytes`, `retained_bytes` | The counters as found, left unchanged |
+| | `artifact_reserved_bytes`, `artifact_retained_bytes` | The totals its artifact records state |
+| | `artifact_ids` | The artifacts that failed verification |
 
 ### Event ownership
 
@@ -111,7 +118,7 @@ recorded only by the listed actor, in addition to the
 | `request_proposed`, `policy_evaluated`, `attempt_prepared`, `dispatch_intent`, `start_busy` | `control_service` |
 | `execution_claimed`, `launch_authorized`, `launch_denied`, `worker_created`, `worker_started`, `worker_stopped`, `launch_failed` | `broker` |
 | `attempt_outcome_recorded` | `broker` or `control_service` |
-| `artifact_finalized`, `observation_recorded`, `accounting_reconciliation_recorded`, `artifact_cleanup_reconciliation_recorded` | `worker_report` (the ingestion role), which may record no other kind |
+| `artifact_finalized`, `observation_recorded`, `accounting_reconciliation_recorded` | `worker_report` (the ingestion role), which may record no other kind |
 | `execution_reconciliation_recorded` | `broker`, `control_service`, or `operator` with `actor_operator_id` set |
 | `cancellation_requested` | `operator` for an operator request; `control_service` or `broker` for system-initiated cancellation |
 

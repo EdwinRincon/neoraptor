@@ -38,7 +38,7 @@ authorization.
 
 - The initial migration: schema, three service roles, grants, and the triggers and
   constraints for actor binding, event ownership, finalized-row immutability, byte
-  accounting, and cleanup logging.
+  accounting.
 - Resource limits, requests, and response metadata in typed columns, checked by the
   database ([ADR-028](../adr/ADR-028-data-formats.md#schema-changes)).
 - Refusal of any reservation, artifact write, or chunk write after a run's capture is
@@ -56,14 +56,17 @@ authorization.
   lock, so a policy that expires during a lock wait is denied.
 - Evidence capture: reservation, chunk storage, finalization, and observation
   ([protocol](../m1-protocol.md#capture-steps)). The database computes digests and
-  refuses evidence without matching events. Nothing calls it yet: no worker exists.
+  refuses evidence without matching events.
+- Capture [recovery](../m1-protocol.md#recovery-and-capture-accounting) and
+  [closing](../m1-protocol.md#closing-a-runs-capture) of a run whose evidence cannot be
+  verified. Nothing calls capture or recovery yet: no worker exists.
 
 **Evidence**, 2026-12-25, cargo 1.95.0, Docker 29.10.2, incremental build with
 sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 228 passed, 0 failed: 64 domain, 163 against `postgres:18-alpine`, 1 container-free. Single run. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 240 tests: 64 domain, 175 against `postgres:18-alpine`, 1 container-free. Run per test file, some files at the same time. All passed, two of them only when `admission` was rerun alone: their containers had failed to connect (see [open items](#open-items)). |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -81,8 +84,8 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-Loading runs, revocation, abort, and close-capture commands, recovery, replay, API and
-authentication, broker, worker, network enforcement, and client.
+Loading runs, revocation and abort commands, replay, API and authentication, broker,
+worker, network enforcement, and client.
 
 When run loading is written, it must verify that the stored tenant and
 engagement match the authorized context and fail closed on a mismatch. Comparing
@@ -93,12 +96,10 @@ engagement match the authorized context and fail closed on a mismatch. Comparing
 - **Test containers fail to start intermittently.** Every database test starts its
   own container. Two failures were seen before the test body:
   `WaitContainer(StartupTimeout)` (3 of 80 runs) and `PoolTimedOut` on the first
-  connection (1 of 240 runs, and probably 1 of the earlier 80). The cause is not
-  established. One candidate is that the image's temporary init server satisfies
-  the readiness check before the real server listens. The harness now keeps the
-  container logs when the connection fails.
-- **Cleanup log.** The database does not check `deleted_row_count` against the rows
-  actually removed.
+  connection (1 of 240 runs, and 2 tests on 2026-12-25 while two test commands ran at
+  once). In those 2, the container log shows the real server ready about 0.1 s after the
+  image's temporary init server stopped, so the server was not slow. The likely cause is
+  a first connection made in that gap that never gets an answer; it is not confirmed.
 - **Approvals are not signed.** A compromised control service could insert one in an
   operator's name ([ADR-018](../adr/ADR-018-principal-model.md#signed-approvals)).
 - **Broker.** Its final permission check must require an active operator, but its
@@ -122,4 +123,4 @@ event.
 
 ## Next eligible task
 
-Capture recovery with the close-capture command. After that: replay.
+Replay: rebuild a run's state from its events, without side effects.

@@ -20,16 +20,15 @@ same type as an execution fact.
    check constraints on `run_events`. The kinds and their writers are in
    [event ownership](../domain-model.md#event-ownership).
 2. `worker_report` records only `artifact_finalized`, `observation_recorded`,
-   `accounting_reconciliation_recorded`, and `artifact_cleanup_reconciliation_recorded`. It never records an execution
+   and `accounting_reconciliation_recorded`. It never records an execution
    fact, including any reconciliation of execution.
-3. Reconciliation is three kinds:
+3. Reconciliation is two kinds:
    - `execution_reconciliation_recorded`: `broker`, `control_service`, or
      `operator`.
    - `accounting_reconciliation_recorded`: `worker_report` only.
-   - `artifact_cleanup_reconciliation_recorded`: `worker_report` only.
 
-   Ingestion is the only role that can update the accounting row or delete
-   staging data, so it is the only role that records those two facts.
+   Ingestion is the only role that can update the accounting row, so it is the
+   only role that records that fact.
 4. An operator-recorded `execution_reconciliation_recorded` requires
    `actor_operator_id`. "Attributed" means that identifier is present.
 5. `run_created`, `approval_recorded`, `policy_revoked`, and `run_aborted`
@@ -66,6 +65,6 @@ and effects are in the [M1 protocol](../m1-protocol.md#closing-a-runs-capture).
 ## References
 
 - [Event ownership](../domain-model.md#event-ownership)
-- [M1 protocol: recovery and cleanup accounting](../m1-protocol.md#recovery-and-cleanup-accounting)
+- [M1 protocol: recovery and capture accounting](../m1-protocol.md#recovery-and-capture-accounting)
 - [M1 schema](../../crates/db/schema.dbml)
 - [Initial migration](../../crates/db/migrations/0001_initial_schema.sql)

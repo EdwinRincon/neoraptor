@@ -54,8 +54,8 @@ is not evidence that a test exists.
 - Zero budget opens a zero-byte artifact that ends as `Incomplete(cap_exceeded)`, with no outcome.
 - Ending exactly at the cap differs from observed excess. Zero-byte, unavailable,
   and incomplete observations stay distinct.
-- Interrupted staging is recovered only after its owner stops. Unverifiable
-  staging is rejected. Finalization and event linkage are atomic, and require
+- Interrupted staging is recovered only after its worker stops. Unverifiable
+  evidence is refused and left as it was. Finalization and event linkage are atomic, and require
   chunk bytes to equal retained bytes without gaps. An identical retry changes nothing.
 - Unresolved accounting keeps capture, dispatch, and the slot disabled until an
   operator [closes the run's capture](m1-protocol.md#closing-a-runs-capture). Closing
@@ -78,7 +78,7 @@ is not evidence that a test exists.
   actor kind.
 - Finalized artifacts and chunks are immutable for every role, including a chunk
   insert that races finalization.
-- A cleanup `DELETE` commits only with its `artifact_cleanup_log` row.
+- No role can delete anything.
 
 ## Gate B: broker and network
 

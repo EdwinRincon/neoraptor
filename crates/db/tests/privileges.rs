@@ -22,7 +22,6 @@ const APPEND_ONLY_TABLES: &[&str] = &[
     "broker_instances",
     "attempt_observations",
     "artifact_event_links",
-    "artifact_cleanup_log",
 ];
 
 /// Catalog check: exhaustive over every append-only table and every
@@ -60,6 +59,21 @@ async fn no_role_has_update_or_delete_on_an_append_only_table() {
         offending.is_empty(),
         "unexpected UPDATE/DELETE grants: {offending:?}"
     );
+}
+
+/// Recovery finalizes evidence instead of deleting it, so nobody needs to.
+#[tokio::test]
+async fn no_role_can_delete_anything() {
+    let env = start_env().await;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.role_table_grants \
+         WHERE table_schema = 'neoraptor' AND privilege_type IN ('DELETE', 'TRUNCATE') \
+           AND grantee IN ('neoraptor_control', 'neoraptor_broker', 'neoraptor_ingestion')",
+    )
+    .fetch_all(&env.migrator)
+    .await
+    .expect("query role_table_grants");
+    assert!(tables.is_empty(), "unexpected grants: {tables:?}");
 }
 
 /// Catalog check: only control writes limits; the broker reads them for its

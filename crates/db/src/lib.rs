@@ -7,6 +7,7 @@ mod authorization;
 pub mod events;
 pub mod evidence;
 mod locks;
+pub mod recovery;
 pub mod runs;
 mod transaction;
 

@@ -32,8 +32,8 @@ reconcile only from independently verified artifact/chunk state and append an
 actor-attributed reconciliation fact. Until consistency is established, do not
 create reservations, expose unverifiable staging, release the execution slot,
 or re-enable dispatch. Preserve accepted history and finalized artifact data.
-Bounded staging/orphan cleanup must be audited; unresolved orphan data is not
-automatically deleted. Event replay and projection rebuild cannot create
+Recovery never deletes: verified staging is finalized as incomplete, because partial
+evidence is still useful and finalizing it stops any late writer. Event replay and projection rebuild cannot create
 artifacts, change accounting, authorize execution, or launch workers.
 
 The mechanics are in the

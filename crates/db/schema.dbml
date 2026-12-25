@@ -102,14 +102,6 @@ Enum policy_revocation_reason {
   security_concern
 }
 
-// Matches the two cleanup cases in
-// docs/m1-protocol.md#artifact-staging-and-bounded-storage and
-// docs/m1-protocol.md#recovery-and-cleanup-accounting.
-Enum artifact_cleanup_reason {
-  abandoned_staging
-  orphaned_chunk
-}
-
 Enum event_kind {
   run_created
   request_proposed
@@ -133,7 +125,6 @@ Enum event_kind {
   capture_closed_unverified
   execution_reconciliation_recorded
   accounting_reconciliation_recorded
-  artifact_cleanup_reconciliation_recorded
   artifact_finalized
 }
 
@@ -407,7 +398,7 @@ Table run_capture_accounting {
   retained_bytes    bigint [not null]
   updated_at         timestamptz [not null]
 
-  Note: "Create this row in the transaction that appends run_created, with capture_limit from the newest execution configuration's run_capture_bytes and reserved_bytes = retained_bytes = 0; admission only reads it. Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation; on abandoned staging cleanup release reservation. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions. Domain byte counts are u64; the persistence boundary must reject values above i64::MAX and never truncate. No finalized-row immutability trigger is proposed for this table: unlike evidence_artifacts/artifact_chunks it has no discrete per-row finalize moment, only a running per-run tally that legitimately changes across the run's lifetime. Its correctness instead rests on the nonnegative/aggregate-cap CHECK constraints above and on every update happening inside the serialized per-run accounting transaction already required by docs/m1-protocol.md."
+  Note: "Create this row in the transaction that appends run_created, with capture_limit from the newest execution configuration's run_capture_bytes and reserved_bytes = retained_bytes = 0; admission only reads it. Serialize reservations and retained-byte updates transactionally. Staging bytes remain covered by reserved_bytes. On finalization transfer exact retained bytes from reservation to retained_bytes and release unused reservation. Recovery replaces wrong counters from verified artifacts. Enforce nonnegative values and reserved_bytes + retained_bytes within the configured aggregate cap in database constraints/transactions. Domain byte counts are u64; the persistence boundary must reject values above i64::MAX and never truncate. No finalized-row immutability trigger is proposed for this table: unlike evidence_artifacts/artifact_chunks it has no discrete per-row finalize moment, only a running per-run tally that legitimately changes across the run's lifetime. Its correctness instead rests on the nonnegative/aggregate-cap CHECK constraints above and on every update happening inside the serialized per-run accounting transaction already required by docs/m1-protocol.md."
 }
 
 Table evidence_artifacts {
@@ -466,7 +457,7 @@ Table artifact_chunks {
     (run_id, artifact_id, chunk_number) [pk, name: "pk_artifact_chunk_position"]
   }
 
-  Note: "byte_count equals octet_length(chunk_bytes) and is 1 to 16384; chunk_number is not negative (CHECK). A trigger adds each inserted chunk to the artifact's retained_bytes; a delete does not lower it. Immutability: a BEFORE INSERT OR DELETE trigger must look up the parent evidence_artifacts row by (run_id, artifact_id) and reject the statement if its lifecycle is 'finalized'; no role is ever granted UPDATE on this table, so no UPDATE branch is needed. This is how finalized artifacts reject chunk insert/delete. Cleanup of abandoned staging or orphaned rows is bounded and audited (docs/m1-protocol.md#per-service-database-roles-and-table-privileges)."
+  Note: "byte_count equals octet_length(chunk_bytes) and is 1 to 16384; chunk_number is not negative (CHECK). A trigger adds each inserted chunk to the artifact's retained_bytes. Immutability: a BEFORE INSERT OR DELETE trigger must look up the parent evidence_artifacts row by (run_id, artifact_id) and reject the statement if its lifecycle is 'finalized'; no role is ever granted UPDATE on this table, so no UPDATE branch is needed. This is how finalized artifacts reject chunk insert/delete. No role holds DELETE."
 }
 
 Table artifact_event_links {
@@ -482,23 +473,6 @@ Table artifact_event_links {
   }
 
   Note: "For an artifact, link event_id to its accepted artifact_finalized event in the same transaction that writes the observation_recorded event/row and finalized metadata. An unfinished artifact has no finalized-evidence link. link_kind is bounded, not free text: today exactly one value is in use, so enforce CHECK (link_kind = 'artifact_finalized') rather than a full enum type; widen this only when a second link kind is actually needed."
-}
-
-Table artifact_cleanup_log {
-  id                 uuid [pk]
-  run_id             uuid [not null, ref: > runs.id]
-  artifact_id        uuid [not null]
-  table_name         text [not null]
-  deleted_row_count  integer [not null]
-  reason_code        artifact_cleanup_reason [not null]
-  deleted_at         timestamptz [not null]
-  xact_id            xid8 [not null, note: "Writing transaction, set by trigger"]
-
-  Indexes {
-    (run_id, artifact_id) [name: "idx_cleanup_log_artifact"]
-  }
-
-  Note: "Append-only audit record for the bounded DELETE on evidence_artifacts or artifact_chunks described in docs/m1-protocol.md#per-service-database-roles-and-table-privileges. Each DELETE statement against either table must insert exactly one row here, in the same transaction, naming the deleted table, how many rows that statement removed, and a bounded reason; cleaning up one abandoned staging artifact is two DELETE statements (chunks, then the artifact row) and so two rows here. table_name is bounded: enforce CHECK (table_name IN ('evidence_artifacts', 'artifact_chunks')). run_id is a foreign key to runs.id. artifact_id is deliberately not a foreign key to evidence_artifacts or artifact_chunks: a constraint there would either block the DELETE this table exists to audit, or (with ON DELETE CASCADE) delete the audit row along with the thing it records. It is a plain historical identifier that keeps meaning after the row it once named is gone; it may name a chunk's parent artifact that still exists (the orphaned_chunk case) or an artifact that no longer does (the abandoned_staging case). This table is never updated or deleted; it is the audit trail, not the deletion itself."
 }
 
 Ref: approvals.(run_id, request_id) > probe_requests.(run_id, id)

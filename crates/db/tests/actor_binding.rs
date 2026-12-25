@@ -14,7 +14,7 @@ use uuid::Uuid;
 const ACTORS: [&str; 4] = ["operator", "control_service", "broker", "worker_report"];
 
 /// Every event kind, and the actors allowed to record it.
-const OWNED_KINDS: [(&str, &[&str]); 24] = [
+const OWNED_KINDS: [(&str, &[&str]); 23] = [
     ("run_created", &["operator"]),
     ("approval_recorded", &["operator"]),
     ("policy_revoked", &["operator"]),
@@ -35,14 +35,9 @@ const OWNED_KINDS: [(&str, &[&str]); 24] = [
     ("attempt_outcome_recorded", &["broker", "control_service"]),
     ("artifact_finalized", &["worker_report"]),
     ("observation_recorded", &["worker_report"]),
-    // Ingestion alone changes the accounting row and deletes staging data, so
-    // it alone records those two facts. Execution reconciliation is never
-    // ingestion's (docs/domain-model.md#event-ownership).
+    // Ingestion alone changes the accounting row. Execution reconciliation is
+    // never ingestion's (docs/domain-model.md#event-ownership).
     ("accounting_reconciliation_recorded", &["worker_report"]),
-    (
-        "artifact_cleanup_reconciliation_recorded",
-        &["worker_report"],
-    ),
     (
         "execution_reconciliation_recorded",
         &["broker", "control_service", "operator"],
@@ -449,7 +444,7 @@ async fn every_forbidden_actor_kind_pair_is_rejected() {
     let (env, operator_id, run_id) = seeded().await;
     seed_attempt_chain(&env, run_id, operator_id).await;
     let pairs = forbidden_pairs();
-    assert_eq!(pairs.len(), 67, "forbidden-pair table changed");
+    assert_eq!(pairs.len(), 64, "forbidden-pair table changed");
 
     for (kind, actor) in pairs {
         // The only sequence its kind may take, so ownership is what refuses it.
