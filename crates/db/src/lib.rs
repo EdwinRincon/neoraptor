@@ -8,6 +8,7 @@ pub mod events;
 pub mod evidence;
 mod locks;
 pub mod recovery;
+pub mod replay;
 pub mod runs;
 mod transaction;
 

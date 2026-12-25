@@ -27,6 +27,8 @@ authorization.
   one.
 - Run lifecycle values, with required tenant and engagement identifiers, and
   separate outcome and observation values.
+- [Run state derived from events](../domain-model.md#run-lifecycle-derivation), refusing
+  an incomplete or contradictory history (`src/replay.rs`).
 - `decide_admission`: the precedence of eligibility, slot, and budget.
 
 **Capture accounting (`src/capture.rs`)**
@@ -60,13 +62,15 @@ authorization.
 - Capture [recovery](../m1-protocol.md#recovery-and-capture-accounting) and
   [closing](../m1-protocol.md#closing-a-runs-capture) of a run whose evidence cannot be
   verified. Nothing calls capture or recovery yet: no worker exists.
+- Loading a run by [replay](../m1-protocol.md#replay), in a read-only transaction, only
+  for its own tenant and engagement.
 
 **Evidence**, 2026-12-25, cargo 1.95.0, Docker 29.10.2, incremental build with
 sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 240 passed, 0 failed: 64 domain, 175 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. Single run. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 262 passed, 0 failed: 72 domain, 189 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. `actor_binding` was rerun after one of its tests was corrected. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
@@ -84,12 +88,8 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-Loading runs, revocation and abort commands, replay, API and authentication, broker,
-worker, network enforcement, and client.
-
-When run loading is written, it must verify that the stored tenant and
-engagement match the authorized context and fail closed on a mismatch. Comparing
-`Run` values with `==` is not that check.
+Revocation and abort commands, API and authentication, broker, worker, network
+enforcement, and client.
 
 ## Open items
 
@@ -123,4 +123,4 @@ event.
 
 ## Next eligible task
 
-Replay: rebuild a run's state from its events, without side effects.
+The operator commands that end work: revoking a policy and aborting a run.

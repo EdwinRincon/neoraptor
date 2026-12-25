@@ -378,17 +378,7 @@ Table run_events {
     (run_id, recorded_at) [name: "idx_run_event_time"]
   }
 
-  Note: "Append-only. Payload excludes artifact bytes. Pre-approval events may have null policy/request/attempt references. Which actor may record each kind: docs/domain-model.md#event-ownership. policy_evaluated payload: docs/domain-model.md#policy_evaluated-payload; the partial unique index uniq_run_event_denial on (run_id, approval_id, requested_by, reason) keeps one event per distinct denial; uniq_run_event_capture_closure on (run_id) keeps one capture_closed_unverified event per run. attempt_outcome_recorded is the only kind that records an outcome and must reference an attempt; launch_failed is a supporting fact. Append rules: docs/m1-protocol.md#per-run-event-append."
-}
-
-Table run_projections {
-  run_id                 uuid [pk, ref: > runs.id]
-  last_event_sequence    bigint [not null]
-  projection_schema      integer [not null]
-  projection_data        jsonb [not null]
-  updated_at             timestamptz [not null]
-
-  Note: "Rebuildable inspection projection. It is not authoritative and must not drive authorization, slot ownership, or live dispatch."
+  Note: "Append-only. Payload excludes artifact bytes. Pre-approval events may have null policy/request/attempt references. Which actor may record each kind: docs/domain-model.md#event-ownership. policy_evaluated payload: docs/domain-model.md#policy_evaluated-payload; the partial unique index uniq_run_event_denial on (run_id, approval_id, requested_by, reason) keeps one event per distinct denial; uniq_run_event_capture_closure on (run_id) keeps one capture_closed_unverified event per run. Partial unique indexes also keep one attempt_prepared and one run_aborted per run, and one attempt_outcome_recorded per attempt. attempt_outcome_recorded is the only kind that records an outcome; CHECK constraints require it to state one and, like attempt_prepared, to reference an attempt; launch_failed is a supporting fact. Append rules: docs/m1-protocol.md#per-run-event-append."
 }
 
 Table run_capture_accounting {

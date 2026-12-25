@@ -14,7 +14,7 @@ The historical proposal assumed a multi-actor assessment system, full audit guar
 
 Use an event-sourced model for authoritative run lifecycle and execution facts. Accepted events are the authoritative recorded domain history; projections are derived views and may be rebuilt from that history. Immutable policy/configuration, approval, revocation, idempotency, broker-claim, worker-ownership, and active-slot records are separate authoritative configuration or operational coordination state; the event history alone does not recreate live lock ownership.
 
-Persisted events must carry an explicit schema version from the first stored event. Event replay applies recorded facts only: it must not launch workers, contact targets, issue dispatch commands, or change authorization. Replay may rebuild explicitly derived projection storage.
+Persisted events must carry an explicit schema version from the first stored event. Event replay applies recorded facts only: it must not launch workers, contact targets, issue dispatch commands, or change authorization. The database enforces this: replay runs in a read-only transaction.
 
 An event indicating dispatch intent records intent, not proof that a worker started. Worker reports become accepted facts only through the authorized control-plane ingestion path. A later reconciliation adds a new fact and preserves a previously recorded unknown outcome rather than overwriting history.
 
@@ -31,7 +31,7 @@ This decision does not guarantee append-only storage, establish tamper resistanc
 ### Trade-offs
 
 - **Old event versions stay readable forever.** Each kind has a pure function that converts an old version to the current one, tested against a stored example of every version ever written.
-- **Recovery stays short** because it reads only unfinished runs and starts each projection from its `last_event_sequence`. A full replay is a consistency check, not a startup step.
+- **Recovery stays short** because it reads only unfinished runs. Replaying every run is a consistency check, not a startup step.
 - **History can be altered by a database administrator.** Signed checkpoints make that detectable ([ADR-017](ADR-017-evidence-format.md)).
 
 ## M1 persistence selection
@@ -39,6 +39,8 @@ This decision does not guarantee append-only storage, establish tamper resistanc
 PostgreSQL is selected for M1 event history, metadata, operational coordination, and bounded artifact chunks. Durability settings, transactions, and failure semantics are in the [M1 protocol](../m1-protocol.md#postgresql-authorities-and-durability). Concurrent appends are decided in [ADR-009](ADR-009-concurrent-per-run-event-append.md).
 
 ## Snapshots and projections
+
+**A run's state is derived each time it is read, and never stored.** A stored copy can go stale or contradict the events, and one M1 run has few events. Add a stored projection when a measured query over many runs needs one.
 
 Snapshots are added only if recovery takes more than 5 seconds for the largest run on the selected host. A **query projection** is a derived view optimized for inspection; it may be rebuilt and is not authoritative. A **recovery snapshot**, if introduced later, is a checkpoint of state used to reduce replay work; it does not replace the authoritative event history or make recovery cost independent of snapshot size and subsequent events.
 

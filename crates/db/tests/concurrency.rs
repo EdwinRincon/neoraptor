@@ -61,13 +61,12 @@ async fn concurrent_inserts_at_the_same_event_sequence_do_not_both_succeed() {
         async move {
             sqlx::query(
                 "INSERT INTO neoraptor.run_events \
-                 (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
-                  actor_reference, payload, recorded_at) \
-                 VALUES ($1, $2, 2, 1, 'run_aborted', 'operator', $3, 'test', '{}'::jsonb, now())",
+                 (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, \
+                  payload, recorded_at) \
+                 VALUES ($1, $2, 2, 1, 'start_busy', 'control_service', 'test', '{}'::jsonb, now())",
             )
             .bind(Uuid::now_v7())
             .bind(run_id)
-            .bind(operator_id)
             .execute(&pool)
             .await
         }

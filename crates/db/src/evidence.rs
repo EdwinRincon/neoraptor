@@ -709,6 +709,21 @@ const fn reason_code(reason: CaptureReasonCode) -> &'static str {
     }
 }
 
+/// The inverse of [`reason_code`]; `None` for an unknown code.
+pub(crate) fn parse_reason_code(code: &str) -> Option<CaptureReasonCode> {
+    [
+        CaptureReasonCode::SourceUnavailable,
+        CaptureReasonCode::SourceError,
+        CaptureReasonCode::CapExceeded,
+        CaptureReasonCode::WorkerTerminated,
+        CaptureReasonCode::PersistenceFailure,
+        CaptureReasonCode::RecoveryInterrupted,
+        CaptureReasonCode::IntegrityFailure,
+    ]
+    .into_iter()
+    .find(|reason| reason_code(*reason) == code)
+}
+
 fn from_stored(value: i64) -> Result<u64, CaptureError> {
     u64::try_from(value).map_err(|_| CaptureError::Inconsistent)
 }

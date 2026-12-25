@@ -110,6 +110,27 @@ async fn insert_as(
             .insert(pool_for(env, actor), sequence, actor, actor_operator_id)
             .await;
     }
+    if matches!(kind, "attempt_prepared" | "attempt_outcome_recorded") {
+        // These must name the run's attempt, and an outcome must state itself.
+        return sqlx::query(
+            "INSERT INTO neoraptor.run_events \
+             (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
+              actor_reference, attempt_id, payload, recorded_at) \
+             SELECT $1, $2, $3, 1, $4::neoraptor.event_kind, $5::neoraptor.actor_kind, $6, \
+                    'test', id, CASE $4 WHEN 'attempt_prepared' THEN '{}'::jsonb \
+                                        ELSE '{\"outcome\":\"unknown\"}'::jsonb END, now() \
+             FROM neoraptor.execution_attempts WHERE run_id = $2",
+        )
+        .bind(Uuid::now_v7())
+        .bind(run_id)
+        .bind(sequence)
+        .bind(kind)
+        .bind(actor)
+        .bind(actor_operator_id)
+        .execute(pool_for(env, actor))
+        .await
+        .map(|done| assert_eq!(done.rows_affected(), 1, "the run needs an attempt"));
+    }
     insert_event(
         pool_for(env, actor),
         run_id,
@@ -305,6 +326,7 @@ async fn ingestion_cannot_record_launch_authorized() {
 #[tokio::test]
 async fn ingestion_cannot_record_attempt_outcome() {
     let (env, operator_id, run_id) = seeded().await;
+    seed_attempt_chain(&env, run_id, operator_id).await;
 
     let err = insert_as(
         &env,
@@ -467,6 +489,32 @@ async fn every_forbidden_actor_kind_pair_is_rejected() {
     }
 }
 
+async fn insert_outcome_in_another_run(
+    env: &TestEnv,
+    operator_id: Uuid,
+    run_id: Uuid,
+    actor: &str,
+) {
+    let (tenant_id, engagement_id): (Uuid, Uuid) =
+        sqlx::query_as("SELECT tenant_id, engagement_id FROM neoraptor.runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&env.control)
+            .await
+            .expect("read the run");
+    let other = seed_run(env, operator_id, tenant_id, engagement_id).await;
+    seed_attempt_chain(env, other, operator_id).await;
+    insert_as(
+        env,
+        other,
+        2,
+        "attempt_outcome_recorded",
+        actor,
+        operator_id,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{actor} recording an outcome must succeed: {e}"));
+}
+
 /// Positive control: every documented owner can record its kinds, including
 /// each kind on the `worker_report` allowlist.
 #[tokio::test]
@@ -481,6 +529,11 @@ async fn every_owner_can_record_its_event_kinds() {
         .filter(|(kind, _)| *kind != "run_created")
     {
         for actor in owners {
+            if kind == "attempt_outcome_recorded" && *actor != owners[0] {
+                // An attempt has one outcome, so the other owner needs its own run.
+                insert_outcome_in_another_run(&env, operator_id, run_id, actor).await;
+                continue;
+            }
             sequence += 1;
             insert_as(&env, run_id, sequence, kind, actor, operator_id)
                 .await

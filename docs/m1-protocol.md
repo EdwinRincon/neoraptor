@@ -185,18 +185,35 @@ Keep three authority classes distinct:
 2. **Authoritative configuration and coordination:** immutable request, policy,
    configuration, approval, revocation, idempotency, claim, ownership, and
    active-slot records, not all reconstructed from events.
-3. **Rebuildable projections:** views derived from accepted facts with an
-   explicit last-applied sequence; never an authority.
+3. **Projections:** views derived from accepted facts, stating the last sequence they
+   include; never an authority. None is stored: each is derived when it is read.
 
-**Replay rule.** Replay and projection rebuild rebuild projections only. They
-cannot authorize execution, launch a worker, contact a target, issue a dispatch
+**Replay rule.** Replay only reads. It cannot authorize execution, launch a worker, contact a target, issue a dispatch
 command, acquire or release a slot, create or change idempotency results,
 outcome facts, artifacts, or accounting counters, mutate accepted events, or
 change coordination state. Other sections refer to this rule.
 
-A projection resumes from its `last_event_sequence`, and startup recovery examines
-only runs with unresolved work. A full replay is a consistency check, not a startup
-step ([ADR-001](adr/ADR-001-event-sourcing.md)).
+Startup recovery examines only runs with unresolved work. Replaying every run is a
+consistency check, not a startup step ([ADR-001](adr/ADR-001-event-sourcing.md)).
+
+#### Replay
+
+**Implemented** as `load_run` in [`replay.rs`](../crates/db/src/replay.rs), which runs as
+the control role. The rules it applies are in the
+[domain model](domain-model.md#run-lifecycle-derivation).
+
+- **Scope.** The caller passes the tenant and engagement of the authenticated context. A
+  run that belongs to another is reported as not found, like one that does not exist.
+- **Read-only.** It reads one snapshot in a `REPEATABLE READ, READ ONLY` transaction, so
+  the database refuses a side effect and an event appended meanwhile is not mixed in.
+- **Bounded memory.** It reads 500 events at a time. Time grows with the history.
+- **Fails closed.** It refuses an unknown event kind or schema version, a payload it
+  cannot read, a gap, a contradiction, and an attempt or observation that differs from
+  its own table. It never skips or repairs an event.
+
+The database also refuses contradictions when they are written: a run has one
+`attempt_prepared` and one `run_aborted`, and an attempt has one
+`attempt_outcome_recorded`.
 
 ### Identifiers
 
@@ -272,7 +289,6 @@ parent artifact, so they cannot race finalization.
 | `execution_claims` | SELECT, INSERT | SELECT, UPDATE | — |
 | `deployment_execution_slot` | SELECT, UPDATE | SELECT | — |
 | `run_events` | SELECT, INSERT¹ | SELECT, INSERT¹ | SELECT, INSERT¹ |
-| `run_projections` | SELECT, INSERT, UPDATE | — | — |
 | `run_capture_accounting` | SELECT, INSERT | — | SELECT, UPDATE |
 | `evidence_artifacts` | SELECT | — | SELECT, INSERT, UPDATE |
 | `attempt_observations` | SELECT | — | SELECT, INSERT |
@@ -521,7 +537,7 @@ live dispatch and acquiring the claim. It takes the run authorization lock, read
 the trusted clock after its last lock, and rechecks the current
 approved policy, revocation, exact request, fixture and execution configuration
 revisions, validity, run state, and budgets, reading authoritative events and
-the live claim (never `run_projections`) inside the locked transaction, and
+the live claim (never a projection) inside the locked transaction, and
 commits a durable `LaunchAuthorized` fact. That commit is the
 launch-authorization ordering point: a revocation committed before it prevents
 authorization; one committed after it initiates cancellation. The broker checks

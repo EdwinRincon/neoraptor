@@ -41,7 +41,8 @@ is not evidence that a test exists.
 - Concurrent append, stale revision, UUID retry with identical content only
   (JSONB-equivalent payloads are equal), multi-event rollback, and lock order.
 - Lifecycle derivation, with replay reaching the same state and causing no
-  authorization, execution, slot, accounting, artifact, or idempotency change.
+  authorization, execution, slot, accounting, artifact, or idempotency change. Replay
+  refuses a gap, a contradiction, an unknown kind or version, and another tenant's run.
 - The abort predicate, including a run that never started, and serialization of abort against outcome append and slot
   release.
 - Each event kind rejects every actor that does not own it.

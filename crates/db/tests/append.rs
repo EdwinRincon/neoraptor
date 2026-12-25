@@ -68,7 +68,7 @@ async fn every_application_role_can_append() {
         &env.control,
         run,
         1,
-        &[as_role("control_service", "attempt_prepared")],
+        &[as_role("control_service", "start_busy")],
     )
     .await
     .unwrap();

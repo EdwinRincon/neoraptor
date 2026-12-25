@@ -340,6 +340,23 @@ CREATE TABLE neoraptor.run_events (
     OR kind IN ('artifact_finalized', 'observation_recorded',
                 'accounting_reconciliation_recorded')
   ),
+  CONSTRAINT run_events_attempt_prepared_attempt CHECK (
+    kind <> 'attempt_prepared' OR attempt_id IS NOT NULL
+  ),
+  -- coalesce: as below.
+  CONSTRAINT run_events_outcome_payload CHECK (
+    kind <> 'attempt_outcome_recorded'
+    OR coalesce(
+      attempt_id IS NOT NULL
+      AND payload - ARRAY['outcome', 'reason'] = '{}'::jsonb
+      AND (
+        (payload ->> 'outcome' IN ('completed', 'interrupted', 'unknown')
+          AND NOT payload ? 'reason')
+        OR (payload ->> 'outcome' = 'not_started'
+            AND payload ->> 'reason' IN ('denied', 'cancelled', 'launch_failed'))
+      ),
+      false)
+  ),
   -- Recorded authorization decisions (docs/adr/ADR-024). coalesce: a missing
   -- field makes the expression NULL, which a CHECK would otherwise accept.
   CONSTRAINT run_events_policy_evaluated_payload CHECK (
@@ -374,17 +391,17 @@ CREATE INDEX idx_run_event_time ON neoraptor.run_events (run_id, recorded_at);
 CREATE UNIQUE INDEX uniq_run_event_denial ON neoraptor.run_events
   (run_id, (payload ->> 'approval_id'), (payload ->> 'requested_by'), (payload ->> 'reason'))
   WHERE kind = 'policy_evaluated' AND payload ->> 'decision' = 'denied';
+-- Facts that hold once, so replay never meets two that contradict each other. M1
+-- allows one attempt per run.
+CREATE UNIQUE INDEX uniq_run_event_attempt_prepared ON neoraptor.run_events (run_id)
+  WHERE kind = 'attempt_prepared';
+CREATE UNIQUE INDEX uniq_run_event_aborted ON neoraptor.run_events (run_id)
+  WHERE kind = 'run_aborted';
+CREATE UNIQUE INDEX uniq_run_event_attempt_outcome ON neoraptor.run_events (run_id, attempt_id)
+  WHERE kind = 'attempt_outcome_recorded';
 -- A run's capture closes once. Also serves the capture_open triggers.
 CREATE UNIQUE INDEX uniq_run_event_capture_closure ON neoraptor.run_events (run_id)
   WHERE kind = 'capture_closed_unverified';
-
-CREATE TABLE neoraptor.run_projections (
-  run_id              UUID PRIMARY KEY REFERENCES neoraptor.runs (id),
-  last_event_sequence BIGINT NOT NULL,
-  projection_schema   INTEGER NOT NULL,
-  projection_data     JSONB NOT NULL,
-  updated_at          TIMESTAMPTZ NOT NULL
-);
 
 CREATE TABLE neoraptor.run_capture_accounting (
   run_id         UUID PRIMARY KEY REFERENCES neoraptor.runs (id),
@@ -933,8 +950,6 @@ GRANT SELECT, UPDATE ON neoraptor.deployment_execution_slot TO neoraptor_control
 GRANT SELECT ON neoraptor.deployment_execution_slot TO neoraptor_broker;
 
 GRANT SELECT, INSERT ON neoraptor.run_events TO neoraptor_control, neoraptor_broker, neoraptor_ingestion;
-
-GRANT SELECT, INSERT, UPDATE ON neoraptor.run_projections TO neoraptor_control;
 
 GRANT SELECT, INSERT ON neoraptor.run_capture_accounting TO neoraptor_control;
 GRANT SELECT, UPDATE ON neoraptor.run_capture_accounting TO neoraptor_ingestion;

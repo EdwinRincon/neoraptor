@@ -82,6 +82,16 @@ an old event lacks a fact, that fact stays unknown when schemas change.
 | `fixture_config_revision_id`, `execution_config_revision_id` | The configuration evaluated |
 | `evaluated_at_unix_us` | The clock value the decision used |
 
+### `attempt_outcome_recorded` payload
+
+**Implemented** as a `run_events` check constraint, schema version 1. Nothing writes it
+yet: the broker and cancellation do not exist. The event must name its attempt.
+
+| Field | Value |
+|---|---|
+| `outcome` | `not_started`, `completed`, `interrupted`, or `unknown` |
+| `reason` | Present only for `not_started`: `denied`, `cancelled`, or `launch_failed` |
+
 ### Evidence payloads
 
 **Implemented**, schema version 1. The database refuses a commit in which the payload of
@@ -127,8 +137,8 @@ The rationale is in
 
 ## Run lifecycle derivation
 
-The in-memory `Run` transitions are implemented. Deriving them from stored events
-is `Proposed`.
+**Implemented** in [`replay.rs`](../src/replay.rs), without I/O;
+[replay](m1-protocol.md#replay) feeds it the stored events.
 
 ```text
 Created -> Active -> Completed | Aborted | NeedsReconciliation
