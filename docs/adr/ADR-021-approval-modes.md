@@ -1,6 +1,6 @@
 # ADR-021: Approval Modes Over One Enforced Core
 
-**Status:** Accepted; depends on ADR-014, ADR-015, ADR-018
+**Status:** Accepted; depends on ADR-002, ADR-014, ADR-018
 
 ## Context
 

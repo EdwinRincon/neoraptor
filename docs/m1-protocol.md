@@ -364,6 +364,10 @@ reread it (never retry blindly) and retry or surface the conflict. UUID reuse
 with different content is a permanent conflict. Append retries never trigger a
 target-facing action.
 
+A command with its own retry key (the run ID for run creation, the idempotency key
+for admission) generates its event UUIDs itself. That key, not an event UUID, makes
+its retry safe.
+
 A transaction that appends several events (admission, artifact finalization)
 takes the per-run lock once, reads the revision once, checks the expected
 revision once against it, and appends its events in order, each taking the next
@@ -632,8 +636,10 @@ For each artifact:
    nothing, record the observation as `Incomplete(cap_exceeded)`, and perform
    bounded stream termination and cleanup as for observed excess; this is not an
    execution outcome. The case is unreachable under a valid positive per-run
-   limit and is defensive. Otherwise reserve
-   `min(per_artifact_capture_cap, remaining_run_budget)` before capture; this
+   limit and is defensive. Otherwise reserve the smallest of the approved
+   `artifact_capture_bytes`, the approved `run_capture_bytes` less the bytes the run
+   already retains and reserves, and the remaining budget, before capture. An approval
+   may allow less than the run's `capture_limit`, so the budget alone is not enough. This
    reservation is the artifact's effective limit and is stored as its
    `max_retained_bytes`. Never reserve or retain above it. Staging bytes remain
    covered by the full reservation, and accounting stays correct under

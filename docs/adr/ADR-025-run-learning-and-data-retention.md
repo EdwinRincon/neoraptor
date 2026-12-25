@@ -25,7 +25,8 @@ Every discovered asset, account, person, and secret gets a typed, random alias s
 as `host-7` or `user-3`. One deletable table holds the real values.
 
 - Events, plans, graphs, and model prompts use aliases. For execution, only the
-  broker resolves an alias, and it repeats the scope check on the real destination.
+  [egress gateway](ADR-030-egress-gateway.md) resolves an alias, and it repeats the
+  scope check on the real destination.
 - People see real values only by a recorded reveal in the client or in an exported
   report.
 - Aliases are random, not hashes. The IPv4 range is small enough to hash completely

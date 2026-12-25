@@ -16,7 +16,8 @@ commit acknowledgement. Appends need a defined order and a safe retry.
    this lock before reading the revision.
 2. **Expected revision.** The caller supplies the revision it read. A mismatch
    returns `StaleExpectedRevision` without appending.
-3. **Stable identity.** The caller generates the event UUID. An accepted UUID is
+3. **Stable identity.** The caller of an append generates the event UUID; a command
+   with its own retry key generates them internally and relies on that key. An accepted UUID is
    resolved before the revision check: identical content returns the original
    result; different content is a permanent `EventUuidContentMismatch`. Payloads
    are compared as JSONB, so formatting and key order do not matter.

@@ -45,8 +45,8 @@ is not evidence that a test exists.
 
 **Capture and artifacts**
 
-- Accounting is created with `run_created`; reservation is the smaller of the
-  artifact cap and the remaining budget, stays correct under concurrency, and is
+- Accounting is created with `run_created`; a reservation never exceeds the approved
+  artifact limit, the approved run limit, or the remaining budget, stays correct under concurrency, and is
   released exactly once on completion, failure, abandonment, and recovery.
 - Zero budget records `Incomplete(cap_exceeded)` with no artifact or outcome.
 - Ending exactly at the cap differs from observed excess. Zero-byte, unavailable,

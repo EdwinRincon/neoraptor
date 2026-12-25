@@ -11,8 +11,8 @@ with staging and finalized artifacts.
 
 ## Decision
 
-For each new capture, reserve the smaller of the per-artifact cap and the
-remaining run capture budget. The reservation is the effective artifact
+For each new capture, reserve the most that the approved artifact limit, the approved
+run limit, and the remaining run capture budget all allow. The reservation is the effective artifact
 capture limit. If no run budget remains, reject admission with an explicit
 `capture_budget_exhausted` result before creating an attempt, reserving the
 execution slot, dispatching a worker, or creating an artifact or observation.
