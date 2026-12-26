@@ -1,9 +1,11 @@
 //! Admission and start idempotency (docs/m1-protocol.md).
 
 use crate::authorization::{Denial, Evaluation, StartIdentity, authorize};
-use crate::events::{NewEvent, append_next};
-use crate::locks::{LockClass, lock};
+use crate::events::{EventKind, NewEvent, append_next};
+use crate::locks::{RunAppendLock, lock_run_append, lock_run_authorization, lock_slot};
+use crate::payload::Payload;
 use crate::runs::run_eligibility;
+use crate::storage::{StorageError, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::capture::CaptureAccounting;
 use neoraptor::domain::{
@@ -52,11 +54,9 @@ pub enum StartError {
     /// A newer execution configuration exists.
     ExecutionConfigSuperseded,
     Denied(AuthorizationDenial),
-    /// Stored state is missing or unreadable.
-    Inconsistent,
-    /// The commit was not acknowledged; retry with the same key.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    /// Stored state is missing or unreadable. Names what.
+    Inconsistent(&'static str),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for StartError {
@@ -75,9 +75,8 @@ impl std::fmt::Display for StartError {
                 f.write_str("execution configuration revision is superseded")
             }
             Self::Denied(denial) => write!(f, "authorization denied: {denial:?}"),
-            Self::Inconsistent => f.write_str("stored state is inconsistent"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Inconsistent(what) => write!(f, "stored state is inconsistent: {what}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -85,17 +84,13 @@ impl std::fmt::Display for StartError {
 impl std::error::Error for StartError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for StartError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(StartError);
 
 /// Resolves `request` to one durable result in one transaction. The caller has
 /// already authenticated `operator_id`; this checks that it is still active.
@@ -114,13 +109,13 @@ pub async fn start_run(
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(StartError::OperatorNotActive);
     }
-    lock(&mut tx, LockClass::Slot, None).await?;
+    lock_slot(&mut tx).await?;
     if let Some(stored) = stored_result(&mut tx, request).await? {
         return Ok(stored);
     }
 
-    lock(&mut tx, LockClass::RunAuthorization, Some(request.run_id)).await?;
-    lock(&mut tx, LockClass::RunAppend, Some(request.run_id)).await?;
+    lock_run_authorization(&mut tx, request.run_id).await?;
+    let append = lock_run_append(&mut tx, request.run_id).await?;
     // Read the clock only after the last lock: a policy may expire during any
     // wait before this point.
     let start = StartIdentity {
@@ -130,38 +125,46 @@ pub async fn start_run(
     };
     let evaluation = authorize(&mut tx, &start, clock()).await?;
     if let Err(denial) = evaluation.verdict {
-        if !denial_recorded(&mut tx, request, denial).await? {
-            record_decision(&mut tx, request, &evaluation, None).await?;
-            commit(tx, StartError::Database, StartError::Indeterminate).await?;
+        if !denial_recorded(&mut tx, &append, request, denial).await? {
+            append_next(
+                &mut tx,
+                &append,
+                &decision_event(request, &evaluation, None),
+            )
+            .await?;
+            commit(tx).await?;
         }
         return Err(denial.into());
     }
     let policy_id = evaluation.policy_id;
 
     let budget = capture_budget(&mut tx, request.run_id).await?;
-    let eligibility = run_eligibility(&mut tx, request.run_id)
+    let eligibility = run_eligibility(&mut tx, &append)
         .await?
-        .ok_or(StartError::Inconsistent)?;
+        .ok_or(StartError::Inconsistent("the approval's run"))?;
     let slot = slot_state(&mut tx).await?;
 
     let result = match decide_admission(eligibility, slot, budget) {
         AdmissionOutcome::Accepted => {
             let attempt_id = reserve_attempt(&mut tx, request).await?;
-            record_decision(&mut tx, request, &evaluation, Some(attempt_id)).await?;
-            for kind in ["attempt_prepared", "dispatch_intent"] {
-                record_event(&mut tx, request, policy_id, kind, Some(attempt_id), "{}").await?;
+            let decision = decision_event(request, &evaluation, Some(attempt_id));
+            append_next(&mut tx, &append, &decision).await?;
+            for kind in [EventKind::AttemptPrepared, EventKind::DispatchIntent] {
+                let event = start_event(request, policy_id, kind, Some(attempt_id));
+                append_next(&mut tx, &append, &event).await?;
             }
             StartResult::Accepted { attempt_id }
         }
         AdmissionOutcome::Busy => {
-            record_event(&mut tx, request, policy_id, "start_busy", None, "{}").await?;
+            let event = start_event(request, policy_id, EventKind::StartBusy, None);
+            append_next(&mut tx, &append, &event).await?;
             StartResult::Busy
         }
         AdmissionOutcome::Rejected(reason) => StartResult::Rejected(reason),
     };
     store_result(&mut tx, request, result).await?;
 
-    commit(tx, StartError::Database, StartError::Indeterminate).await?;
+    commit(tx).await?;
     Ok(result)
 }
 
@@ -196,7 +199,7 @@ async fn stored_result(
         ("rejected", Some("capture_budget_exhausted"), None) => {
             StartResult::Rejected(AdmissionRejection::CaptureBudgetExhausted)
         }
-        _ => return Err(StartError::Inconsistent),
+        _ => return Err(StartError::Inconsistent("the start stored under this key")),
     };
     Ok(Some(result))
 }
@@ -205,6 +208,7 @@ async fn capture_budget(
     conn: &mut PgConnection,
     run_id: Uuid,
 ) -> Result<CaptureBudget, StartError> {
+    const COUNTERS: &str = "the run's capture counters";
     let (limit, reserved, retained): (i64, i64, i64) = sqlx::query_as(
         "SELECT capture_limit, reserved_bytes, retained_bytes \
          FROM neoraptor.run_capture_accounting WHERE run_id = $1",
@@ -212,11 +216,11 @@ async fn capture_budget(
     .bind(run_id)
     .fetch_optional(conn)
     .await?
-    .ok_or(StartError::Inconsistent)?;
-    let bytes = |stored: i64| u64::try_from(stored).map_err(|_| StartError::Inconsistent);
+    .ok_or(StartError::Inconsistent(COUNTERS))?;
+    let bytes = |stored: i64| u64::try_from(stored).map_err(|_| StartError::Inconsistent(COUNTERS));
     CaptureAccounting::from_stored(bytes(limit)?, bytes(reserved)?, bytes(retained)?)
         .map(|accounting| accounting.budget())
-        .map_err(|_| StartError::Inconsistent)
+        .map_err(|_| StartError::Inconsistent(COUNTERS))
 }
 
 async fn slot_state(conn: &mut PgConnection) -> Result<ExecutionSlotState, StartError> {
@@ -226,12 +230,12 @@ async fn slot_state(conn: &mut PgConnection) -> Result<ExecutionSlotState, Start
     )
     .fetch_optional(conn)
     .await?
-    .ok_or(StartError::Inconsistent)?;
+    .ok_or(StartError::Inconsistent("the execution slot"))?;
     match (row.0.as_str(), row.1) {
         ("enabled", true) => Ok(ExecutionSlotState::Free),
         ("enabled", false) => Ok(ExecutionSlotState::Occupied),
         ("recovery_disabled", _) => Ok(ExecutionSlotState::RecoveryDisabled),
-        _ => Err(StartError::Inconsistent),
+        _ => Err(StartError::Inconsistent("the execution slot")),
     }
 }
 
@@ -272,15 +276,15 @@ async fn reserve_attempt(
     .execute(conn)
     .await?;
     if occupied.rows_affected() != 1 {
-        return Err(StartError::Inconsistent);
+        return Err(StartError::Inconsistent("the execution slot"));
     }
     Ok(attempt_id)
 }
 
-/// Whether an identical denial is already in the run's history. Hold the run
-/// append lock.
+/// Whether an identical denial is already in the run's history.
 async fn denial_recorded(
     conn: &mut PgConnection,
+    lock: &RunAppendLock,
     request: &StartRequest<'_>,
     denial: Denial,
 ) -> Result<bool, StartError> {
@@ -290,7 +294,7 @@ async fn denial_recorded(
            AND payload ->> 'approval_id' = $2::text AND payload ->> 'requested_by' = $3::text \
            AND payload ->> 'reason' = $4)",
     )
-    .bind(request.run_id)
+    .bind(lock.run_id())
     .bind(request.approval_id)
     .bind(request.operator_id)
     .bind(denial.reason())
@@ -299,62 +303,51 @@ async fn denial_recorded(
     Ok(recorded)
 }
 
-/// Appends the `policy_evaluated` event for `evaluation`. An allowed decision
-/// references the attempt it admitted. Hold the run append lock.
-async fn record_decision(
-    conn: &mut PgConnection,
+/// The `policy_evaluated` event for `evaluation`. An allowed decision references the
+/// attempt it admitted.
+fn decision_event(
     request: &StartRequest<'_>,
     evaluation: &Evaluation,
     attempt_id: Option<Uuid>,
-) -> Result<(), StartError> {
-    let verdict = match evaluation.verdict {
-        Ok(()) => r#""decision":"allowed""#.to_string(),
-        Err(denial) => format!(r#""decision":"denied","reason":"{}""#, denial.reason()),
+) -> NewEvent {
+    let (decision, reason) = match evaluation.verdict {
+        Ok(()) => ("allowed", None),
+        Err(denial) => ("denied", Some(denial.reason())),
     };
-    // Every value is a fixed code, a UUID, or an integer, so none needs
-    // escaping.
-    let payload = format!(
-        r#"{{{verdict},"approval_id":"{}","requested_by":"{}","fixture_config_revision_id":"{}","execution_config_revision_id":"{}","evaluated_at_unix_us":{}}}"#,
-        request.approval_id,
-        request.operator_id,
-        evaluation.fixture_config_id,
-        evaluation.execution_config_id,
-        evaluation.evaluated_at_us,
-    );
-    record_event(
-        conn,
-        request,
-        evaluation.policy_id,
-        "policy_evaluated",
-        attempt_id,
-        &payload,
-    )
-    .await
+    NewEvent {
+        payload: Payload::new()
+            .text("decision", decision)
+            .optional_text("reason", reason)
+            .id("approval_id", request.approval_id)
+            .id("requested_by", request.operator_id)
+            .id("fixture_config_revision_id", evaluation.fixture_config_id)
+            .id(
+                "execution_config_revision_id",
+                evaluation.execution_config_id,
+            )
+            .integer("evaluated_at_unix_us", evaluation.evaluated_at_us),
+        ..start_event(
+            request,
+            evaluation.policy_id,
+            EventKind::PolicyEvaluated,
+            attempt_id,
+        )
+    }
 }
 
-/// Appends one control-service event. Hold the run append lock.
-async fn record_event(
-    conn: &mut PgConnection,
+/// A control-service event about this start, with an empty payload.
+fn start_event(
     request: &StartRequest<'_>,
     policy_id: Uuid,
-    kind: &str,
+    kind: EventKind,
     attempt_id: Option<Uuid>,
-    payload: &str,
-) -> Result<(), StartError> {
-    let event = NewEvent {
-        id: Uuid::now_v7(),
-        kind: kind.into(),
-        schema_version: 1,
-        actor: "control_service".into(),
-        actor_operator_id: None,
-        actor_reference: "control_service".into(),
+) -> NewEvent {
+    NewEvent {
         request_id: Some(request.request_id),
         policy_revision_id: Some(policy_id),
         attempt_id,
-        payload: payload.into(),
-    };
-    append_next(conn, request.run_id, &event).await?;
-    Ok(())
+        ..NewEvent::by_control_service(kind, Payload::new())
+    }
 }
 
 async fn store_result(

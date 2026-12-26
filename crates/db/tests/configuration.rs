@@ -9,6 +9,7 @@ use common::{
 };
 use neoraptor::config::{FirewallProfile, FixtureEndpoint, ImageDigest};
 use neoraptor::domain::{FixtureKey, ResourceLimitsError, ResourceLimitsInput};
+use neoraptor_db::StorageError;
 use neoraptor_db::admission::{StartRequest, StartResult, start_run};
 use neoraptor_db::approval::{ApproveRequest, ProposeRequest, approve_request, propose_request};
 use neoraptor_db::configuration::{
@@ -369,14 +370,20 @@ async fn a_lost_commit_is_indeterminate_and_a_retry_is_safe() {
     let err = configure_fixture(&lossy().await, &fixture)
         .await
         .unwrap_err();
-    assert!(matches!(err, ConfigureError::Indeterminate(_)), "{err}");
+    assert!(
+        matches!(err, ConfigureError::Storage(StorageError::Indeterminate(_))),
+        "{err}"
+    );
     ctx.store_fixture(&fixture).await.expect("retry");
 
     let execution = ctx.execution();
     let err = configure_execution(&lossy().await, &execution)
         .await
         .unwrap_err();
-    assert!(matches!(err, ConfigureError::Indeterminate(_)), "{err}");
+    assert!(
+        matches!(err, ConfigureError::Storage(StorageError::Indeterminate(_))),
+        "{err}"
+    );
     ctx.store_execution(&execution).await.expect("retry");
     assert_eq!(ctx.rows().await, 3);
 }

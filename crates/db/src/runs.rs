@@ -1,7 +1,9 @@
 //! Run creation (docs/m1-protocol.md, "Run creation").
 
-use crate::events::{NewEvent, insert_event};
-use crate::locks::{LockClass, lock};
+use crate::events::{EventKind, NewEvent, append_next};
+use crate::locks::{RunAppendLock, lock_run_append};
+use crate::payload::Payload;
+use crate::storage::{StorageError, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::RunEligibility;
 use sqlx::{PgConnection, PgPool};
@@ -32,9 +34,7 @@ pub enum CreateRunError {
     ExecutionConfigMissing,
     /// The run ID is already used by a different request.
     Conflict,
-    /// The commit was not acknowledged; retry with the same request.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for CreateRunError {
@@ -51,8 +51,7 @@ impl std::fmt::Display for CreateRunError {
                 f.write_str("deployment has no execution configuration")
             }
             Self::Conflict => f.write_str("run ID already used by a different request"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -60,17 +59,13 @@ impl std::fmt::Display for CreateRunError {
 impl std::error::Error for CreateRunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for CreateRunError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(CreateRunError);
 
 /// Creates the run, its capture accounting, and its `run_created` event in one
 /// transaction. An identical retry succeeds and writes nothing.
@@ -82,8 +77,8 @@ pub async fn create_run(pool: &PgPool, request: &CreateRun) -> Result<(), Create
     // Before any stored run is read, so a mismatched caller learns nothing.
     require_deployment_identity(&mut tx, request).await?;
 
-    lock(&mut tx, LockClass::RunAppend, Some(request.run_id)).await?;
-    if let Some(identical) = matches_stored_run(&mut tx, request).await? {
+    let lock = lock_run_append(&mut tx, request.run_id).await?;
+    if let Some(identical) = matches_stored_run(&mut tx, &lock, request).await? {
         return if identical {
             Ok(())
         } else {
@@ -93,16 +88,17 @@ pub async fn create_run(pool: &PgPool, request: &CreateRun) -> Result<(), Create
 
     let ceiling = current_capture_ceiling(&mut tx).await?;
     insert_run(&mut tx, request, ceiling.capture_limit).await?;
-    insert_event(&mut tx, request.run_id, 1, &run_created(request, &ceiling)).await?;
+    append_next(&mut tx, &lock, &run_created(request, &ceiling)).await?;
 
-    commit(tx, CreateRunError::Database, CreateRunError::Indeterminate).await
+    commit(tx).await?;
+    Ok(())
 }
 
 /// Whether the run can still start: it is `Created` (not aborted) and has no
-/// attempt. `None` if it does not exist. Hold the run append lock.
+/// attempt. `None` if it does not exist.
 pub(crate) async fn run_eligibility(
     conn: &mut PgConnection,
-    run_id: Uuid,
+    lock: &RunAppendLock,
 ) -> Result<Option<RunEligibility>, sqlx::Error> {
     let eligible: Option<bool> = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT 1 FROM neoraptor.execution_attempts WHERE run_id = r.id) \
@@ -110,7 +106,7 @@ pub(crate) async fn run_eligibility(
                             WHERE run_id = r.id AND kind = 'run_aborted') \
          FROM neoraptor.runs r WHERE r.id = $1",
     )
-    .bind(run_id)
+    .bind(lock.run_id())
     .fetch_optional(conn)
     .await?;
     Ok(eligible.map(|eligible| {
@@ -141,16 +137,17 @@ async fn require_deployment_identity(
 }
 
 /// Whether the stored run came from an identical request; `None` if the run
-/// does not exist. Hold the run append lock.
+/// does not exist.
 async fn matches_stored_run(
     conn: &mut PgConnection,
+    lock: &RunAppendLock,
     request: &CreateRun,
 ) -> Result<Option<bool>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT tenant_id = $2 AND engagement_id = $3 AND created_by = $4 \
          FROM neoraptor.runs WHERE id = $1",
     )
-    .bind(request.run_id)
+    .bind(lock.run_id())
     .bind(request.tenant_id)
     .bind(request.engagement_id)
     .bind(request.operator_id)
@@ -210,20 +207,14 @@ async fn insert_run(
 }
 
 fn run_created(request: &CreateRun, ceiling: &CaptureCeiling) -> NewEvent {
+    let payload = Payload::new()
+        .id(
+            "execution_config_revision_id",
+            ceiling.execution_config_revision_id,
+        )
+        .integer("capture_limit", ceiling.capture_limit);
     NewEvent {
-        id: Uuid::now_v7(),
-        kind: "run_created".into(),
-        schema_version: 1,
-        actor: "operator".into(),
-        actor_operator_id: Some(request.operator_id),
         actor_reference: "control_service".into(),
-        request_id: None,
-        policy_revision_id: None,
-        attempt_id: None,
-        // A UUID and an integer need no JSON escaping.
-        payload: format!(
-            r#"{{"execution_config_revision_id":"{}","capture_limit":{}}}"#,
-            ceiling.execution_config_revision_id, ceiling.capture_limit
-        ),
+        ..NewEvent::by_operator(EventKind::RunCreated, request.operator_id, payload)
     }
 }

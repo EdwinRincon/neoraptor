@@ -4,15 +4,15 @@
 //! Repeating either one succeeds, whoever asks: what the operator wants already
 //! holds, and a stop command must not fail because somebody else was faster.
 
-use crate::events::{NewEvent, append_next, recorded_by};
-use crate::locks::{LockClass, lock};
+use crate::events::{EventKind, NewEvent, append_next, recorded_by};
+use crate::locks::{RunAppendLock, RunAuthorizationLock, lock_run_append, lock_run_authorization};
+use crate::payload::Payload;
 use crate::replay::{LoadRun, LoadRunError, replay};
+use crate::storage::{StorageError, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::replay::{ReplayError, RunFact};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-
-const RUN_ABORTED: &str = "run_aborted";
 
 /// The stop holds and is durable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,9 +54,7 @@ pub enum RevokeError {
     OperatorNotActive,
     /// No such policy revision in this run.
     NotFound,
-    /// The commit was not acknowledged; retry with the same request.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for RevokeError {
@@ -64,8 +62,7 @@ impl std::fmt::Display for RevokeError {
         match self {
             Self::OperatorNotActive => f.write_str("operator is not active"),
             Self::NotFound => f.write_str("policy revision not found"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -73,17 +70,13 @@ impl std::fmt::Display for RevokeError {
 impl std::error::Error for RevokeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for RevokeError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(RevokeError);
 
 #[derive(Debug, Clone, Copy)]
 pub struct AbortRun {
@@ -105,9 +98,7 @@ pub enum AbortError {
     AlreadyEnded,
     /// The run's state cannot be derived from its history.
     Unreadable(LoadRunError),
-    /// The commit was not acknowledged; retry with the same request.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for AbortError {
@@ -119,8 +110,7 @@ impl std::fmt::Display for AbortError {
             Self::SlotHeld => f.write_str("the run's attempt still holds the execution slot"),
             Self::AlreadyEnded => f.write_str("the run already ended"),
             Self::Unreadable(e) => write!(f, "the run's state is unreadable: {e}"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -129,22 +119,18 @@ impl std::error::Error for AbortError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Unreadable(e) => Some(e),
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for AbortError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(AbortError);
 
 impl From<LoadRunError> for AbortError {
     fn from(error: LoadRunError) -> Self {
         match error {
-            LoadRunError::Database(e) => Self::Database(e),
+            LoadRunError::Storage(e) => Self::Storage(e),
             other => Self::Unreadable(other),
         }
     }
@@ -172,8 +158,8 @@ pub async fn revoke_policy(pool: &PgPool, request: &RevokePolicy) -> Result<Stop
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(RevokeError::OperatorNotActive);
     }
-    lock(&mut tx, LockClass::RunAuthorization, Some(run_id)).await?;
-    lock(&mut tx, LockClass::RunAppend, Some(run_id)).await?;
+    let authorization = lock_run_authorization(&mut tx, run_id).await?;
+    let append = lock_run_append(&mut tx, run_id).await?;
     if !policy_exists(&mut tx, request).await? {
         return Err(RevokeError::NotFound);
     }
@@ -183,7 +169,7 @@ pub async fn revoke_policy(pool: &PgPool, request: &RevokePolicy) -> Result<Stop
 
     record_revocation(
         &mut tx,
-        run_id,
+        (&authorization, &append),
         request.policy_revision_id,
         request.operator_id,
         request.reason.code(),
@@ -193,11 +179,15 @@ pub async fn revoke_policy(pool: &PgPool, request: &RevokePolicy) -> Result<Stop
         let cancel = NewEvent {
             policy_revision_id: Some(request.policy_revision_id),
             attempt_id: Some(attempt_id),
-            ..NewEvent::by_operator("cancellation_requested", request.operator_id, "{}".into())
+            ..NewEvent::by_operator(
+                EventKind::CancellationRequested,
+                request.operator_id,
+                Payload::new(),
+            )
         };
-        append_next(&mut tx, run_id, &cancel).await?;
+        append_next(&mut tx, &append, &cancel).await?;
     }
-    commit(tx, RevokeError::Database, RevokeError::Indeterminate).await?;
+    commit(tx).await?;
     Ok(Stopped::Now)
 }
 
@@ -210,11 +200,11 @@ pub async fn abort_run(pool: &PgPool, request: &AbortRun) -> Result<Stopped, Abo
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(AbortError::OperatorNotActive);
     }
-    lock(&mut tx, LockClass::RunAppend, Some(run_id)).await?;
+    let append = lock_run_append(&mut tx, run_id).await?;
     let run = find_run(&mut tx, run_id)
         .await?
         .ok_or(AbortError::NotFound)?;
-    if let Some(by) = recorded_by(&mut tx, run_id, RUN_ABORTED).await? {
+    if let Some(by) = recorded_by(&mut tx, &append, EventKind::RunAborted).await? {
         return Ok(Stopped::Already { by });
     }
 
@@ -222,9 +212,9 @@ pub async fn abort_run(pool: &PgPool, request: &AbortRun) -> Result<Stopped, Abo
     if holds_slot(&mut tx, run_id).await? {
         return Err(AbortError::SlotHeld);
     }
-    let event = NewEvent::by_operator(RUN_ABORTED, request.operator_id, "{}".into());
-    append_next(&mut tx, run_id, &event).await?;
-    commit(tx, AbortError::Database, AbortError::Indeterminate).await?;
+    let event = NewEvent::by_operator(EventKind::RunAborted, request.operator_id, Payload::new());
+    append_next(&mut tx, &append, &event).await?;
+    commit(tx).await?;
     Ok(Stopped::Now)
 }
 
@@ -256,11 +246,10 @@ async fn revoked_by(
 }
 
 /// Stores a revocation and its `policy_revoked` event. `reason` is a
-/// `neoraptor.policy_revocation_reason` label. Hold the run authorization and append
-/// locks.
+/// `neoraptor.policy_revocation_reason` label.
 pub(crate) async fn record_revocation(
     conn: &mut PgConnection,
-    run_id: Uuid,
+    (authorization, append): (&RunAuthorizationLock, &RunAppendLock),
     policy_revision_id: Uuid,
     operator_id: Uuid,
     reason: &str,
@@ -271,18 +260,18 @@ pub(crate) async fn record_revocation(
          VALUES ($1, $2, $3, $4, $5::neoraptor.policy_revocation_reason, now())",
     )
     .bind(Uuid::now_v7())
-    .bind(run_id)
+    .bind(authorization.run_id())
     .bind(policy_revision_id)
     .bind(operator_id)
     .bind(reason)
     .execute(&mut *conn)
     .await?;
-    let payload = format!(r#"{{"reason":"{reason}"}}"#);
+    let payload = Payload::new().text("reason", reason);
     let event = NewEvent {
         policy_revision_id: Some(policy_revision_id),
-        ..NewEvent::by_operator("policy_revoked", operator_id, payload)
+        ..NewEvent::by_operator(EventKind::PolicyRevoked, operator_id, payload)
     };
-    append_next(conn, run_id, &event).await
+    append_next(conn, append, &event).await
 }
 
 /// The attempt launched under the policy whose worker may still run and whose

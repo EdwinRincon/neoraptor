@@ -3,9 +3,11 @@
 
 pub use crate::authorization::Denial;
 use crate::authorization::{EvaluationError, StartIdentity, authorize};
-use crate::events::{NewEvent, append_next};
-use crate::locks::{LockClass, lock};
+use crate::events::{ActorKind, EventKind, NewEvent, append_next};
+use crate::locks::{lock_run_append, lock_run_authorization};
+use crate::payload::Payload;
 use crate::runs::run_eligibility;
+use crate::storage::{StorageError, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::{
     AuthorizationDenial, FixtureKey, PROBE_REQUEST_SCHEMA_VERSION, RunEligibility,
@@ -36,9 +38,7 @@ pub enum ProposeError {
     RunNotOpen,
     /// The request ID is already used by a different request.
     Conflict,
-    /// The commit was not acknowledged; retry with the same request.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for ProposeError {
@@ -48,8 +48,7 @@ impl std::fmt::Display for ProposeError {
             Self::NotFound => f.write_str("run not found"),
             Self::RunNotOpen => f.write_str("the run already started or ended"),
             Self::Conflict => f.write_str("request ID already used by a different request"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -57,17 +56,13 @@ impl std::fmt::Display for ProposeError {
 impl std::error::Error for ProposeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for ProposeError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(ProposeError);
 
 /// Binds one request to one policy revision. Both are immutable, so their IDs
 /// identify exactly what the operator was shown: the fixture, the configurations,
@@ -95,11 +90,9 @@ pub enum ApproveError {
     Refused(Denial),
     /// The approval ID is already used by a different approval.
     Conflict,
-    /// Stored state is missing or unreadable.
-    Inconsistent,
-    /// The commit was not acknowledged; retry with the same request.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    /// Stored state is missing or unreadable. Names what.
+    Inconsistent(&'static str),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for ApproveError {
@@ -110,9 +103,8 @@ impl std::fmt::Display for ApproveError {
             Self::RunNotOpen => f.write_str("the run already started or ended"),
             Self::Refused(denial) => write!(f, "approval refused: {}", denial.reason()),
             Self::Conflict => f.write_str("approval ID already used by a different approval"),
-            Self::Inconsistent => f.write_str("stored state is inconsistent"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Inconsistent(what) => write!(f, "stored state is inconsistent: {what}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -120,24 +112,20 @@ impl std::fmt::Display for ApproveError {
 impl std::error::Error for ApproveError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for ApproveError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(ApproveError);
 
 impl From<EvaluationError> for ApproveError {
     fn from(error: EvaluationError) -> Self {
         match error {
             EvaluationError::NotFound => Self::NotFound,
-            EvaluationError::Inconsistent => Self::Inconsistent,
-            EvaluationError::Database(e) => Self::Database(e),
+            EvaluationError::Inconsistent(what) => Self::Inconsistent(what),
+            EvaluationError::Storage(e) => Self::Storage(e),
         }
     }
 }
@@ -150,13 +138,13 @@ pub async fn propose_request(pool: &PgPool, request: &ProposeRequest) -> Result<
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(ProposeError::OperatorNotActive);
     }
-    lock(&mut tx, LockClass::RunAppend, Some(run_id)).await?;
+    let append = lock_run_append(&mut tx, run_id).await?;
     match request_matches_stored(&mut tx, request).await? {
         Some(true) => return Ok(()),
         Some(false) => return Err(ProposeError::Conflict),
         None => {}
     }
-    match run_eligibility(&mut tx, run_id).await? {
+    match run_eligibility(&mut tx, &append).await? {
         None => return Err(ProposeError::NotFound),
         Some(RunEligibility::NotEligible) => return Err(ProposeError::RunNotOpen),
         Some(RunEligibility::Eligible) => {}
@@ -164,12 +152,17 @@ pub async fn propose_request(pool: &PgPool, request: &ProposeRequest) -> Result<
 
     insert_request(&mut tx, request).await?;
     let event = NewEvent {
-        actor: "control_service".into(),
+        actor: ActorKind::ControlService,
         request_id: Some(request.request_id),
-        ..NewEvent::by_operator("request_proposed", request.operator_id, "{}".into())
+        ..NewEvent::by_operator(
+            EventKind::RequestProposed,
+            request.operator_id,
+            Payload::new(),
+        )
     };
-    append_next(&mut tx, run_id, &event).await?;
-    commit(tx, ProposeError::Database, ProposeError::Indeterminate).await
+    append_next(&mut tx, &append, &event).await?;
+    commit(tx).await?;
+    Ok(())
 }
 
 /// Approves a request under a policy revision, with that policy's configuration and
@@ -188,14 +181,14 @@ pub async fn approve_request(
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(ApproveError::OperatorNotActive);
     }
-    lock(&mut tx, LockClass::RunAuthorization, Some(run_id)).await?;
-    lock(&mut tx, LockClass::RunAppend, Some(run_id)).await?;
+    lock_run_authorization(&mut tx, run_id).await?;
+    let append = lock_run_append(&mut tx, run_id).await?;
     match approval_matches_stored(&mut tx, request).await? {
         Some(true) => return Ok(()),
         Some(false) => return Err(ApproveError::Conflict),
         None => {}
     }
-    match run_eligibility(&mut tx, run_id).await? {
+    match run_eligibility(&mut tx, &append).await? {
         None => return Err(ApproveError::NotFound),
         Some(RunEligibility::NotEligible) => return Err(ApproveError::RunNotOpen),
         Some(RunEligibility::Eligible) => {}
@@ -214,14 +207,15 @@ pub async fn approve_request(
         Ok(()) | Err(Denial::Domain(AuthorizationDenial::PolicyNotYetValid)) => {}
         Err(denial) => return Err(ApproveError::Refused(denial)),
     }
-    let payload = format!(r#"{{"approval_id":"{}"}}"#, request.approval_id);
+    let payload = Payload::new().id("approval_id", request.approval_id);
     let event = NewEvent {
         request_id: Some(request.request_id),
         policy_revision_id: Some(request.policy_revision_id),
-        ..NewEvent::by_operator("approval_recorded", request.operator_id, payload)
+        ..NewEvent::by_operator(EventKind::ApprovalRecorded, request.operator_id, payload)
     };
-    append_next(&mut tx, run_id, &event).await?;
-    commit(tx, ApproveError::Database, ApproveError::Indeterminate).await
+    append_next(&mut tx, &append, &event).await?;
+    commit(tx).await?;
+    Ok(())
 }
 
 /// Whether the stored request is identical; `None` if the ID is unused.

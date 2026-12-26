@@ -10,13 +10,18 @@ pub mod events;
 pub mod evidence;
 mod limits;
 mod locks;
+mod payload;
 pub mod policy;
 pub mod recovery;
 pub mod replay;
 pub mod runs;
 pub mod slot;
 pub mod stop;
+mod storage;
 mod transaction;
+
+pub use payload::Payload;
+pub use storage::StorageError;
 
 /// The three M1 application roles. Each test connects as one of these, never
 /// as a superuser or the migration role.

@@ -11,6 +11,7 @@ use common::{
 use neoraptor::domain::{
     ApprovalBindingError, AuthorizationDenial, FixtureKey, ResourceLimitsError, ResourceLimitsInput,
 };
+use neoraptor_db::StorageError;
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
 use neoraptor_db::approval::{
     ApproveError, ApproveRequest, Denial, ProposeError, ProposeRequest, approve_request,
@@ -717,19 +718,31 @@ async fn a_lost_commit_is_indeterminate_and_a_retry_is_safe() {
     let err = create_policy(&lossy().await, &plan.policy)
         .await
         .unwrap_err();
-    assert!(matches!(err, CreatePolicyError::Indeterminate(_)), "{err}");
+    assert!(
+        matches!(
+            err,
+            CreatePolicyError::Storage(StorageError::Indeterminate(_))
+        ),
+        "{err}"
+    );
     ctx.create(&plan.policy).await.expect("policy retry");
 
     let err = propose_request(&lossy().await, &plan.request)
         .await
         .unwrap_err();
-    assert!(matches!(err, ProposeError::Indeterminate(_)), "{err}");
+    assert!(
+        matches!(err, ProposeError::Storage(StorageError::Indeterminate(_))),
+        "{err}"
+    );
     ctx.propose(&plan.request).await.expect("request retry");
 
     let err = approve_request(&lossy().await, &plan.approval, SystemTime::now)
         .await
         .unwrap_err();
-    assert!(matches!(err, ApproveError::Indeterminate(_)), "{err}");
+    assert!(
+        matches!(err, ApproveError::Storage(StorageError::Indeterminate(_))),
+        "{err}"
+    );
     ctx.approve(&plan.approval).await.expect("approval retry");
 
     assert_eq!(ctx.policies(plan.policy.run_id).await.len(), 1);

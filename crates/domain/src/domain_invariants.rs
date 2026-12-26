@@ -80,7 +80,6 @@ struct Fixture {
     fixture_config: FixtureConfigRevision,
     execution_config: ExecutionConfigRevision,
     approval: ApprovalBinding,
-    attempt: ExecutionAttempt,
 }
 
 fn fixture() -> Fixture {
@@ -99,17 +98,16 @@ fn fixture() -> Fixture {
         ceilings,
     )
     .unwrap();
-    let approval = ApprovalBinding::try_new(
-        id(6),
-        id(9),
-        &request,
-        &policy,
-        &fixture_config,
-        &execution_config,
-        ceilings,
-    )
-    .unwrap();
-    let attempt = ExecutionAttempt::new(id(7), run_id, request.id(), id(6));
+    let approval = ApprovalBinding {
+        id: id(6),
+        approving_principal_id: id(9),
+        run_id,
+        request_id: request.id(),
+        policy_revision_id: policy.id(),
+        fixture_config_revision_id: fixture_config.id(),
+        execution_config_revision_id: execution_config.id(),
+        resource_limits: ceilings,
+    };
 
     Fixture {
         request,
@@ -117,56 +115,7 @@ fn fixture() -> Fixture {
         fixture_config,
         execution_config,
         approval,
-        attempt,
     }
-}
-
-#[test]
-fn approval_binding_records_the_approving_principal() {
-    let fixture = fixture();
-    let principal_id = id(42);
-
-    let approval = ApprovalBinding::try_new(
-        id(50),
-        principal_id,
-        &fixture.request,
-        &fixture.policy,
-        &fixture.fixture_config,
-        &fixture.execution_config,
-        *fixture.approval.resource_limits(),
-    )
-    .unwrap();
-
-    assert_eq!(approval.approving_principal_id(), principal_id);
-}
-
-#[test]
-fn approval_bindings_with_different_approving_principals_are_not_equal() {
-    let fixture = fixture();
-    let resource_limits = *fixture.approval.resource_limits();
-
-    let first = ApprovalBinding::try_new(
-        id(50),
-        id(42),
-        &fixture.request,
-        &fixture.policy,
-        &fixture.fixture_config,
-        &fixture.execution_config,
-        resource_limits,
-    )
-    .unwrap();
-    let second = ApprovalBinding::try_new(
-        id(50),
-        id(43),
-        &fixture.request,
-        &fixture.policy,
-        &fixture.fixture_config,
-        &fixture.execution_config,
-        resource_limits,
-    )
-    .unwrap();
-
-    assert_ne!(first, second);
 }
 
 #[test]
@@ -253,20 +202,6 @@ fn rejects_zero_or_inconsistent_execution_resources() {
             "invalid {field} should be rejected"
         );
     }
-}
-
-#[test]
-fn accepts_approved_resource_limits_at_the_exact_ceilings() {
-    let fixture = fixture();
-
-    assert_eq!(
-        fixture.approval.resource_limits(),
-        fixture.policy.resource_limits()
-    );
-    assert_eq!(
-        fixture.approval.resource_limits(),
-        fixture.execution_config.resource_limits()
-    );
 }
 
 #[test]
@@ -388,26 +323,6 @@ fn rejects_fixture_keys_outside_ascii_syntax() {
     }
 }
 
-#[test]
-fn fixture_key_binding_remains_case_sensitive_and_exact() {
-    let fixture = fixture();
-    let differently_cased_request =
-        ProbeRequest::try_new(id(8), id(1), 1, "Local-Fixture", "GET", "/").unwrap();
-
-    assert_eq!(
-        ApprovalBinding::try_new(
-            id(9),
-            id(9),
-            &differently_cased_request,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
-            *fixture.approval.resource_limits(),
-        ),
-        Err(ApprovalBindingError::FixtureKeyMismatch)
-    );
-}
-
 fn assert_fixture_key_rejected_by_all_constructors(
     key: &str,
     expected_error: RequestValidationError,
@@ -481,48 +396,6 @@ fn policy_validity_uses_a_half_open_interval() {
     assert!(fixture.policy.is_valid_at(time(10)));
     assert!(fixture.policy.is_valid_at(time(19)));
     assert!(!fixture.policy.is_valid_at(time(20)));
-}
-
-#[test]
-fn allows_only_an_exact_current_approval_binding() {
-    let fixture = fixture();
-    let decision = AuthorizationDecision::evaluate(authorization_input(&fixture), time(15));
-
-    assert_eq!(decision.outcome(), AuthorizationOutcome::Allowed);
-    assert_eq!(decision.request_id(), fixture.request.id());
-    assert_eq!(decision.approval_id(), fixture.approval.id());
-}
-
-#[test]
-fn rejects_a_changed_request_even_when_its_identifier_is_reused() {
-    let fixture = fixture();
-    let changed_request = ProbeRequest::try_new(
-        fixture.request.id(),
-        fixture.request.run_id(),
-        1,
-        "other",
-        "GET",
-        "/",
-    )
-    .unwrap();
-    let changed_config =
-        FixtureConfigRevision::try_new(fixture.fixture_config.id(), "other").unwrap();
-    let input = AuthorizationInput {
-        request: &changed_request,
-        policy: &fixture.policy,
-        fixture_config: &changed_config,
-        execution_config: &fixture.execution_config,
-        approval: &fixture.approval,
-    };
-
-    let decision = AuthorizationDecision::evaluate(input, time(15));
-
-    assert_eq!(
-        decision.outcome(),
-        AuthorizationOutcome::Denied(AuthorizationDenial::Binding(
-            ApprovalBindingError::RequestMismatch
-        ))
-    );
 }
 
 #[test]
@@ -617,277 +490,149 @@ fn rejects_approved_limits_above_each_policy_or_execution_ceiling() {
     ];
 
     for (field, excessive) in excessive_limits {
-        assert_eq!(
-            ApprovalBinding::try_new(
-                id(8),
-                id(8),
-                &fixture.request,
-                &fixture.policy,
-                &fixture.fixture_config,
-                &fixture.execution_config,
-                excessive.into_resource_limits(),
-            ),
-            Err(ApprovalBindingError::ResourceLimitsExceeded),
-            "over-limit {field} must be rejected"
-        );
+        let excessive = excessive.into_resource_limits();
+        for (policy_limits, execution_limits) in [
+            (*fixture.policy.resource_limits(), excessive),
+            (excessive, *fixture.execution_config.resource_limits()),
+        ] {
+            let changed = Fixture {
+                policy: policy(id(3), id(1), id(4), id(5), policy_limits),
+                execution_config: ExecutionConfigRevision::new(id(5), execution_limits),
+                approval: ApprovalBinding {
+                    resource_limits: excessive,
+                    ..fixture.approval
+                },
+                request: fixture.request.clone(),
+                fixture_config: fixture.fixture_config.clone(),
+            };
+            assert_eq!(
+                refusal(&changed),
+                Some(ApprovalBindingError::ResourceLimitsExceeded),
+                "over-limit {field} must be rejected"
+            );
+        }
+    }
+}
+
+/// A policy valid from 10 to 20 seconds.
+fn policy(
+    id: ScopePolicyId,
+    run_id: RunId,
+    fixture_config: FixtureConfigRevisionId,
+    execution_config: ExecutionConfigRevisionId,
+    limits: ResourceLimits,
+) -> ScopePolicy {
+    ScopePolicy::try_new(
+        id,
+        run_id,
+        fixture_config,
+        execution_config,
+        time(10),
+        time(20),
+        limits,
+    )
+    .unwrap()
+}
+
+fn request(id: ProbeRequestId, run_id: RunId, fixture_key: &str) -> ProbeRequest {
+    ProbeRequest::try_new(id, run_id, 1, fixture_key, "GET", "/").unwrap()
+}
+
+/// Why the fixture's binding is refused while its policy is valid.
+fn refusal(fixture: &Fixture) -> Option<ApprovalBindingError> {
+    match AuthorizationDecision::evaluate(authorization_input(fixture), time(15)).outcome() {
+        AuthorizationOutcome::Allowed => None,
+        AuthorizationOutcome::Denied(AuthorizationDenial::Binding(error)) => Some(error),
+        AuthorizationOutcome::Denied(denial) => panic!("unexpected {denial:?}"),
     }
 }
 
 #[test]
-fn attempt_remains_an_identity_binding_value_without_lifecycle_transitions() {
+fn allows_the_exact_approved_combination_at_the_exact_ceilings() {
     let fixture = fixture();
+    let decision = AuthorizationDecision::evaluate(authorization_input(&fixture), time(15));
 
-    assert_eq!(
-        fixture.attempt.validate_binding(
-            &fixture.request,
-            &fixture.approval,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
-        ),
-        Ok(())
-    );
+    assert_eq!(decision.outcome(), AuthorizationOutcome::Allowed);
+    assert_eq!(decision.request_id(), fixture.request.id());
+    assert_eq!(decision.approval_id(), fixture.approval.id);
 }
 
 #[test]
-fn rejects_attempt_bound_to_a_different_approval() {
-    let fixture = fixture();
-    let attempt = ExecutionAttempt::new(id(7), id(1), id(2), id(8));
+fn refuses_each_value_that_was_not_the_one_approved() {
+    use ApprovalBindingError as Error;
+    let limits = TestLimits::baseline().into_resource_limits();
+    let change = |edit: fn(&mut Fixture, ResourceLimits)| {
+        let mut changed = fixture();
+        edit(&mut changed, limits);
+        refusal(&changed)
+    };
 
-    assert_eq!(
-        attempt.validate_binding(
-            &fixture.request,
-            &fixture.approval,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
+    for (case, refused, expected) in [
+        (
+            "request of another run",
+            change(|f, _| f.request = request(id(2), id(8), "local-fixture")),
+            Error::RunMismatch,
         ),
-        Err(ExecutionAttemptBindingError::ApprovalMismatch)
-    );
-}
-
-#[test]
-fn rejects_attempt_bound_to_a_different_request() {
-    let fixture = fixture();
-    let attempt = ExecutionAttempt::new(id(7), id(1), id(8), id(6));
-
-    assert_eq!(
-        attempt.validate_binding(
-            &fixture.request,
-            &fixture.approval,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
+        (
+            "policy of another run",
+            change(|f, limits| f.policy = policy(id(3), id(8), id(4), id(5), limits)),
+            Error::RunMismatch,
         ),
-        Err(ExecutionAttemptBindingError::RequestMismatch)
-    );
-}
-
-#[test]
-fn rejects_attempt_from_a_different_run() {
-    let fixture = fixture();
-    let attempt = ExecutionAttempt::new(id(7), id(8), id(2), id(6));
-
-    assert_eq!(
-        attempt.validate_binding(
-            &fixture.request,
-            &fixture.approval,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
+        (
+            "another request",
+            change(|f, _| f.request = request(id(8), id(1), "local-fixture")),
+            Error::RequestMismatch,
         ),
-        Err(ExecutionAttemptBindingError::RunMismatch)
-    );
-}
-
-#[test]
-fn rejects_changed_policy_revision() {
-    let fixture = fixture();
-    let changed_policy = ScopePolicy::try_new(
-        fixture.policy.id(),
-        fixture.policy.run_id(),
-        fixture.policy.fixture_config_revision_id(),
-        fixture.policy.execution_config_revision_id(),
-        time(11),
-        time(20),
-        *fixture.policy.resource_limits(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        fixture.approval.validate(
-            &fixture.request,
-            &changed_policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
+        (
+            "another policy revision",
+            change(|f, limits| f.policy = policy(id(8), id(1), id(4), id(5), limits)),
+            Error::PolicyRevisionMismatch,
         ),
-        Err(ApprovalBindingError::PolicyRevisionMismatch)
-    );
-}
-
-#[test]
-fn rejects_changed_execution_configuration_revision() {
-    let fixture = fixture();
-    let changed_config = ExecutionConfigRevision::new(
-        fixture.execution_config.id(),
-        TestLimits::with_capture(Duration::from_secs(14), 10_485_760, 104_857_600)
-            .into_resource_limits(),
-    );
-
-    assert_eq!(
-        fixture.approval.validate(
-            &fixture.request,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &changed_config,
+        (
+            "another fixture configuration",
+            change(|f, _| {
+                f.fixture_config = FixtureConfigRevision::try_new(id(8), "local-fixture").unwrap();
+            }),
+            Error::FixtureConfigRevisionMismatch,
         ),
-        Err(ApprovalBindingError::ExecutionConfigRevisionMismatch)
-    );
-}
-
-#[test]
-fn rejects_request_from_a_different_run() {
-    let fixture = fixture();
-    let other_run = ProbeRequest::try_new(id(8), id(8), 1, "local-fixture", "GET", "/").unwrap();
-
-    assert_eq!(
-        fixture.approval.validate(
-            &other_run,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
+        (
+            "policy for another fixture configuration",
+            change(|f, limits| f.policy = policy(id(3), id(1), id(8), id(5), limits)),
+            Error::FixtureConfigRevisionMismatch,
         ),
-        Err(ApprovalBindingError::RunMismatch)
-    );
-}
-
-#[test]
-fn rejects_fixture_configuration_from_a_different_revision() {
-    let fixture = fixture();
-    let other_fixture_config = FixtureConfigRevision::try_new(id(8), "local-fixture").unwrap();
-
-    assert_eq!(
-        fixture.approval.validate(
-            &fixture.request,
-            &fixture.policy,
-            &other_fixture_config,
-            &fixture.execution_config,
+        (
+            "another execution configuration",
+            change(|f, limits| f.execution_config = ExecutionConfigRevision::new(id(8), limits)),
+            Error::ExecutionConfigRevisionMismatch,
         ),
-        Err(ApprovalBindingError::FixtureConfigRevisionMismatch)
-    );
-}
-
-#[test]
-fn rejects_execution_configuration_from_a_different_revision() {
-    let fixture = fixture();
-    let other_execution_config =
-        ExecutionConfigRevision::new(id(8), *fixture.execution_config.resource_limits());
-
-    assert_eq!(
-        fixture.approval.validate(
-            &fixture.request,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &other_execution_config,
+        (
+            "policy for another execution configuration",
+            change(|f, limits| f.policy = policy(id(3), id(1), id(4), id(8), limits)),
+            Error::ExecutionConfigRevisionMismatch,
         ),
-        Err(ApprovalBindingError::ExecutionConfigRevisionMismatch)
-    );
-}
-
-#[test]
-fn rejects_a_different_request_id_in_the_same_run() {
-    let fixture = fixture();
-    let request = ProbeRequest::try_new(
-        id(8),
-        fixture.request.run_id(),
-        1,
-        "local-fixture",
-        "GET",
-        "/",
-    )
-    .unwrap();
-
-    assert_eq!(
-        fixture.approval.validate(
-            &request,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
+        (
+            "approval of another fixture configuration",
+            change(|f, _| f.approval.fixture_config_revision_id = id(8)),
+            Error::FixtureConfigRevisionMismatch,
         ),
-        Err(ApprovalBindingError::RequestMismatch)
-    );
-}
-
-#[test]
-fn rejects_a_policy_from_another_run() {
-    let fixture = fixture();
-    let policy = ScopePolicy::try_new(
-        fixture.policy.id(),
-        id(8),
-        fixture.policy.fixture_config_revision_id(),
-        fixture.policy.execution_config_revision_id(),
-        time(10),
-        time(20),
-        *fixture.policy.resource_limits(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        fixture.approval.validate(
-            &fixture.request,
-            &policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
+        (
+            "approval of another execution configuration",
+            change(|f, _| f.approval.execution_config_revision_id = id(8)),
+            Error::ExecutionConfigRevisionMismatch,
         ),
-        Err(ApprovalBindingError::RunMismatch)
-    );
-}
-
-#[test]
-fn rejects_approval_creation_when_request_and_policy_runs_differ() {
-    let fixture = fixture();
-    let other_run_policy = ScopePolicy::try_new(
-        id(8),
-        id(8),
-        fixture.fixture_config.id(),
-        fixture.execution_config.id(),
-        time(10),
-        time(20),
-        *fixture.policy.resource_limits(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        ApprovalBinding::try_new(
-            id(9),
-            id(9),
-            &fixture.request,
-            &other_run_policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
-            *fixture.approval.resource_limits(),
+        (
+            "request for another fixture",
+            change(|f, _| f.request = request(id(2), id(1), "other-fixture")),
+            Error::FixtureKeyMismatch,
         ),
-        Err(ApprovalBindingError::RunMismatch)
-    );
-}
-
-#[test]
-fn rejects_a_request_fixture_key_not_bound_to_its_configuration() {
-    let fixture = fixture();
-    let request = ProbeRequest::try_new(id(8), id(1), 1, "other-fixture", "GET", "/").unwrap();
-
-    assert_eq!(
-        ApprovalBinding::try_new(
-            id(9),
-            id(9),
-            &request,
-            &fixture.policy,
-            &fixture.fixture_config,
-            &fixture.execution_config,
-            *fixture.approval.resource_limits(),
+        (
+            "fixture key in another case",
+            change(|f, _| f.request = request(id(2), id(1), "Local-Fixture")),
+            Error::FixtureKeyMismatch,
         ),
-        Err(ApprovalBindingError::FixtureKeyMismatch)
-    );
+    ] {
+        assert_eq!(refused, Some(expected), "{case}");
+    }
 }
 
 #[test]
@@ -972,31 +717,6 @@ fn active_run_can_reach_each_documented_terminal_lifecycle() {
         run.transition(RunLifecycle::Active).unwrap();
         assert_eq!(run.transition(terminal), Ok(()));
         assert_eq!(run.lifecycle(), terminal);
-    }
-}
-
-#[test]
-fn attempt_outcome_and_observation_are_independent_for_every_combination() {
-    let outcomes = [
-        ExecutionOutcome::NotStarted(NotStartedReason::Denied),
-        ExecutionOutcome::NotStarted(NotStartedReason::Cancelled),
-        ExecutionOutcome::NotStarted(NotStartedReason::LaunchFailed),
-        ExecutionOutcome::Completed,
-        ExecutionOutcome::Interrupted,
-        ExecutionOutcome::Unknown,
-    ];
-    let observations = [
-        ObservationAvailability::Unavailable(CaptureReasonCode::SourceUnavailable),
-        ObservationAvailability::Complete,
-        ObservationAvailability::Incomplete(CaptureReasonCode::CapExceeded),
-    ];
-
-    for outcome in outcomes {
-        for observation in observations {
-            let result = AttemptAssessment::new(outcome, observation);
-            assert_eq!(result.outcome(), outcome);
-            assert_eq!(result.observation(), observation);
-        }
     }
 }
 
@@ -1094,16 +814,4 @@ fn ineligibility_takes_precedence_over_an_exhausted_budget() {
         ),
         AdmissionOutcome::Rejected(AdmissionRejection::RunNotEligible)
     );
-}
-
-#[test]
-fn http_status_is_an_observation_not_a_finding() {
-    for status in [100, 200, 399, 400, 599] {
-        let result = CheckObservation::HttpStatus(status);
-        assert_eq!(
-            result,
-            CheckObservation::HttpStatus(status),
-            "status {status} should be recorded as an observation"
-        );
-    }
 }

@@ -343,9 +343,12 @@ defaults are:
 | `lock_timeout` | 10 seconds | Each lock wait is bounded. It is longer than the idle limit, so a waiting command outlasts a stalled one. |
 
 A lock wait that runs out returns SQLSTATE `55P03` as a database error. Nothing was
-written, so the same command can be retried. The trigger that refuses writes to a
-closed capture also refuses, with `55000`, any isolation level other than
-`READ COMMITTED`, because a role can choose its own.
+written, so the same command can be retried. Every command reports a database failure as
+`StorageError`, whose `is_retryable` says whether the identical request may succeed
+later: an unknown commit outcome, a lost connection, a deadlock, or a timeout, but not a
+refused row. The trigger that refuses writes to a closed capture also refuses, with
+`55000`, any isolation level other than `READ COMMITTED`, because a role can choose its
+own.
 
 `Proposed`: the control service gives revocation and abort their own small connection
 pool, so waiting starts cannot use up the connections needed to stop work.
@@ -778,10 +781,10 @@ ingestion role. Every step takes the run capture lock first. The event payloads 
    is ever retained above it. With no budget left it is zero: the artifact opens empty
    and ends as `Incomplete(cap_exceeded)` when a body byte arrives. That is not an
    execution outcome, and is unreachable in M1, which allows one attempt per run.
-2. **Append.** Store chunks of 1 byte to 16 KiB, numbered from zero without gaps, each in
-   its own transaction. A trigger adds each chunk to the artifact's `retained_bytes`, so
-   the limit holds during staging too.
-   A chunk that does not fit is refused whole; the caller may store the part that fits
+2. **Append.** Store the next 1 byte to 1 MiB in one transaction, split into chunks of at
+   most 16 KiB, numbered from zero without gaps. A trigger adds each chunk to the
+   artifact's `retained_bytes`, so the limit holds during staging too.
+   An append that does not fit is refused whole; the caller may store the part that fits
    and then finalizes as `Incomplete(cap_exceeded)`. A stream that ends exactly at its
    limit may be complete; only additional data establishes excess.
 3. **Finalize.** In one transaction, make the artifact immutable, replace its
@@ -791,8 +794,8 @@ ingestion role. Every step takes the run capture lock first. The event payloads 
    the response declared, if it declared one.
 4. **No response.** Record `Unavailable(reason)` with its event. No accounting changes.
 
-Retries are safe: the caller chooses the artifact ID, and that ID with the chunk
-number identifies a write. An identical retry changes nothing and returns the stored
+Retries are safe: the caller chooses the artifact ID, and that ID with the first
+chunk number identifies an append. An identical retry changes nothing and returns the stored
 result; different content under the same identity is a conflict.
 
 Bound all cleanup after failure or termination; detecting excess must not require

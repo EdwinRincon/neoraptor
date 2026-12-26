@@ -9,9 +9,11 @@ use common::{
     start_env,
 };
 use neoraptor::domain::CaptureReasonCode;
+use neoraptor_db::StorageError;
 use neoraptor_db::evidence::{
-    BeginCapture, CaptureError, Chunk, Completeness, FinalizeCapture, Finalized, Unavailable,
-    append_chunk, begin_capture, finalize_capture, record_unavailable,
+    AppendBytes, BeginCapture, CaptureError, Completeness, FinalizeCapture, Finalized,
+    MAX_APPEND_BYTES, MAX_CHUNK_BYTES, Unavailable, append_bytes, begin_capture, finalize_capture,
+    record_unavailable,
 };
 use uuid::Uuid;
 
@@ -46,11 +48,11 @@ impl Attempt {
         }
     }
 
-    fn chunk<'a>(&self, number: u32, bytes: &'a [u8]) -> Chunk<'a> {
-        Chunk {
+    fn body<'a>(&self, first_chunk: u32, bytes: &'a [u8]) -> AppendBytes<'a> {
+        AppendBytes {
             run_id: self.run_id,
             artifact_id: self.artifact_id,
-            number,
+            first_chunk,
             bytes,
         }
     }
@@ -126,12 +128,33 @@ impl Ctx {
         a
     }
 
+    /// An open capture that can hold [`MAX_APPEND_BYTES`].
+    async fn open_large(&self) -> Attempt {
+        let limit = i64::try_from(MAX_APPEND_BYTES).unwrap();
+        let a = self
+            .launched_with(&[
+                ("artifact_capture_bytes", Some(limit)),
+                ("run_capture_bytes", Some(limit)),
+            ])
+            .await;
+        sqlx::query(
+            "UPDATE neoraptor.run_capture_accounting SET capture_limit = $2 WHERE run_id = $1",
+        )
+        .bind(a.run_id)
+        .bind(limit)
+        .execute(&self.env.migrator)
+        .await
+        .expect("raise the run's limit");
+        self.begin(&a.begin()).await.expect("begin");
+        a
+    }
+
     async fn begin(&self, request: &BeginCapture<'_>) -> Result<u64, CaptureError> {
         begin_capture(&self.env.ingestion, request).await
     }
 
-    async fn append(&self, chunk: &Chunk<'_>) -> Result<(), CaptureError> {
-        append_chunk(&self.env.ingestion, chunk).await
+    async fn append(&self, request: &AppendBytes<'_>) -> Result<u32, CaptureError> {
+        append_bytes(&self.env.ingestion, request).await
     }
 
     async fn finalize(&self, request: &FinalizeCapture) -> Result<Finalized, CaptureError> {
@@ -232,7 +255,7 @@ async fn an_exhausted_budget_still_keeps_the_response_status() {
     .await
     .expect("exhaust the budget");
     assert_eq!(ctx.begin(&a.begin()).await.expect("begin"), 0);
-    let err = ctx.append(&a.chunk(0, b"a")).await.unwrap_err();
+    let err = ctx.append(&a.body(0, b"a")).await.unwrap_err();
     assert!(
         matches!(err, CaptureError::LimitExceeded { remaining: 0 }),
         "{err}"
@@ -352,8 +375,8 @@ async fn a_second_artifact_for_an_attempt_conflicts() {
 async fn a_chunk_past_the_limit_is_refused_and_not_stored() {
     let ctx = Ctx::new().await;
     let a = ctx.open(5).await;
-    ctx.append(&a.chunk(0, b"abc")).await.expect("append");
-    let err = ctx.append(&a.chunk(1, b"def")).await.unwrap_err();
+    ctx.append(&a.body(0, b"abc")).await.expect("append");
+    let err = ctx.append(&a.body(1, b"def")).await.unwrap_err();
     assert!(
         matches!(err, CaptureError::LimitExceeded { remaining: 2 }),
         "{err}"
@@ -365,8 +388,8 @@ async fn a_chunk_past_the_limit_is_refused_and_not_stored() {
 async fn a_capture_ending_exactly_at_the_limit_can_be_complete() {
     let ctx = Ctx::new().await;
     let a = ctx.open(5).await;
-    ctx.append(&a.chunk(0, b"abc")).await.expect("append");
-    ctx.append(&a.chunk(1, b"de")).await.expect("append");
+    ctx.append(&a.body(0, b"abc")).await.expect("append");
+    ctx.append(&a.body(1, b"de")).await.expect("append");
     let finalized = ctx
         .finalize(&a.finalize(Completeness::Complete))
         .await
@@ -378,13 +401,13 @@ async fn a_capture_ending_exactly_at_the_limit_can_be_complete() {
 async fn a_gap_is_refused() {
     let ctx = Ctx::new().await;
     let a = ctx.open(30).await;
-    let err = ctx.append(&a.chunk(1, b"a")).await.unwrap_err();
+    let err = ctx.append(&a.body(1, b"a")).await.unwrap_err();
     assert!(
         matches!(err, CaptureError::ChunkOutOfOrder { expected: 0 }),
         "{err}"
     );
-    ctx.append(&a.chunk(0, b"a")).await.expect("first chunk");
-    let err = ctx.append(&a.chunk(2, b"c")).await.unwrap_err();
+    ctx.append(&a.body(0, b"a")).await.expect("first chunk");
+    let err = ctx.append(&a.body(2, b"c")).await.unwrap_err();
     assert!(
         matches!(err, CaptureError::ChunkOutOfOrder { expected: 1 }),
         "{err}"
@@ -395,31 +418,94 @@ async fn a_gap_is_refused() {
 async fn a_chunk_retry_is_safe_only_with_the_same_bytes() {
     let ctx = Ctx::new().await;
     let a = ctx.open(3).await;
-    ctx.append(&a.chunk(0, b"abc")).await.expect("append");
-    ctx.append(&a.chunk(0, b"abc"))
+    ctx.append(&a.body(0, b"abc")).await.expect("append");
+    ctx.append(&a.body(0, b"abc"))
         .await
         .expect("identical retry");
     assert_eq!(ctx.chunks(a).await, 1);
-    let err = ctx.append(&a.chunk(0, b"abd")).await.unwrap_err();
+    let err = ctx.append(&a.body(0, b"abd")).await.unwrap_err();
     assert!(matches!(err, CaptureError::Conflict), "{err}");
 }
 
 #[tokio::test]
-async fn an_empty_or_oversized_chunk_is_refused() {
+async fn an_empty_or_oversized_append_is_refused() {
     let ctx = Ctx::new().await;
     let a = ctx.open(30).await;
-    for bytes in [vec![], vec![0; 16_385]] {
-        let err = ctx.append(&a.chunk(0, &bytes)).await.unwrap_err();
-        assert!(matches!(err, CaptureError::InvalidChunk), "{err}");
+    for bytes in [vec![], vec![0; MAX_APPEND_BYTES + 1]] {
+        let err = ctx.append(&a.body(0, &bytes)).await.unwrap_err();
+        assert!(matches!(err, CaptureError::InvalidLength), "{err}");
     }
+}
+
+/// More than two chunks, and the last one shorter.
+fn long_body() -> Vec<u8> {
+    (0..=250).cycle().take(2 * MAX_CHUNK_BYTES + 5).collect()
+}
+
+#[tokio::test]
+async fn a_long_append_is_stored_as_consecutive_chunks() {
+    let ctx = Ctx::new().await;
+    let a = ctx.open_large().await;
+    let body = long_body();
+    assert_eq!(ctx.append(&a.body(0, b"abc")).await.expect("first"), 1);
+    assert_eq!(ctx.append(&a.body(1, &body)).await.expect("second"), 4);
+
+    let (numbers, stored): (Vec<i32>, Vec<u8>) = sqlx::query_as(
+        "SELECT array_agg(chunk_number ORDER BY chunk_number), \
+                string_agg(chunk_bytes, ''::bytea ORDER BY chunk_number) \
+         FROM neoraptor.artifact_chunks WHERE artifact_id = $1",
+    )
+    .bind(a.artifact_id)
+    .fetch_one(&ctx.env.control)
+    .await
+    .expect("read chunks");
+    assert_eq!(numbers, [0, 1, 2, 3]);
+    assert!(stored == [b"abc", body.as_slice()].concat());
+}
+
+#[tokio::test]
+async fn a_long_append_is_retried_whole() {
+    let ctx = Ctx::new().await;
+    let a = ctx.open_large().await;
+    let body = long_body();
+    for _ in 0..2 {
+        assert_eq!(ctx.append(&a.body(0, &body)).await.expect("append"), 3);
+    }
+    assert_eq!(ctx.chunks(a).await, 3);
+
+    let mut changed = body.clone();
+    changed[2 * MAX_CHUNK_BYTES] ^= 1;
+    let longer = [body.as_slice(), &[0; MAX_CHUNK_BYTES]].concat();
+    for (first_chunk, bytes) in [(0, &changed), (0, &longer), (1, &body)] {
+        let err = ctx.append(&a.body(first_chunk, bytes)).await.unwrap_err();
+        assert!(matches!(err, CaptureError::Conflict), "{err}");
+    }
+    assert_eq!(ctx.chunks(a).await, 3);
+}
+
+#[tokio::test]
+async fn an_append_past_the_limit_stores_none_of_its_chunks() {
+    let ctx = Ctx::new().await;
+    let a = ctx.open_large().await;
+    let body = vec![0; MAX_APPEND_BYTES];
+    ctx.append(&a.body(0, &body[..MAX_CHUNK_BYTES]))
+        .await
+        .expect("first");
+    let err = ctx.append(&a.body(1, &body)).await.unwrap_err();
+    let left = (MAX_APPEND_BYTES - MAX_CHUNK_BYTES) as u64;
+    assert!(
+        matches!(err, CaptureError::LimitExceeded { remaining } if remaining == left),
+        "{err}"
+    );
+    assert_eq!(ctx.chunks(a).await, 1);
 }
 
 #[tokio::test]
 async fn finalizing_records_artifact_event_link_and_observation() {
     let ctx = Ctx::new().await;
     let a = ctx.open(30).await;
-    ctx.append(&a.chunk(0, b"ab")).await.expect("append");
-    ctx.append(&a.chunk(1, b"c")).await.expect("append");
+    ctx.append(&a.body(0, b"ab")).await.expect("append");
+    ctx.append(&a.body(1, b"c")).await.expect("append");
     let finalized = ctx
         .finalize(&a.finalize(Completeness::Complete))
         .await
@@ -487,7 +573,7 @@ async fn a_complete_capture_with_the_wrong_length_is_refused() {
         ..a.begin()
     };
     ctx.begin(&declared).await.expect("begin");
-    ctx.append(&a.chunk(0, b"abc")).await.expect("append");
+    ctx.append(&a.body(0, b"abc")).await.expect("append");
     let err = ctx
         .finalize(&a.finalize(Completeness::Complete))
         .await
@@ -502,7 +588,7 @@ async fn a_complete_capture_with_the_wrong_length_is_refused() {
 async fn finalizing_releases_the_reservation_once() {
     let ctx = Ctx::new().await;
     let a = ctx.open(30).await;
-    ctx.append(&a.chunk(0, b"abc")).await.expect("append");
+    ctx.append(&a.body(0, b"abc")).await.expect("append");
     let request = a.finalize(Completeness::Complete);
     let first = ctx.finalize(&request).await.expect("finalize");
     assert_eq!(ctx.counters(a).await, (0, 3));
@@ -512,7 +598,7 @@ async fn finalizing_releases_the_reservation_once() {
 
     let err = ctx.finalize(&a.finalize(CUT_OFF)).await.unwrap_err();
     assert!(matches!(err, CaptureError::Conflict), "{err}");
-    let err = ctx.append(&a.chunk(1, b"d")).await.unwrap_err();
+    let err = ctx.append(&a.body(1, b"d")).await.unwrap_err();
     assert!(matches!(err, CaptureError::AlreadyFinalized), "{err}");
 }
 
@@ -528,7 +614,10 @@ async fn a_lost_commit_is_indeterminate_and_a_retry_returns_the_result() {
     )
     .await;
     let err = finalize_capture(&lossy, &request).await.unwrap_err();
-    assert!(matches!(err, CaptureError::Indeterminate(_)), "{err:?}");
+    assert!(
+        matches!(err, CaptureError::Storage(StorageError::Indeterminate(_))),
+        "{err:?}"
+    );
     let finalized = ctx.finalize(&request).await.expect("retry");
     assert_eq!(finalized.digest, EMPTY_DIGEST);
     assert_eq!(ctx.events(a).await.len(), 2);
@@ -581,7 +670,7 @@ async fn a_closed_run_accepts_only_an_unavailable_observation() {
 
     let a = ctx.open(30).await;
     ctx.close(a).await;
-    let err = ctx.append(&a.chunk(0, b"a")).await.unwrap_err();
+    let err = ctx.append(&a.body(0, b"a")).await.unwrap_err();
     assert!(matches!(err, CaptureError::CaptureClosed), "{err}");
     let err = ctx.finalize(&a.finalize(CUT_OFF)).await.unwrap_err();
     assert!(matches!(err, CaptureError::CaptureClosed), "{err}");
@@ -595,7 +684,7 @@ async fn a_closed_run_accepts_only_an_unavailable_observation() {
 async fn concurrent_finalizations_give_one_result() {
     let ctx = Ctx::new().await;
     let a = ctx.open(30).await;
-    ctx.append(&a.chunk(0, b"abc")).await.expect("append");
+    ctx.append(&a.body(0, b"abc")).await.expect("append");
     let request = a.finalize(Completeness::Complete);
     let hold = hold_lock(&ctx.env, 5, Some(a.run_id)).await;
     let (first, second) = overlapping(
@@ -614,14 +703,14 @@ async fn concurrent_finalizations_give_one_result() {
 async fn a_chunk_racing_finalization_is_refused_or_included() {
     let ctx = Ctx::new().await;
     let a = ctx.open(30).await;
-    let chunk = a.chunk(0, b"abc");
+    let chunk = a.body(0, b"abc");
     let request = a.finalize(CUT_OFF);
     let hold = hold_lock(&ctx.env, 5, Some(a.run_id)).await;
     let (appended, finalized) =
         overlapping(&ctx.env, hold, ctx.append(&chunk), ctx.finalize(&request)).await;
     let finalized = finalized.expect("finalize");
     match appended {
-        Ok(()) => assert_eq!(finalized.retained_bytes, 3),
+        Ok(_) => assert_eq!(finalized.retained_bytes, 3),
         Err(CaptureError::AlreadyFinalized) => assert_eq!(finalized.retained_bytes, 0),
         Err(e) => panic!("unexpected {e}"),
     }

@@ -9,6 +9,7 @@ use common::{
     seed_run, start_env, until_waiting,
 };
 use neoraptor::domain::{AdmissionRejection, RunLifecycle};
+use neoraptor_db::StorageError;
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
 use neoraptor_db::replay::{LoadRun, LoadRunError, load_run};
 use neoraptor_db::slot::{Released, release_slot};
@@ -491,7 +492,7 @@ async fn a_run_whose_history_cannot_be_trusted_is_not_aborted() {
     seed_attempt_chain(&ctx.env, run_id, ctx.operator_id).await;
     let err = ctx.abort(run_id).await.unwrap_err();
     assert!(
-        matches!(err, AbortError::Unreadable(LoadRunError::Inconsistent)),
+        matches!(err, AbortError::Unreadable(LoadRunError::Inconsistent(_))),
         "{err}"
     );
     assert_eq!(ctx.events(run_id, "run_aborted").await, []);
@@ -552,7 +553,10 @@ async fn a_lost_stop_commit_is_indeterminate_and_a_retry_is_safe() {
 
     let lossy = commit_acknowledgement_losing_control_pool(&ctx.env, Phases::start()).await;
     let err = revoke_policy(&lossy, &ctx.revocation(a)).await.unwrap_err();
-    assert!(matches!(err, RevokeError::Indeterminate(_)), "{err}");
+    assert!(
+        matches!(err, RevokeError::Storage(StorageError::Indeterminate(_))),
+        "{err}"
+    );
     assert_eq!(ctx.revoke(a).await.expect("retry"), already);
     assert_eq!(ctx.events(a.run_id, "policy_revoked").await.len(), 1);
 
@@ -560,6 +564,9 @@ async fn a_lost_stop_commit_is_indeterminate_and_a_retry_is_safe() {
     let err = abort_run(&lossy, &ctx.abort_request(a.run_id))
         .await
         .unwrap_err();
-    assert!(matches!(err, AbortError::Indeterminate(_)), "{err}");
+    assert!(
+        matches!(err, AbortError::Storage(StorageError::Indeterminate(_))),
+        "{err}"
+    );
     assert_eq!(ctx.abort(a.run_id).await.expect("retry"), already);
 }

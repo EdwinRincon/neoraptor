@@ -10,6 +10,7 @@ use common::{
     seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
 };
 use neoraptor::domain::CaptureReasonCode;
+use neoraptor_db::StorageError;
 use neoraptor_db::evidence::{BeginCapture, Unavailable, begin_capture, record_unavailable};
 use neoraptor_db::recovery::{CloseCapture, close_capture, recover_capture};
 use neoraptor_db::slot::{ReleaseBlocker, ReleaseError, Released, release_slot};
@@ -495,7 +496,10 @@ async fn a_lost_release_commit_is_indeterminate_and_a_retry_is_safe() {
     let attempt = ctx.denied().await;
     let lossy = commit_acknowledgement_losing_control_pool(&ctx.env, Phases::start()).await;
     let err = release_slot(&lossy, attempt.id).await.unwrap_err();
-    assert!(matches!(err, ReleaseError::Indeterminate(_)), "{err}");
+    assert!(
+        matches!(err, ReleaseError::Storage(StorageError::Indeterminate(_))),
+        "{err}"
+    );
     assert_eq!(
         ctx.release(attempt).await.expect("retry"),
         Released::Already

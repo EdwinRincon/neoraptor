@@ -4,18 +4,18 @@
 //! Both operations judge the stored evidence with the same check, so an operator
 //! can never close a capture that recovery could still settle.
 
-use crate::events::{NewEvent, append_next, recorded_by};
+use crate::events::{EventKind, NewEvent, append_next, recorded_by};
 use crate::evidence::{
-    CaptureError, Completeness, FinalizeCapture, capture_closed, commit, finalize_staging,
-    load_artifact, observe_unavailable,
+    CaptureError, Completeness, capture_closed, finalize_staging, load_artifact,
+    observe_unavailable,
 };
-use crate::locks::{LockClass, lock};
-use crate::transaction::{self, lock_active_operator};
+use crate::locks::{RunCaptureLock, lock_run_append, lock_run_capture};
+use crate::payload::Payload;
+use crate::storage::{StorageError, storage_variant};
+use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::{CaptureReasonCode, ObservationAvailability};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
-
-const CAPTURE_CLOSED: &str = "capture_closed_unverified";
 
 /// What one recovery wrote. Empty when the run was already settled.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,11 +59,9 @@ pub enum RecoverError {
     WorkerMayRun,
     /// Nothing was written. An operator may close the run's capture.
     Unverifiable(UnverifiableReason),
-    /// Stored state is missing or unreadable.
-    Inconsistent,
-    /// The commit was not acknowledged; retry with the same run.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    /// Stored state is missing or unreadable. Names what.
+    Inconsistent(&'static str),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for RecoverError {
@@ -72,9 +70,8 @@ impl std::fmt::Display for RecoverError {
             Self::NotFound => f.write_str("run not found"),
             Self::WorkerMayRun => f.write_str("a worker of the run may still be running"),
             Self::Unverifiable(reason) => write!(f, "evidence is unverifiable: {}", reason.code()),
-            Self::Inconsistent => f.write_str("stored state is inconsistent"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Inconsistent(what) => write!(f, "stored state is inconsistent: {what}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -82,26 +79,22 @@ impl std::fmt::Display for RecoverError {
 impl std::error::Error for RecoverError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for RecoverError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(RecoverError);
 
 /// The evidence was verified first, so a refused capture step means the stored
 /// state is not what was read.
 impl From<CaptureError> for RecoverError {
     fn from(error: CaptureError) -> Self {
         match error {
-            CaptureError::Database(e) => Self::Database(e),
-            CaptureError::Indeterminate(e) => Self::Indeterminate(e),
-            _ => Self::Inconsistent,
+            CaptureError::Storage(e) => Self::Storage(e),
+            CaptureError::Inconsistent(what) => Self::Inconsistent(what),
+            _ => Self::Inconsistent("evidence that changed after it was verified"),
         }
     }
 }
@@ -124,9 +117,7 @@ pub enum CloseCaptureError {
     CaptureRecoverable,
     /// Another operator closed it.
     AlreadyClosed,
-    /// The commit was not acknowledged; retry with the same request.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for CloseCaptureError {
@@ -137,8 +128,7 @@ impl std::fmt::Display for CloseCaptureError {
             Self::WorkerMayRun => f.write_str("a worker of the run may still be running"),
             Self::CaptureRecoverable => f.write_str("the run's capture can be recovered"),
             Self::AlreadyClosed => f.write_str("another operator closed the run's capture"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -146,17 +136,13 @@ impl std::fmt::Display for CloseCaptureError {
 impl std::error::Error for CloseCaptureError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for CloseCaptureError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(CloseCaptureError);
 
 /// Gives every launched attempt an observation and makes the run's counters match
 /// its verified artifacts, all or nothing. Runs as the ingestion role.
@@ -164,8 +150,8 @@ impl From<sqlx::Error> for CloseCaptureError {
 /// Call it when ingestion starts, before it accepts output: it ends any capture
 /// still in progress as incomplete. Reads every byte the run retains.
 pub async fn recover_capture(pool: &PgPool, run_id: Uuid) -> Result<Recovered, RecoverError> {
-    let mut tx = transaction::begin_write(pool).await?;
-    lock(&mut tx, LockClass::RunCapture, Some(run_id)).await?;
+    let mut tx = begin_write(pool).await?;
+    let capture = lock_run_capture(&mut tx, run_id).await?;
     if !run_exists(&mut tx, run_id).await? {
         return Err(RecoverError::NotFound);
     }
@@ -175,10 +161,10 @@ pub async fn recover_capture(pool: &PgPool, run_id: Uuid) -> Result<Recovered, R
     }
 
     let closed = capture_closed(&mut tx, run_id).await?;
-    let counters_corrected = !closed && settle_counters(&mut tx, run_id).await?;
+    let counters_corrected = !closed && settle_counters(&mut tx, &capture).await?;
     let mut observations = Vec::new();
     for attempt in attempts.iter().filter(|a| a.launched && !a.observed) {
-        let availability = observe(&mut tx, run_id, attempt, closed).await?;
+        let availability = observe(&mut tx, &capture, attempt, closed).await?;
         observations.push(RecordedObservation {
             attempt_id: attempt.id,
             availability,
@@ -198,17 +184,17 @@ pub async fn recover_capture(pool: &PgPool, run_id: Uuid) -> Result<Recovered, R
 /// nothing. Runs as the control role. Reads every byte the run retains.
 pub async fn close_capture(pool: &PgPool, request: &CloseCapture) -> Result<(), CloseCaptureError> {
     let run_id = request.run_id;
-    let mut tx = transaction::begin_write(pool).await?;
+    let mut tx = begin_write(pool).await?;
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(CloseCaptureError::OperatorNotActive);
     }
-    lock(&mut tx, LockClass::RunCapture, Some(run_id)).await?;
+    let capture = lock_run_capture(&mut tx, run_id).await?;
     // Before the attempts are read, so none can be launched meanwhile.
-    lock(&mut tx, LockClass::RunAppend, Some(run_id)).await?;
+    let append = lock_run_append(&mut tx, run_id).await?;
     if !run_exists(&mut tx, run_id).await? {
         return Err(CloseCaptureError::NotFound);
     }
-    match recorded_by(&mut tx, run_id, CAPTURE_CLOSED).await? {
+    match recorded_by(&mut tx, &append, EventKind::CaptureClosedUnverified).await? {
         Some(operator_id) if operator_id == request.operator_id => return Ok(()),
         Some(_) => return Err(CloseCaptureError::AlreadyClosed),
         None => {}
@@ -217,20 +203,20 @@ pub async fn close_capture(pool: &PgPool, request: &CloseCapture) -> Result<(), 
     if attempts.iter().any(Attempt::worker_may_run) {
         return Err(CloseCaptureError::WorkerMayRun);
     }
-    let evidence = Evidence::load(&mut tx, run_id).await?;
+    let evidence = Evidence::load(&mut tx, &capture).await?;
     let Some(problem) = evidence.problem() else {
         return Err(CloseCaptureError::CaptureRecoverable);
     };
 
     let payload = closure_payload(&evidence, &problem);
-    let event = NewEvent::by_operator(CAPTURE_CLOSED, request.operator_id, payload);
-    append_next(&mut tx, run_id, &event).await?;
-    transaction::commit(
-        tx,
-        CloseCaptureError::Database,
-        CloseCaptureError::Indeterminate,
-    )
-    .await
+    let event = NewEvent::by_operator(
+        EventKind::CaptureClosedUnverified,
+        request.operator_id,
+        payload,
+    );
+    append_next(&mut tx, &append, &event).await?;
+    commit(tx).await?;
+    Ok(())
 }
 
 async fn run_exists(conn: &mut PgConnection, run_id: Uuid) -> Result<bool, sqlx::Error> {
@@ -279,8 +265,8 @@ async fn load_attempts(conn: &mut PgConnection, run_id: Uuid) -> Result<Vec<Atte
 
 /// Records the observation of a launched attempt that has none.
 async fn observe(
-    conn: &mut PgConnection,
-    run_id: Uuid,
+    tx: &mut Transaction<'_, Postgres>,
+    lock: &RunCaptureLock,
     attempt: &Attempt,
     closed: bool,
 ) -> Result<ObservationAvailability, RecoverError> {
@@ -290,31 +276,29 @@ async fn observe(
         CaptureReasonCode::RecoveryInterrupted
     };
     if let (Some(artifact_id), false) = (attempt.artifact_id, closed) {
-        let request = FinalizeCapture {
-            run_id,
-            artifact_id,
-            completeness: Completeness::Incomplete(reason),
-        };
-        let artifact = load_artifact(conn, run_id, artifact_id).await?;
-        finalize_staging(conn, &request, &artifact).await?;
+        let artifact = load_artifact(tx, lock, artifact_id).await?;
+        finalize_staging(tx, lock, &artifact, Completeness::Incomplete(reason)).await?;
         return Ok(ObservationAvailability::Incomplete(reason));
     }
-    observe_unavailable(conn, run_id, attempt.id, attempt.request_id, reason).await?;
+    observe_unavailable(tx, lock, attempt.id, attempt.request_id, reason).await?;
     Ok(ObservationAvailability::Unavailable(reason))
 }
 
 /// Verifies the run's evidence and replaces its counters if they disagree.
-/// Returns whether they did. Hold the run capture lock.
-async fn settle_counters(conn: &mut PgConnection, run_id: Uuid) -> Result<bool, RecoverError> {
+/// Returns whether they did.
+async fn settle_counters(
+    tx: &mut Transaction<'_, Postgres>,
+    lock: &RunCaptureLock,
+) -> Result<bool, RecoverError> {
     // Artifact rows come before the run append lock in the lock order.
     sqlx::query(
         "SELECT id FROM neoraptor.evidence_artifacts WHERE run_id = $1 \
          ORDER BY id FOR NO KEY UPDATE",
     )
-    .bind(run_id)
-    .execute(&mut *conn)
+    .bind(lock.run_id())
+    .execute(&mut **tx)
     .await?;
-    let evidence = Evidence::load(conn, run_id).await?;
+    let evidence = Evidence::load(tx, lock).await?;
     if let Some(problem) = evidence.problem() {
         return Err(RecoverError::Unverifiable(problem.reason));
     }
@@ -327,32 +311,20 @@ async fn settle_counters(conn: &mut PgConnection, run_id: Uuid) -> Result<bool, 
         "UPDATE neoraptor.run_capture_accounting \
          SET reserved_bytes = $2, retained_bytes = $3, updated_at = now() WHERE run_id = $1",
     )
-    .bind(run_id)
+    .bind(lock.run_id())
     .bind(totals.reserved)
     .bind(totals.retained)
-    .execute(&mut *conn)
+    .execute(&mut **tx)
     .await?;
-    lock(conn, LockClass::RunAppend, Some(run_id)).await?;
-    let event = NewEvent {
-        id: Uuid::now_v7(),
-        kind: "accounting_reconciliation_recorded".into(),
-        schema_version: 1,
-        actor: "worker_report".into(),
-        actor_operator_id: None,
-        actor_reference: "ingestion".into(),
-        request_id: None,
-        policy_revision_id: None,
-        attempt_id: None,
-        payload: format!(
-            r#"{{"prior_reserved_bytes":{},"prior_retained_bytes":{},"reserved_bytes":{},"retained_bytes":{},"artifact_ids":{}}}"#,
-            evidence.counters.reserved,
-            evidence.counters.retained,
-            totals.reserved,
-            totals.retained,
-            json_ids(&evidence.artifact_ids()),
-        ),
-    };
-    append_next(conn, run_id, &event).await?;
+    let payload = Payload::new()
+        .integer("prior_reserved_bytes", evidence.counters.reserved)
+        .integer("prior_retained_bytes", evidence.counters.retained)
+        .integer("reserved_bytes", totals.reserved)
+        .integer("retained_bytes", totals.retained)
+        .ids("artifact_ids", &evidence.artifact_ids());
+    let append = lock_run_append(tx, lock.run_id()).await?;
+    let event = NewEvent::by_ingestion(EventKind::AccountingReconciliationRecorded, payload);
+    append_next(tx, &append, &event).await?;
     Ok(true)
 }
 
@@ -385,13 +357,12 @@ struct Problem {
 }
 
 impl Evidence {
-    /// Hold the run capture lock.
-    async fn load(conn: &mut PgConnection, run_id: Uuid) -> Result<Self, sqlx::Error> {
+    async fn load(conn: &mut PgConnection, lock: &RunCaptureLock) -> Result<Self, sqlx::Error> {
         let (capture_limit, reserved, retained) = sqlx::query_as(
             "SELECT capture_limit, reserved_bytes, retained_bytes \
              FROM neoraptor.run_capture_accounting WHERE run_id = $1",
         )
-        .bind(run_id)
+        .bind(lock.run_id())
         .fetch_one(&mut *conn)
         .await?;
         // A staging artifact has no digest yet.
@@ -413,7 +384,7 @@ impl Evidence {
              ) c \
              WHERE a.run_id = $1 ORDER BY a.id",
         )
-        .bind(run_id)
+        .bind(lock.run_id())
         .fetch_all(conn)
         .await?;
         Ok(Self {
@@ -474,21 +445,13 @@ impl Evidence {
     }
 }
 
-/// Every value is a fixed code, a UUID, or an integer, so none needs escaping.
-fn closure_payload(evidence: &Evidence, problem: &Problem) -> String {
+fn closure_payload(evidence: &Evidence, problem: &Problem) -> Payload {
     let totals = evidence.totals();
-    format!(
-        r#"{{"reason":"{}","reserved_bytes":{},"retained_bytes":{},"artifact_reserved_bytes":{},"artifact_retained_bytes":{},"artifact_ids":{}}}"#,
-        problem.reason.code(),
-        evidence.counters.reserved,
-        evidence.counters.retained,
-        totals.reserved,
-        totals.retained,
-        json_ids(&problem.artifact_ids),
-    )
-}
-
-fn json_ids(ids: &[Uuid]) -> String {
-    let quoted: Vec<String> = ids.iter().map(|id| format!(r#""{id}""#)).collect();
-    format!("[{}]", quoted.join(","))
+    Payload::new()
+        .text("reason", problem.reason.code())
+        .integer("reserved_bytes", evidence.counters.reserved)
+        .integer("retained_bytes", evidence.counters.retained)
+        .integer("artifact_reserved_bytes", totals.reserved)
+        .integer("artifact_retained_bytes", totals.retained)
+        .ids("artifact_ids", &problem.artifact_ids)
 }

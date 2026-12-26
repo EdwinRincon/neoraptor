@@ -8,9 +8,10 @@ use common::{
     seed_deployment_identity, seed_operator, seed_run, start_env, until_waiting,
 };
 use neoraptor::domain::{CaptureReasonCode, ObservationAvailability};
+use neoraptor_db::StorageError;
 use neoraptor_db::evidence::{
-    BeginCapture, CaptureError, Chunk, Completeness, FinalizeCapture, append_chunk, begin_capture,
-    finalize_capture,
+    AppendBytes, BeginCapture, CaptureError, Completeness, FinalizeCapture, append_bytes,
+    begin_capture, finalize_capture,
 };
 use neoraptor_db::recovery::{
     CloseCapture, CloseCaptureError, RecordedObservation, RecoverError, Recovered,
@@ -137,14 +138,19 @@ impl Ctx {
         a
     }
 
-    async fn append(&self, a: Attempt, number: u32, bytes: &[u8]) -> Result<(), CaptureError> {
-        let chunk = Chunk {
+    async fn append(
+        &self,
+        a: Attempt,
+        first_chunk: u32,
+        bytes: &[u8],
+    ) -> Result<u32, CaptureError> {
+        let request = AppendBytes {
             run_id: a.run_id,
             artifact_id: a.artifact_id,
-            number,
+            first_chunk,
             bytes,
         };
-        append_chunk(&self.env.ingestion, &chunk).await
+        append_bytes(&self.env.ingestion, &request).await
     }
 
     async fn recover(&self, a: Attempt) -> Result<Recovered, RecoverError> {
@@ -392,7 +398,10 @@ async fn a_lost_recovery_commit_is_indeterminate_and_a_retry_is_safe() {
     )
     .await;
     let err = recover_capture(&lossy, a.run_id).await.unwrap_err();
-    assert!(matches!(err, RecoverError::Indeterminate(_)), "{err:?}");
+    assert!(
+        matches!(err, RecoverError::Storage(StorageError::Indeterminate(_))),
+        "{err:?}"
+    );
     assert_eq!(ctx.recover(a).await.expect("retry"), nothing());
     assert_eq!(ctx.events(a).await.len(), 2);
 }
@@ -508,7 +517,10 @@ async fn only_the_same_operator_can_repeat_a_closure() {
     };
     let err = close_capture(&lossy, &request).await.unwrap_err();
     assert!(
-        matches!(err, CloseCaptureError::Indeterminate(_)),
+        matches!(
+            err,
+            CloseCaptureError::Storage(StorageError::Indeterminate(_))
+        ),
         "{err:?}"
     );
     ctx.close(a).await.expect("identical retry");

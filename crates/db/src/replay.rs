@@ -1,6 +1,8 @@
 //! Loading a run by replaying its events (docs/m1-protocol.md, "Replay").
 
+use crate::events::EventKind;
 use crate::evidence::parse_reason_code;
+use crate::storage::{StorageError, storage_variant};
 use neoraptor::domain::{
     EngagementId, ExecutionAttemptId, ExecutionOutcome, NotStartedReason, ObservationAvailability,
     Run, RunId, TenantId,
@@ -39,9 +41,9 @@ pub enum LoadRunError {
         sequence: u64,
     },
     InvalidHistory(ReplayError),
-    /// The events disagree with the stored attempt or observation.
-    Inconsistent,
-    Database(sqlx::Error),
+    /// The events disagree with other stored records. Names what does not agree.
+    Inconsistent(&'static str),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for LoadRunError {
@@ -56,8 +58,8 @@ impl std::fmt::Display for LoadRunError {
                 write!(f, "event {sequence} has an invalid payload")
             }
             Self::InvalidHistory(e) => write!(f, "invalid history: {e}"),
-            Self::Inconsistent => f.write_str("events disagree with stored records"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Inconsistent(what) => write!(f, "events disagree with stored records: {what}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -66,17 +68,13 @@ impl std::error::Error for LoadRunError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidHistory(e) => Some(e),
-            Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for LoadRunError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(LoadRunError);
 
 impl From<ReplayError> for LoadRunError {
     fn from(error: ReplayError) -> Self {
@@ -112,7 +110,7 @@ pub(crate) async fn replay(
     loop {
         let page = load_page(conn, request.run_id, after).await?;
         for event in &page {
-            history.apply(event.sequence()?, event.fact()?)?;
+            history = history.apply(event.sequence()?, event.fact()?)?;
             after = event.event_sequence;
         }
         if page.len() < PAGE_SIZE {
@@ -121,7 +119,9 @@ pub(crate) async fn replay(
     }
     let state = history.finish()?;
     if load_attempts(conn, request.run_id).await? != recorded_attempt(&state) {
-        return Err(LoadRunError::Inconsistent);
+        return Err(LoadRunError::Inconsistent(
+            "the run's attempts or observations",
+        ));
     }
     Ok(state)
 }
@@ -171,7 +171,8 @@ async fn load_page(
 
 impl StoredEvent {
     fn sequence(&self) -> Result<u64, LoadRunError> {
-        u64::try_from(self.event_sequence).map_err(|_| LoadRunError::Inconsistent)
+        u64::try_from(self.event_sequence)
+            .map_err(|_| LoadRunError::Inconsistent("a negative event sequence"))
     }
 
     /// What the event means. Every kind is listed, so a new one is refused until
@@ -181,43 +182,44 @@ impl StoredEvent {
         if self.schema_version != SCHEMA_VERSION {
             return Err(LoadRunError::UnsupportedVersion { sequence });
         }
-        let fact = match self.kind.as_str() {
-            "run_created" => Some(RunFact::Created),
-            "attempt_prepared" => self.attempt().map(RunFact::AttemptPrepared),
-            "attempt_outcome_recorded" => self
+        let kind =
+            EventKind::from_label(&self.kind).ok_or(LoadRunError::UnknownKind { sequence })?;
+        let fact = match kind {
+            EventKind::RunCreated => Some(RunFact::Created),
+            EventKind::AttemptPrepared => self.attempt().map(RunFact::AttemptPrepared),
+            EventKind::AttemptOutcomeRecorded => self
                 .attempt()
                 .zip(parse_outcome(
                     self.outcome.as_deref(),
                     self.reason.as_deref(),
                 ))
                 .map(|(attempt, outcome)| RunFact::OutcomeRecorded(attempt, outcome)),
-            "observation_recorded" => self
+            EventKind::ObservationRecorded => self
                 .attempt()
                 .zip(parse_observation(
                     self.availability.as_deref(),
                     self.reason.as_deref(),
                 ))
                 .map(|(attempt, observation)| RunFact::ObservationRecorded(attempt, observation)),
-            "capture_closed_unverified" => Some(RunFact::CaptureClosed),
-            "run_aborted" => Some(RunFact::Aborted),
-            "request_proposed"
-            | "policy_evaluated"
-            | "start_busy"
-            | "approval_recorded"
-            | "policy_revoked"
-            | "dispatch_intent"
-            | "execution_claimed"
-            | "launch_authorized"
-            | "launch_denied"
-            | "worker_created"
-            | "worker_started"
-            | "worker_stopped"
-            | "launch_failed"
-            | "cancellation_requested"
-            | "artifact_finalized"
-            | "accounting_reconciliation_recorded"
-            | "execution_reconciliation_recorded" => Some(RunFact::NoStateChange),
-            _ => return Err(LoadRunError::UnknownKind { sequence }),
+            EventKind::CaptureClosedUnverified => Some(RunFact::CaptureClosed),
+            EventKind::RunAborted => Some(RunFact::Aborted),
+            EventKind::RequestProposed
+            | EventKind::PolicyEvaluated
+            | EventKind::StartBusy
+            | EventKind::ApprovalRecorded
+            | EventKind::PolicyRevoked
+            | EventKind::DispatchIntent
+            | EventKind::ExecutionClaimed
+            | EventKind::LaunchAuthorized
+            | EventKind::LaunchDenied
+            | EventKind::WorkerCreated
+            | EventKind::WorkerStarted
+            | EventKind::WorkerStopped
+            | EventKind::LaunchFailed
+            | EventKind::CancellationRequested
+            | EventKind::ArtifactFinalized
+            | EventKind::AccountingReconciliationRecorded
+            | EventKind::ExecutionReconciliationRecorded => Some(RunFact::NoStateChange),
         };
         fact.ok_or(LoadRunError::InvalidPayload { sequence })
     }
@@ -286,7 +288,7 @@ async fn load_attempts(
                 None => None,
                 Some(value) => Some(
                     parse_observation(Some(&value), reason.as_deref())
-                        .ok_or(LoadRunError::Inconsistent)?,
+                        .ok_or(LoadRunError::Inconsistent("an unreadable observation"))?,
                 ),
             };
             Ok((ExecutionAttemptId::from_bytes(*id.as_bytes()), observation))

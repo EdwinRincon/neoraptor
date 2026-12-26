@@ -3,6 +3,7 @@
 
 use crate::admission::StartError;
 use crate::limits::StoredLimits;
+use crate::storage::{StorageError, storage_variant};
 use neoraptor::domain::*;
 use sqlx::PgConnection;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,23 +22,19 @@ pub(crate) struct StartIdentity {
 pub(crate) enum EvaluationError {
     /// No such approval of this request in this run.
     NotFound,
-    /// Stored state is missing or unreadable.
-    Inconsistent,
-    Database(sqlx::Error),
+    /// Stored state is missing or unreadable. Names what.
+    Inconsistent(&'static str),
+    Storage(StorageError),
 }
 
-impl From<sqlx::Error> for EvaluationError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(EvaluationError);
 
 impl From<EvaluationError> for StartError {
     fn from(error: EvaluationError) -> Self {
         match error {
             EvaluationError::NotFound => Self::NotFound,
-            EvaluationError::Inconsistent => Self::Inconsistent,
-            EvaluationError::Database(e) => Self::Database(e),
+            EvaluationError::Inconsistent(what) => Self::Inconsistent(what),
+            EvaluationError::Storage(e) => Self::Storage(e),
         }
     }
 }
@@ -103,6 +100,17 @@ impl From<Denial> for StartError {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct StoredApproval {
+    run_id: Uuid,
+    request_id: Uuid,
+    policy_revision_id: Uuid,
+    fixture_config_revision_id: Uuid,
+    execution_config_revision_id: Uuid,
+    operator_id: Uuid,
+    resource_limits_id: Uuid,
+}
+
 /// Evaluates `request` against its approval's policy revision at `now`. An
 /// error means no evaluation was completed; it is never a denial.
 pub(crate) async fn authorize(
@@ -112,19 +120,14 @@ pub(crate) async fn authorize(
 ) -> Result<Evaluation, EvaluationError> {
     // The stored time is the time evaluated: both have microsecond precision,
     // which is also the precision of the policy's validity bounds.
-    let evaluated_at_us = unix_micros(now).ok_or(EvaluationError::Inconsistent)?;
+    let evaluated_at_us =
+        unix_micros(now).ok_or(EvaluationError::Inconsistent("the clock's time"))?;
     let evaluated_at = timestamp(evaluated_at_us)?;
 
-    let (policy_id, fixture_id, execution_id, approver, approved_limits_id): (
-        Uuid,
-        Uuid,
-        Uuid,
-        Uuid,
-        Uuid,
-    ) = sqlx::query_as(
-        "SELECT policy_revision_id, fixture_config_revision_id, \
-                    execution_config_revision_id, operator_id, resource_limits_id \
-             FROM neoraptor.approvals WHERE id = $1 AND run_id = $2 AND request_id = $3",
+    let approval: StoredApproval = sqlx::query_as(
+        "SELECT run_id, request_id, policy_revision_id, fixture_config_revision_id, \
+                execution_config_revision_id, operator_id, resource_limits_id \
+         FROM neoraptor.approvals WHERE id = $1 AND run_id = $2 AND request_id = $3",
     )
     .bind(request.approval_id)
     .bind(request.run_id)
@@ -132,6 +135,9 @@ pub(crate) async fn authorize(
     .fetch_optional(&mut *conn)
     .await?
     .ok_or(EvaluationError::NotFound)?;
+    let policy_id = approval.policy_revision_id;
+    let fixture_id = approval.fixture_config_revision_id;
+    let execution_id = approval.execution_config_revision_id;
     let evaluation = |verdict| Evaluation {
         policy_id,
         fixture_config_id: fixture_id,
@@ -164,7 +170,7 @@ pub(crate) async fn authorize(
     .fetch_one(&mut *conn)
     .await?;
     let fixture_config = FixtureConfigRevision::try_new(domain_id(fixture_id), fixture_key)
-        .map_err(|_| EvaluationError::Inconsistent)?;
+        .map_err(|_| EvaluationError::Inconsistent("the fixture configuration"))?;
     let execution_limits_id: Uuid = sqlx::query_scalar(
         "SELECT resource_limits_id FROM neoraptor.execution_config_revisions WHERE id = $1",
     )
@@ -176,22 +182,15 @@ pub(crate) async fn authorize(
         load_limits(conn, execution_limits_id).await?,
     );
     let policy = load_policy(conn, request.run_id, policy_id).await?;
-    let approved_limits = load_limits(conn, approved_limits_id).await?;
-
-    let approval = match ApprovalBinding::try_new(
-        domain_id(request.approval_id),
-        domain_id(approver),
-        &probe,
-        &policy,
-        &fixture_config,
-        &execution_config,
-        approved_limits,
-    ) {
-        Ok(approval) => approval,
-        Err(error) => {
-            let denial = Denial::Domain(AuthorizationDenial::Binding(error));
-            return Ok(evaluation(Err(denial)));
-        }
+    let binding = ApprovalBinding {
+        id: domain_id(request.approval_id),
+        approving_principal_id: domain_id(approval.operator_id),
+        run_id: domain_id(approval.run_id),
+        request_id: domain_id(approval.request_id),
+        policy_revision_id: domain_id(policy_id),
+        fixture_config_revision_id: domain_id(fixture_id),
+        execution_config_revision_id: domain_id(execution_id),
+        resource_limits: load_limits(conn, approval.resource_limits_id).await?,
     };
     let decision = AuthorizationDecision::evaluate(
         AuthorizationInput {
@@ -199,7 +198,7 @@ pub(crate) async fn authorize(
             policy: &policy,
             fixture_config: &fixture_config,
             execution_config: &execution_config,
-            approval: &approval,
+            approval: &binding,
         },
         evaluated_at,
     );
@@ -234,7 +233,7 @@ async fn superseded(
     .bind(run_id)
     .fetch_optional(conn)
     .await?
-    .ok_or(EvaluationError::Inconsistent)?;
+    .ok_or(EvaluationError::Inconsistent("the approval's policy"))?;
     Ok(if policy {
         Some(Denial::PolicySuperseded)
     } else if fixture_config {
@@ -265,12 +264,13 @@ async fn load_probe_request(
     ProbeRequest::try_new(
         domain_id(request.request_id),
         domain_id(request.run_id),
-        u32::try_from(version).map_err(|_| EvaluationError::Inconsistent)?,
+        u32::try_from(version)
+            .map_err(|_| EvaluationError::Inconsistent("the request's version"))?,
         fixture_key,
         &method,
         &fixed_path,
     )
-    .map_err(|_| EvaluationError::Inconsistent)
+    .map_err(|_| EvaluationError::Inconsistent("the request"))
 }
 
 async fn load_policy(
@@ -299,14 +299,14 @@ async fn load_policy(
         timestamp(until_us)?,
         limits,
     )
-    .map_err(|_| EvaluationError::Inconsistent)
+    .map_err(|_| EvaluationError::Inconsistent("the policy's validity window"))
 }
 
 async fn load_limits(conn: &mut PgConnection, id: Uuid) -> Result<ResourceLimits, EvaluationError> {
     StoredLimits::load(conn, id)
         .await?
         .validate()
-        .map_err(|_| EvaluationError::Inconsistent)
+        .map_err(|_| EvaluationError::Inconsistent("resource limits"))
 }
 
 /// Microseconds since the Unix epoch, the precision that the database stores.
@@ -317,6 +317,7 @@ pub(crate) fn unix_micros(time: SystemTime) -> Option<i64> {
 }
 
 fn timestamp(micros: i64) -> Result<SystemTime, EvaluationError> {
-    let micros = u64::try_from(micros).map_err(|_| EvaluationError::Inconsistent)?;
+    let micros =
+        u64::try_from(micros).map_err(|_| EvaluationError::Inconsistent("a time before 1970"))?;
     Ok(UNIX_EPOCH + Duration::from_micros(micros))
 }

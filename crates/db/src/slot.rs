@@ -3,7 +3,8 @@
 //! The database decides whether a release is safe, and refuses an unsafe one however
 //! it is written. This command asks first, so a caller learns what is still missing.
 
-use crate::locks::{LockClass, lock};
+use crate::locks::lock_slot;
+use crate::storage::{StorageError, storage_variant};
 use crate::transaction::{begin_write, commit};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -55,11 +56,9 @@ pub enum ReleaseError {
     /// No such attempt was ever admitted.
     NotFound,
     Blocked(ReleaseBlocker),
-    /// The database gave a reason this version does not know.
-    Inconsistent,
-    /// The commit was not acknowledged; retry with the same attempt.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    /// Stored state is unreadable. Names what.
+    Inconsistent(&'static str),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for ReleaseError {
@@ -67,9 +66,8 @@ impl std::fmt::Display for ReleaseError {
         match self {
             Self::NotFound => f.write_str("attempt not found"),
             Self::Blocked(blocker) => write!(f, "the slot cannot be released: {blocker}"),
-            Self::Inconsistent => f.write_str("unknown reason for keeping the slot"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Inconsistent(what) => write!(f, "stored state is inconsistent: {what}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -77,23 +75,19 @@ impl std::fmt::Display for ReleaseError {
 impl std::error::Error for ReleaseError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for ReleaseError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(ReleaseError);
 
 /// Frees the slot that `attempt_id` holds, so the next run can start. Works while the
 /// slot is `recovery_disabled`, and leaves it so.
 pub async fn release_slot(pool: &PgPool, attempt_id: Uuid) -> Result<Released, ReleaseError> {
     let mut tx = begin_write(pool).await?;
-    lock(&mut tx, LockClass::Slot, None).await?;
+    lock_slot(&mut tx).await?;
 
     let holds_slot: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM neoraptor.deployment_execution_slot \
@@ -114,8 +108,10 @@ pub async fn release_slot(pool: &PgPool, attempt_id: Uuid) -> Result<Released, R
         .fetch_one(&mut *tx)
         .await?;
     if let Some(code) = blocker {
-        return Err(ReleaseBlocker::from_code(&code)
-            .map_or(ReleaseError::Inconsistent, ReleaseError::Blocked));
+        return Err(ReleaseBlocker::from_code(&code).map_or(
+            ReleaseError::Inconsistent("an unknown reason for keeping the slot"),
+            ReleaseError::Blocked,
+        ));
     }
 
     sqlx::query(
@@ -125,6 +121,6 @@ pub async fn release_slot(pool: &PgPool, attempt_id: Uuid) -> Result<Released, R
     .bind(attempt_id)
     .execute(&mut *tx)
     .await?;
-    commit(tx, ReleaseError::Database, ReleaseError::Indeterminate).await?;
+    commit(tx).await?;
     Ok(Released::Now)
 }

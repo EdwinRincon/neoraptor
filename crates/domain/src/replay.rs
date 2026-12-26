@@ -45,9 +45,9 @@ impl RunState {
     /// The state after one more fact. A command checks a fact here before it records
     /// it, so it never writes a history that replay would refuse.
     pub fn after(self, fact: RunFact) -> Result<Self, ReplayError> {
-        let mut history = RunHistory { state: self };
-        history.apply(self.last_sequence.saturating_add(1), fact)?;
-        history.finish()
+        RunHistory { state: self }
+            .apply(self.last_sequence.saturating_add(1), fact)?
+            .finish()
     }
 }
 
@@ -113,8 +113,9 @@ impl RunHistory {
         }
     }
 
-    /// Applies the next event. After an error the history is unusable.
-    pub fn apply(&mut self, sequence: u64, fact: RunFact) -> Result<(), ReplayError> {
+    /// Applies the next event. A refused event consumes the history, so a partly
+    /// applied one can never be finished.
+    pub fn apply(mut self, sequence: u64, fact: RunFact) -> Result<Self, ReplayError> {
         let expected = self.state.last_sequence.saturating_add(1);
         if sequence != expected {
             return Err(ReplayError::OutOfOrder {
@@ -128,7 +129,7 @@ impl RunHistory {
             (_, fact) => self.apply_later(fact)?,
         }
         self.state.last_sequence = sequence;
-        Ok(())
+        Ok(self)
     }
 
     pub const fn finish(self) -> Result<RunState, ReplayError> {
@@ -231,12 +232,13 @@ mod tests {
 
     /// Applies `run_created` and then `facts`.
     fn replay(facts: &[RunFact]) -> Result<RunState, ReplayError> {
-        let mut history = new_history();
-        history.apply(1, RunFact::Created)?;
-        for (sequence, fact) in (2..).zip(facts) {
-            history.apply(sequence, *fact)?;
-        }
-        history.finish()
+        let created = new_history().apply(1, RunFact::Created)?;
+        (2..)
+            .zip(facts)
+            .try_fold(created, |history, (sequence, fact)| {
+                history.apply(sequence, *fact)
+            })?
+            .finish()
     }
 
     #[test]
@@ -303,11 +305,10 @@ mod tests {
     #[test]
     fn a_gap_or_a_repeated_sequence_is_refused() {
         for found in [1, 3] {
-            let mut history = new_history();
-            history.apply(1, RunFact::Created).unwrap();
+            let history = new_history().apply(1, RunFact::Created).unwrap();
             assert_eq!(
-                history.apply(found, RunFact::NoStateChange),
-                Err(ReplayError::OutOfOrder { expected: 2, found })
+                history.apply(found, RunFact::NoStateChange).unwrap_err(),
+                ReplayError::OutOfOrder { expected: 2, found }
             );
         }
     }
@@ -316,8 +317,8 @@ mod tests {
     fn a_history_must_start_with_the_run_created() {
         assert_eq!(new_history().finish(), Err(ReplayError::Empty));
         assert_eq!(
-            new_history().apply(1, PREPARED),
-            Err(ReplayError::NotCreatedFirst)
+            new_history().apply(1, PREPARED).unwrap_err(),
+            ReplayError::NotCreatedFirst
         );
     }
 

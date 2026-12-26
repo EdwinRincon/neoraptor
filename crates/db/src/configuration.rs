@@ -2,7 +2,8 @@
 //! configuration").
 
 use crate::limits::StoredLimits;
-use crate::locks::{LockClass, lock};
+use crate::locks::lock_configuration;
+use crate::storage::{StorageError, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::config::{FirewallProfile, FixtureEndpoint, ImageDigest};
 use neoraptor::domain::{FixtureKey, ResourceLimitsError, ResourceLimitsInput};
@@ -43,9 +44,7 @@ pub enum ConfigureError {
     LimitsTooLarge,
     /// The revision ID is already used by a different request.
     Conflict,
-    /// The commit was not acknowledged; retry with the same request.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for ConfigureError {
@@ -55,8 +54,7 @@ impl std::fmt::Display for ConfigureError {
             Self::InvalidLimits(e) => write!(f, "invalid resource limits: {e}"),
             Self::LimitsTooLarge => f.write_str("a resource limit is too large to store"),
             Self::Conflict => f.write_str("revision ID already used by a different request"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -65,17 +63,13 @@ impl std::error::Error for ConfigureError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidLimits(e) => Some(e),
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for ConfigureError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(ConfigureError);
 
 /// Makes this the current configuration of its fixture. An identical retry succeeds
 /// and writes nothing. Runs as the control role.
@@ -104,7 +98,8 @@ pub async fn configure_fixture(
     .bind(request.operator_id)
     .execute(&mut *tx)
     .await?;
-    commit(tx, ConfigureError::Database, ConfigureError::Indeterminate).await
+    commit(tx).await?;
+    Ok(())
 }
 
 /// Makes this the deployment's current execution configuration. An identical retry
@@ -140,7 +135,8 @@ pub async fn configure_execution(
     .bind(request.operator_id)
     .execute(&mut *tx)
     .await?;
-    commit(tx, ConfigureError::Database, ConfigureError::Indeterminate).await
+    commit(tx).await?;
+    Ok(())
 }
 
 /// Starts a transaction for an active operator. Configurations are recorded one at a
@@ -153,7 +149,7 @@ async fn begin(
     if !lock_active_operator(&mut tx, operator_id).await? {
         return Err(ConfigureError::OperatorNotActive);
     }
-    lock(&mut tx, LockClass::Configuration, None).await?;
+    lock_configuration(&mut tx).await?;
     Ok(tx)
 }
 

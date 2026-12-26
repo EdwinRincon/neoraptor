@@ -18,7 +18,7 @@ authorization.
 
 ## Implemented and verified
 
-**Domain (`src/domain.rs`)**
+**Domain (`crates/domain/src/domain.rs`)**
 
 - Request validation, including the fixture-key syntax, and resource limits.
 - Binding of request, policy, configuration, and approval, with the approving
@@ -28,10 +28,10 @@ authorization.
 - Run lifecycle values, with required tenant and engagement identifiers, and
   separate outcome and observation values.
 - [Run state derived from events](../domain-model.md#run-lifecycle-derivation), refusing
-  an incomplete or contradictory history (`src/replay.rs`).
+  an incomplete or contradictory history (`crates/domain/src/replay.rs`).
 - `decide_admission`: the precedence of eligibility, slot, and budget.
 
-**Capture accounting (`src/capture.rs`)**
+**Capture accounting (`crates/domain/src/capture.rs`)**
 
 - Reserving and settling evidence bytes without passing a run's limit
   ([ADR-010](../adr/ADR-010-artifact-lifecycle-and-capture-accounting.md)).
@@ -84,11 +84,12 @@ sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 335 passed, 0 failed: 76 domain, 258 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 323 passed, 0 failed: 57 domain, 264 against `postgres:18-alpine`, 2 container-free. The database test files were split with `--test` into two commands run at once. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |
-| `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
+| `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, with `deny.toml` |
+| Storing 10 MiB of evidence through `append_bytes`, 1 MiB at a time, debug build, local container | 0.25 s and 0.26 s; 2.47 s and 2.52 s before, at one transaction for each 16 KiB |
 
 Before the typed columns, the two lock-wait expiry tests were also run against
 deliberately broken copies: both fail if the clock is read before the locks, and the append-lock test fails if

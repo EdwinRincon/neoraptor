@@ -16,8 +16,8 @@ use neoraptor_db::configuration::{
     ConfigureExecution, ConfigureFixture, configure_execution, configure_fixture,
 };
 use neoraptor_db::evidence::{
-    BeginCapture, Chunk, Completeness, FinalizeCapture, Unavailable, append_chunk, begin_capture,
-    finalize_capture, record_unavailable,
+    AppendBytes, BeginCapture, Completeness, FinalizeCapture, Unavailable, append_bytes,
+    begin_capture, finalize_capture, record_unavailable,
 };
 use neoraptor_db::policy::{CreatePolicy, create_policy};
 use neoraptor_db::recovery::{CloseCapture, close_capture, recover_capture};
@@ -335,14 +335,14 @@ async fn capture_commands_take_their_locks_in_order() {
     subject(run_id)
         .takes("begin_capture", &[CAPTURE], || begin_capture(pool, &begin))
         .await;
-    let chunk = Chunk {
+    let body = AppendBytes {
         run_id,
         artifact_id,
-        number: 0,
+        first_chunk: 0,
         bytes: b"abc",
     };
     subject(run_id)
-        .takes("append_chunk", &[CAPTURE], || append_chunk(pool, &chunk))
+        .takes("append_bytes", &[CAPTURE], || append_bytes(pool, &body))
         .await;
     let finalize = FinalizeCapture {
         run_id,

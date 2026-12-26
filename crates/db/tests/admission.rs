@@ -8,6 +8,7 @@ use common::{
     start_env, until_waiting,
 };
 use neoraptor::domain::{AdmissionRejection, ApprovalBindingError, AuthorizationDenial};
+use neoraptor_db::StorageError;
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
 use sqlx::AssertSqlSafe;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -542,7 +543,10 @@ async fn a_request_that_is_not_evaluated_records_no_decision() {
     let err = ctx.start(mixed, "k2").await.unwrap_err();
     assert!(matches!(err, StartError::NotFound), "{err}");
     let err = ctx.start(unreadable, "k3").await.unwrap_err();
-    assert!(matches!(err, StartError::Inconsistent), "{err}");
+    assert!(
+        matches!(err, StartError::Inconsistent("the request")),
+        "{err}"
+    );
     ctx.exec("UPDATE neoraptor.operators SET active = false")
         .await;
     let err = ctx.start(other, "k4").await.unwrap_err();
@@ -579,7 +583,10 @@ async fn a_lost_commit_on_a_denial_is_indeterminate_and_a_retry_is_denied() {
     let err = start_run(&lossy, &ctx.request(p, "k"), SystemTime::now)
         .await
         .unwrap_err();
-    assert!(matches!(err, StartError::Indeterminate(_)), "{err:?}");
+    assert!(
+        matches!(err, StartError::Storage(StorageError::Indeterminate(_))),
+        "{err:?}"
+    );
     let err = ctx.start(p, "k").await.unwrap_err();
     assert!(matches!(err, StartError::Revoked), "{err}");
     ctx.assert_only_denial(p, "policy_revoked").await;
@@ -612,7 +619,7 @@ async fn a_lost_commit_acknowledgement_is_indeterminate_and_a_retry_returns_the_
         lossy.num_idle()
     ));
     assert!(
-        matches!(err, StartError::Indeterminate(_)),
+        matches!(err, StartError::Storage(StorageError::Indeterminate(_))),
         "lossy start: {err:?}"
     );
     let retry = ctx.start(p, "k").await.expect("retry with the same key");
@@ -792,7 +799,10 @@ async fn missing_capture_accounting_fails_closed() {
     ctx.exec("DELETE FROM neoraptor.run_capture_accounting")
         .await;
     let err = ctx.start(p, "k").await.unwrap_err();
-    assert!(matches!(err, StartError::Inconsistent), "{err}");
+    assert!(
+        matches!(err, StartError::Inconsistent("the run's capture counters")),
+        "{err}"
+    );
     assert_eq!(ctx.footprint().await, (0, 0, 0));
 }
 
@@ -955,8 +965,12 @@ async fn a_start_stops_waiting_for_a_lock_and_can_be_retried() {
         .expect("the wait must be bounded")
         .expect("task")
         .expect_err("the lock is still held");
-    let StartError::Database(cause) = err else {
-        panic!("expected a database error, got {err}");
+    let StartError::Storage(cause) = err else {
+        panic!("expected a storage error, got {err}");
+    };
+    assert!(cause.is_retryable());
+    let StorageError::Database(cause) = cause else {
+        panic!("expected a database error, got {cause}");
     };
     assert_eq!(sqlstate(&cause), "55P03");
     assert_eq!(ctx.footprint().await, (0, 0, 0));

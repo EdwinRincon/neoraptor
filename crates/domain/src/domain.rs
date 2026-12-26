@@ -436,106 +436,48 @@ impl ScopePolicy {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// What an operator approved, as the approval record states it. It names revisions by
+/// ID only, because stored revisions never change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ApprovalBinding {
-    id: ApprovalId,
-    // Restricted today to the human principal who approved; enforced only by
-    // convention/review, not by a type-level "human vs. agent" distinction.
-    approving_principal_id: PrincipalId,
-    request: ProbeRequest,
-    policy: ScopePolicy,
-    fixture_config: FixtureConfigRevision,
-    execution_config: ExecutionConfigRevision,
-    resource_limits: ResourceLimits,
+    pub id: ApprovalId,
+    /// Restricted today to the human who approved, by convention and review; the type
+    /// does not distinguish a human from an agent.
+    pub approving_principal_id: PrincipalId,
+    pub run_id: RunId,
+    pub request_id: ProbeRequestId,
+    pub policy_revision_id: ScopePolicyId,
+    pub fixture_config_revision_id: FixtureConfigRevisionId,
+    pub execution_config_revision_id: ExecutionConfigRevisionId,
+    pub resource_limits: ResourceLimits,
 }
 
 impl ApprovalBinding {
-    pub fn try_new(
-        id: ApprovalId,
-        approving_principal_id: PrincipalId,
-        request: &ProbeRequest,
-        policy: &ScopePolicy,
-        fixture_config: &FixtureConfigRevision,
-        execution_config: &ExecutionConfigRevision,
-        resource_limits: ResourceLimits,
-    ) -> Result<Self, ApprovalBindingError> {
-        let binding = Self {
-            id,
-            approving_principal_id,
-            request: request.clone(),
-            policy: *policy,
-            fixture_config: fixture_config.clone(),
-            execution_config: *execution_config,
-            resource_limits,
-        };
-        binding.validate(request, policy, fixture_config, execution_config)?;
-        Ok(binding)
-    }
-
-    pub const fn id(&self) -> ApprovalId {
-        self.id
-    }
-
-    pub const fn approving_principal_id(&self) -> PrincipalId {
-        self.approving_principal_id
-    }
-
-    pub const fn request_id(&self) -> ProbeRequestId {
-        self.request.id
-    }
-
-    pub const fn run_id(&self) -> RunId {
-        self.request.run_id
-    }
-
-    pub const fn policy_revision_id(&self) -> ScopePolicyId {
-        self.policy.id
-    }
-
-    pub const fn fixture_config_revision_id(&self) -> FixtureConfigRevisionId {
-        self.fixture_config.id
-    }
-
-    pub const fn execution_config_revision_id(&self) -> ExecutionConfigRevisionId {
-        self.execution_config.id
-    }
-
-    pub const fn resource_limits(&self) -> &ResourceLimits {
-        &self.resource_limits
-    }
-
-    pub fn validate(
-        &self,
-        request: &ProbeRequest,
-        policy: &ScopePolicy,
-        fixture_config: &FixtureConfigRevision,
-        execution_config: &ExecutionConfigRevision,
-    ) -> Result<(), ApprovalBindingError> {
-        if request.run_id != self.request.run_id
-            || policy.run_id != self.policy.run_id
-            || request.run_id != policy.run_id
-        {
+    /// Whether these are the exact values approved, and agree with each other.
+    fn validate(&self, input: &AuthorizationInput<'_>) -> Result<(), ApprovalBindingError> {
+        let AuthorizationInput {
+            request,
+            policy,
+            fixture_config,
+            execution_config,
+            ..
+        } = input;
+        if request.run_id != self.run_id || policy.run_id != self.run_id {
             return Err(ApprovalBindingError::RunMismatch);
         }
-        if request.id != self.request.id || request.data != self.request.data {
+        if request.id != self.request_id {
             return Err(ApprovalBindingError::RequestMismatch);
         }
-        if policy.id != self.policy.id
-            || policy.valid_from != self.policy.valid_from
-            || policy.valid_until != self.policy.valid_until
-            || policy.resource_limits != self.policy.resource_limits
-        {
+        if policy.id != self.policy_revision_id {
             return Err(ApprovalBindingError::PolicyRevisionMismatch);
         }
-        if fixture_config.id != self.fixture_config.id
-            || fixture_config.fixture_key != self.fixture_config.fixture_key
-            || policy.fixture_config_revision_id != fixture_config.id
+        if fixture_config.id != self.fixture_config_revision_id
+            || fixture_config.id != policy.fixture_config_revision_id
         {
             return Err(ApprovalBindingError::FixtureConfigRevisionMismatch);
         }
-        if execution_config.id != self.execution_config.id
-            || execution_config.resource_limits != self.execution_config.resource_limits
-            || policy.execution_config_revision_id != execution_config.id
+        if execution_config.id != self.execution_config_revision_id
+            || execution_config.id != policy.execution_config_revision_id
         {
             return Err(ApprovalBindingError::ExecutionConfigRevisionMismatch);
         }
@@ -589,82 +531,6 @@ impl fmt::Display for ApprovalBindingError {
 
 impl std::error::Error for ApprovalBindingError {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExecutionAttemptBindingError {
-    RunMismatch,
-    RequestMismatch,
-    ApprovalMismatch,
-    ApprovalBinding(ApprovalBindingError),
-}
-
-impl fmt::Display for ExecutionAttemptBindingError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RunMismatch => formatter.write_str("attempt must reference the approved run"),
-            Self::RequestMismatch => {
-                formatter.write_str("attempt must reference the approved request")
-            }
-            Self::ApprovalMismatch => {
-                formatter.write_str("attempt must reference the exact approval")
-            }
-            Self::ApprovalBinding(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for ExecutionAttemptBindingError {}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ExecutionAttempt {
-    id: ExecutionAttemptId,
-    run_id: RunId,
-    request_id: ProbeRequestId,
-    approval_id: ApprovalId,
-}
-
-impl ExecutionAttempt {
-    pub const fn new(
-        id: ExecutionAttemptId,
-        run_id: RunId,
-        request_id: ProbeRequestId,
-        approval_id: ApprovalId,
-    ) -> Self {
-        Self {
-            id,
-            run_id,
-            request_id,
-            approval_id,
-        }
-    }
-
-    pub const fn id(&self) -> ExecutionAttemptId {
-        self.id
-    }
-
-    pub fn validate_binding(
-        &self,
-        request: &ProbeRequest,
-        approval: &ApprovalBinding,
-        policy: &ScopePolicy,
-        fixture_config: &FixtureConfigRevision,
-        execution_config: &ExecutionConfigRevision,
-    ) -> Result<(), ExecutionAttemptBindingError> {
-        if self.run_id != request.run_id || self.run_id != approval.run_id() {
-            return Err(ExecutionAttemptBindingError::RunMismatch);
-        }
-        if self.request_id != request.id || self.request_id != approval.request_id() {
-            return Err(ExecutionAttemptBindingError::RequestMismatch);
-        }
-        if self.approval_id != approval.id {
-            return Err(ExecutionAttemptBindingError::ApprovalMismatch);
-        }
-
-        approval
-            .validate(request, policy, fixture_config, execution_config)
-            .map_err(ExecutionAttemptBindingError::ApprovalBinding)
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct AuthorizationInput<'a> {
     pub request: &'a ProbeRequest,
@@ -706,7 +572,7 @@ impl AuthorizationDecision {
         let execution_config = input.execution_config;
         let approval = input.approval;
 
-        let outcome = match approval.validate(request, policy, fixture_config, execution_config) {
+        let outcome = match approval.validate(&input) {
             Err(error) => AuthorizationOutcome::Denied(AuthorizationDenial::Binding(error)),
             Ok(()) if evaluated_at < policy.valid_from => {
                 AuthorizationOutcome::Denied(AuthorizationDenial::PolicyNotYetValid)
@@ -934,32 +800,4 @@ pub enum ExecutionOutcome {
     Completed,
     Interrupted,
     Unknown,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttemptAssessment {
-    outcome: ExecutionOutcome,
-    observation: ObservationAvailability,
-}
-
-impl AttemptAssessment {
-    pub const fn new(outcome: ExecutionOutcome, observation: ObservationAvailability) -> Self {
-        Self {
-            outcome,
-            observation,
-        }
-    }
-
-    pub const fn outcome(&self) -> ExecutionOutcome {
-        self.outcome
-    }
-
-    pub const fn observation(&self) -> ObservationAvailability {
-        self.observation
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CheckObservation {
-    HttpStatus(u16),
 }

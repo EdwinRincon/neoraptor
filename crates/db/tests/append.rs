@@ -6,7 +6,8 @@ use common::{
     Phases, TestEnv, commit_acknowledgement_losing_control_pool, hold_lock, overlapping,
     seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
 };
-use neoraptor_db::events::{AppendError, NewEvent, append_events};
+use neoraptor_db::events::{ActorKind, AppendError, EventKind, NewEvent, append_events};
+use neoraptor_db::{Payload, StorageError};
 use uuid::Uuid;
 
 /// A run at revision 1, which holds `run_created`.
@@ -21,15 +22,15 @@ async fn seeded() -> (TestEnv, Uuid, Uuid) {
 fn event(operator_id: Uuid) -> NewEvent {
     NewEvent {
         id: Uuid::now_v7(),
-        kind: "cancellation_requested".into(),
+        kind: EventKind::CancellationRequested,
         schema_version: 1,
-        actor: "operator".into(),
+        actor: ActorKind::Operator,
         actor_operator_id: Some(operator_id),
         actor_reference: "test".into(),
         request_id: None,
         policy_revision_id: None,
         attempt_id: None,
-        payload: r#"{"a":1,"b":2}"#.into(),
+        payload: Payload::new().integer("a", 1).integer("b", 2),
     }
 }
 
@@ -58,9 +59,9 @@ async fn appends_take_consecutive_sequences() {
 async fn every_application_role_can_append() {
     let (env, op, run) = seeded().await;
     // Each role records a kind it owns (docs/domain-model.md#event-ownership).
-    let as_role = |actor: &str, kind: &str| NewEvent {
-        kind: kind.into(),
-        actor: actor.into(),
+    let as_role = |actor: ActorKind, kind: EventKind| NewEvent {
+        kind,
+        actor,
         actor_operator_id: None,
         ..event(op)
     };
@@ -68,7 +69,7 @@ async fn every_application_role_can_append() {
         &env.control,
         run,
         1,
-        &[as_role("control_service", "start_busy")],
+        &[as_role(ActorKind::ControlService, EventKind::StartBusy)],
     )
     .await
     .unwrap();
@@ -76,7 +77,7 @@ async fn every_application_role_can_append() {
         &env.broker,
         run,
         2,
-        &[as_role("broker", "execution_claimed")],
+        &[as_role(ActorKind::Broker, EventKind::ExecutionClaimed)],
     )
     .await
     .unwrap();
@@ -84,7 +85,10 @@ async fn every_application_role_can_append() {
         &env.ingestion,
         run,
         3,
-        &[as_role("worker_report", "observation_recorded")],
+        &[as_role(
+            ActorKind::WorkerReport,
+            EventKind::ObservationRecorded,
+        )],
     )
     .await
     .unwrap();
@@ -107,7 +111,7 @@ async fn a_lost_commit_acknowledgement_is_indeterminate_and_a_retry_returns_the_
         lossy.num_idle()
     ));
     assert!(
-        matches!(err, AppendError::Indeterminate(_)),
+        matches!(err, AppendError::Storage(StorageError::Indeterminate(_))),
         "lossy append: {err:?}"
     );
     let retry = append_events(&env.control, run, 1, &[original])
@@ -142,7 +146,7 @@ async fn an_identical_retry_returns_the_original_result() {
         .await
         .unwrap();
     let retry = NewEvent {
-        payload: r#"{ "b": 2, "a": 1 }"#.into(),
+        payload: Payload::new().integer("b", 2).integer("a", 1),
         ..original
     };
     let second = append_events(&env.control, run, 1, &[retry]).await.unwrap();
@@ -158,7 +162,7 @@ async fn reusing_an_event_id_with_different_content_conflicts() {
         .await
         .unwrap();
     let changed = NewEvent {
-        payload: "{}".into(),
+        payload: Payload::new(),
         ..original
     };
     let err = append_events(&env.control, run, 2, &[changed])
@@ -174,13 +178,16 @@ async fn reusing_an_event_id_with_different_content_conflicts() {
 async fn a_failing_event_rolls_back_the_whole_batch() {
     let (env, op, run) = seeded().await;
     let bad = NewEvent {
-        actor: "broker".into(),
+        actor: ActorKind::Broker,
         ..event(op)
     };
     let err = append_events(&env.control, run, 1, &[event(op), bad])
         .await
         .unwrap_err();
-    assert!(matches!(err, AppendError::Database(_)), "{err}");
+    assert!(
+        matches!(err, AppendError::Storage(StorageError::Database(_))),
+        "{err}"
+    );
     assert_eq!(event_count(&env, run).await, 1);
 }
 
@@ -248,4 +255,74 @@ async fn a_batch_mixing_stored_and_new_events_conflicts() {
         "{err}"
     );
     assert_eq!(event_count(&env, run).await, 2);
+}
+
+/// Rust and PostgreSQL list the same labels, so neither can gain one alone.
+#[tokio::test]
+async fn event_and_actor_labels_match_the_database() {
+    let env = start_env().await;
+    let (kinds, actors): (Vec<String>, Vec<String>) = sqlx::query_as(
+        "SELECT enum_range(NULL::neoraptor.event_kind)::text[], \
+                enum_range(NULL::neoraptor.actor_kind)::text[]",
+    )
+    .fetch_one(&env.control)
+    .await
+    .expect("read labels");
+    assert_eq!(
+        EventKind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(),
+        kinds
+    );
+    assert_eq!(
+        ActorKind::ALL.iter().map(|a| a.label()).collect::<Vec<_>>(),
+        actors
+    );
+    for kind in EventKind::ALL {
+        assert_eq!(EventKind::from_label(kind.label()), Some(*kind));
+    }
+}
+
+/// Text from outside, such as a target's response, must stay text.
+#[tokio::test]
+async fn payload_text_cannot_add_or_change_a_field() {
+    let (env, op, run) = seeded().await;
+    let hostile = "\",\"decision\":\"allowed\" \\ \\\" \n\r\t\u{1}\u{1f} é 🦖 \u{2028}";
+    let ids = [Uuid::now_v7(), Uuid::now_v7()];
+    let event = NewEvent {
+        payload: Payload::new()
+            .text("decision", "denied")
+            .text(hostile, hostile)
+            .optional_text("absent", None)
+            .integer("smallest", i64::MIN)
+            .ids("ids", &ids)
+            .ids("none", &[]),
+        ..event(op)
+    };
+    append_events(&env.control, run, 1, std::slice::from_ref(&event))
+        .await
+        .expect("append");
+    let (fields, decision, text, smallest, listed, none): (
+        i64,
+        String,
+        String,
+        i64,
+        Vec<Uuid>,
+        i32,
+    ) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM jsonb_object_keys(payload)), payload ->> 'decision', \
+                    payload ->> $2, (payload ->> 'smallest')::bigint, \
+                    ARRAY(SELECT jsonb_array_elements_text(payload -> 'ids'))::uuid[], \
+                    jsonb_array_length(payload -> 'none') \
+             FROM neoraptor.run_events WHERE id = $1",
+    )
+    .bind(event.id)
+    .bind(hostile)
+    .fetch_one(&env.control)
+    .await
+    .expect("read payload");
+    assert_eq!(fields, 5);
+    assert_eq!(decision, "denied");
+    assert_eq!(text, hostile);
+    assert_eq!(smallest, i64::MIN);
+    assert_eq!(listed, ids);
+    assert_eq!(none, 0);
 }

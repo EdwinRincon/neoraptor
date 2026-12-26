@@ -2,9 +2,10 @@
 
 use crate::authorization::unix_micros;
 use crate::limits::StoredLimits;
-use crate::locks::{LockClass, lock};
+use crate::locks::{lock_run_append, lock_run_authorization};
 use crate::runs::run_eligibility;
 use crate::stop::record_revocation;
+use crate::storage::{StorageError, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::{FixtureKey, ResourceLimitsError, ResourceLimitsInput, RunEligibility};
 use sqlx::{PgConnection, PgPool};
@@ -47,11 +48,9 @@ pub enum CreatePolicyError {
     ExecutionConfigMissing,
     /// The policy revision ID is already used by a different request.
     Conflict,
-    /// Stored state is unreadable.
-    Inconsistent,
-    /// The commit was not acknowledged; retry with the same request.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    /// Stored state is unreadable. Names what.
+    Inconsistent(&'static str),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for CreatePolicyError {
@@ -70,9 +69,8 @@ impl std::fmt::Display for CreatePolicyError {
                 f.write_str("deployment has no execution configuration")
             }
             Self::Conflict => f.write_str("policy revision ID already used by a different request"),
-            Self::Inconsistent => f.write_str("stored state is inconsistent"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Inconsistent(what) => write!(f, "stored state is inconsistent: {what}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -81,17 +79,13 @@ impl std::error::Error for CreatePolicyError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidLimits(e) => Some(e),
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for CreatePolicyError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(CreatePolicyError);
 
 /// `valid_from` and `valid_until`, in microseconds since the Unix epoch.
 #[derive(Clone, Copy)]
@@ -128,8 +122,8 @@ pub async fn create_policy(pool: &PgPool, request: &CreatePolicy) -> Result<(), 
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(CreatePolicyError::OperatorNotActive);
     }
-    lock(&mut tx, LockClass::RunAuthorization, Some(run_id)).await?;
-    lock(&mut tx, LockClass::RunAppend, Some(run_id)).await?;
+    let authorization = lock_run_authorization(&mut tx, run_id).await?;
+    let append = lock_run_append(&mut tx, run_id).await?;
     if let Some(identical) = matches_stored(&mut tx, request, window, &limits).await? {
         return if identical {
             Ok(())
@@ -137,7 +131,7 @@ pub async fn create_policy(pool: &PgPool, request: &CreatePolicy) -> Result<(), 
             Err(CreatePolicyError::Conflict)
         };
     }
-    match run_eligibility(&mut tx, run_id).await? {
+    match run_eligibility(&mut tx, &append).await? {
         None => return Err(CreatePolicyError::NotFound),
         Some(RunEligibility::NotEligible) => return Err(CreatePolicyError::RunNotOpen),
         Some(RunEligibility::Eligible) => {}
@@ -149,15 +143,17 @@ pub async fn create_policy(pool: &PgPool, request: &CreatePolicy) -> Result<(), 
     insert_policy(&mut tx, request, window, &limits, &configuration, revision).await?;
     // The run has no attempt, so no launch can need cancelling.
     if let Some(previous) = previous.filter(|p| !p.revoked) {
-        let reason = "superseded_by_new_revision";
-        record_revocation(&mut tx, run_id, previous.id, request.operator_id, reason).await?;
+        record_revocation(
+            &mut tx,
+            (&authorization, &append),
+            previous.id,
+            request.operator_id,
+            "superseded_by_new_revision",
+        )
+        .await?;
     }
-    commit(
-        tx,
-        CreatePolicyError::Database,
-        CreatePolicyError::Indeterminate,
-    )
-    .await
+    commit(tx).await?;
+    Ok(())
 }
 
 /// Whether the stored policy came from an identical request; `None` if the ID is
@@ -222,7 +218,7 @@ async fn current_configuration(
     let ceiling = StoredLimits::load(conn, ceiling_id)
         .await?
         .validate()
-        .map_err(|_| CreatePolicyError::Inconsistent)?;
+        .map_err(|_| CreatePolicyError::Inconsistent("the deployment's resource limits"))?;
     if !limits.is_within(&ceiling) {
         return Err(CreatePolicyError::LimitsExceedDeployment);
     }

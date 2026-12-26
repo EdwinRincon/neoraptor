@@ -5,9 +5,11 @@
 //! Every operation first takes the run capture lock, so all writes to a run's
 //! evidence and accounting are serialized.
 
-use crate::events::{NewEvent, current_revision, insert_event};
-use crate::locks::{LockClass, lock};
-use crate::transaction;
+use crate::events::{EventKind, NewEvent, append_next};
+use crate::locks::{RunAppendLock, RunCaptureLock, lock_run_append, lock_run_capture};
+use crate::payload::Payload;
+use crate::storage::{StorageError, storage_variant};
+use crate::transaction::{begin_write, commit};
 use neoraptor::capture::{
     ApprovedCapture, CaptureAccounting, CaptureAccountingError, CaptureReservation,
 };
@@ -15,8 +17,11 @@ use neoraptor::domain::CaptureReasonCode;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-/// Largest accepted chunk, in bytes. Also a check constraint.
+/// Size of a stored chunk, in bytes; the last one of an append may be smaller. Also a
+/// check constraint.
 pub const MAX_CHUNK_BYTES: usize = 16 * 1024;
+/// Most bytes stored by one append, which bounds its memory and its transaction.
+pub const MAX_APPEND_BYTES: usize = 64 * MAX_CHUNK_BYTES;
 /// Longest accepted content type, in bytes. Also a check constraint.
 pub const MAX_CONTENT_TYPE_BYTES: usize = 255;
 /// Largest integer a browser reads exactly (docs/adr/ADR-028-data-formats.md).
@@ -36,12 +41,14 @@ pub struct BeginCapture<'a> {
     pub content_length: Option<u64>,
 }
 
+/// The next bytes of a response, stored as consecutive chunks.
 #[derive(Debug, Clone, Copy)]
-pub struct Chunk<'a> {
+pub struct AppendBytes<'a> {
     pub run_id: Uuid,
     pub artifact_id: Uuid,
-    /// Counts up from zero without gaps.
-    pub number: u32,
+    /// Zero for the first append, then what the previous append returned.
+    pub first_chunk: u32,
+    /// From 1 byte to [`MAX_APPEND_BYTES`].
     pub bytes: &'a [u8],
 }
 
@@ -90,12 +97,12 @@ pub enum CaptureError {
     /// The broker has not authorized the attempt's launch.
     NotLaunched,
     InvalidMetadata,
-    /// The chunk is empty or longer than [`MAX_CHUNK_BYTES`].
-    InvalidChunk,
+    /// There are no bytes, or more than [`MAX_APPEND_BYTES`].
+    InvalidLength,
     ChunkOutOfOrder {
         expected: u32,
     },
-    /// The chunk does not fit. Nothing was stored; `remaining` bytes still fit.
+    /// The bytes do not fit. Nothing was stored; `remaining` bytes still fit.
     LimitExceeded {
         remaining: u64,
     },
@@ -108,11 +115,9 @@ pub enum CaptureError {
     ArtifactExists,
     /// Different content is already stored for this capture.
     Conflict,
-    /// Stored state is missing or unreadable.
-    Inconsistent,
-    /// The commit was not acknowledged; retry with the same request.
-    Indeterminate(sqlx::Error),
-    Database(sqlx::Error),
+    /// Stored state is missing or unreadable. Names what.
+    Inconsistent(&'static str),
+    Storage(StorageError),
 }
 
 impl std::fmt::Display for CaptureError {
@@ -121,7 +126,7 @@ impl std::fmt::Display for CaptureError {
             Self::NotFound => f.write_str("attempt or artifact not found"),
             Self::NotLaunched => f.write_str("attempt launch is not authorized"),
             Self::InvalidMetadata => f.write_str("invalid response metadata"),
-            Self::InvalidChunk => f.write_str("empty or oversized chunk"),
+            Self::InvalidLength => f.write_str("no bytes, or too many for one append"),
             Self::ChunkOutOfOrder { expected } => write!(f, "expected chunk {expected}"),
             Self::LimitExceeded { remaining } => {
                 write!(f, "capture limit exceeded, {remaining} bytes remain")
@@ -131,9 +136,8 @@ impl std::fmt::Display for CaptureError {
             Self::AlreadyFinalized => f.write_str("artifact is finalized"),
             Self::ArtifactExists => f.write_str("the attempt has an artifact"),
             Self::Conflict => f.write_str("different content is already stored"),
-            Self::Inconsistent => f.write_str("stored state is inconsistent"),
-            Self::Indeterminate(e) => write!(f, "commit outcome unknown: {e}"),
-            Self::Database(e) => write!(f, "database error: {e}"),
+            Self::Inconsistent(what) => write!(f, "stored state is inconsistent: {what}"),
+            Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
@@ -141,22 +145,18 @@ impl std::fmt::Display for CaptureError {
 impl std::error::Error for CaptureError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Indeterminate(e) | Self::Database(e) => Some(e),
+            Self::Storage(e) => std::error::Error::source(e),
             _ => None,
         }
     }
 }
 
-impl From<sqlx::Error> for CaptureError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Database(error)
-    }
-}
+storage_variant!(CaptureError);
 
 /// Stored counters that break an accounting rule are never corrected here.
 impl From<CaptureAccountingError> for CaptureError {
     fn from(_: CaptureAccountingError) -> Self {
-        Self::Inconsistent
+        Self::Inconsistent("the run's capture counters")
     }
 }
 
@@ -165,8 +165,8 @@ impl From<CaptureAccountingError> for CaptureError {
 /// same limit.
 pub async fn begin_capture(pool: &PgPool, request: &BeginCapture<'_>) -> Result<u64, CaptureError> {
     let content_length = checked_metadata(request)?;
-    let mut tx = transaction::begin_write(pool).await?;
-    lock(&mut tx, LockClass::RunCapture, Some(request.run_id)).await?;
+    let mut tx = begin_write(pool).await?;
+    let lock = lock_run_capture(&mut tx, request.run_id).await?;
     if let Some(limit) = stored_begin(&mut tx, request, content_length).await? {
         return Ok(limit);
     }
@@ -186,9 +186,9 @@ pub async fn begin_capture(pool: &PgPool, request: &BeginCapture<'_>) -> Result<
         return Err(CaptureError::Conflict);
     }
 
-    let mut accounting = load_accounting(&mut tx, request.run_id).await?;
+    let mut accounting = load_accounting(&mut tx, &lock).await?;
     let limit = accounting.reserve(approved)?.bytes();
-    store_accounting(&mut tx, request.run_id, &accounting).await?;
+    store_accounting(&mut tx, &lock, &accounting).await?;
     sqlx::query(
         "INSERT INTO neoraptor.evidence_artifacts \
          (id, run_id, attempt_id, lifecycle, max_retained_bytes, reserved_bytes, retained_bytes, \
@@ -208,64 +208,95 @@ pub async fn begin_capture(pool: &PgPool, request: &BeginCapture<'_>) -> Result<
     Ok(limit)
 }
 
-/// Stores the next chunk. An identical retry writes nothing.
-pub async fn append_chunk(pool: &PgPool, chunk: &Chunk<'_>) -> Result<(), CaptureError> {
-    if !(1..=MAX_CHUNK_BYTES).contains(&chunk.bytes.len()) {
-        return Err(CaptureError::InvalidChunk);
+/// Stores the next bytes, all or nothing, and returns the number of the chunk after
+/// them. An identical retry writes nothing and returns the same number.
+pub async fn append_bytes(pool: &PgPool, request: &AppendBytes<'_>) -> Result<u32, CaptureError> {
+    if !(1..=MAX_APPEND_BYTES).contains(&request.bytes.len()) {
+        return Err(CaptureError::InvalidLength);
     }
-    let mut tx = transaction::begin_write(pool).await?;
-    lock(&mut tx, LockClass::RunCapture, Some(chunk.run_id)).await?;
-    let artifact = load_artifact(&mut tx, chunk.run_id, chunk.artifact_id).await?;
+    let chunks: Vec<&[u8]> = request.bytes.chunks(MAX_CHUNK_BYTES).collect();
 
-    let stored: Option<bool> = sqlx::query_scalar(
-        "SELECT chunk_bytes = $4 FROM neoraptor.artifact_chunks \
-         WHERE run_id = $1 AND artifact_id = $2 AND chunk_number::bigint = $3",
-    )
-    .bind(chunk.run_id)
-    .bind(chunk.artifact_id)
-    .bind(i64::from(chunk.number))
-    .bind(chunk.bytes)
-    .fetch_optional(&mut *tx)
-    .await?;
-    match stored {
-        Some(true) => return Ok(()),
-        Some(false) => return Err(CaptureError::Conflict),
-        None => {}
+    let mut tx = begin_write(pool).await?;
+    let lock = lock_run_capture(&mut tx, request.run_id).await?;
+    let artifact = load_artifact(&mut tx, &lock, request.artifact_id).await?;
+    let expected = next_chunk(&mut tx, request).await?;
+    let after = i64::from(request.first_chunk) + chunks.len() as i64;
+    if request.first_chunk < expected {
+        // An append is atomic, so one that is only partly stored is not a retry.
+        return if are_stored(&mut tx, request, &chunks).await? {
+            chunk_number(after)
+        } else {
+            Err(CaptureError::Conflict)
+        };
     }
-    require_open_capture(&mut tx, chunk.run_id).await?;
+    require_open_capture(&mut tx, request.run_id).await?;
     if artifact.finalized {
         return Err(CaptureError::AlreadyFinalized);
     }
-
-    let next: i32 = sqlx::query_scalar(
-        "SELECT coalesce(max(chunk_number) + 1, 0) FROM neoraptor.artifact_chunks \
-         WHERE run_id = $1 AND artifact_id = $2",
-    )
-    .bind(chunk.run_id)
-    .bind(chunk.artifact_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let expected = u32::try_from(next).map_err(|_| CaptureError::Inconsistent)?;
-    if chunk.number != expected {
+    if request.first_chunk != expected {
         return Err(CaptureError::ChunkOutOfOrder { expected });
     }
     let remaining = from_stored(artifact.max_retained_bytes - artifact.retained_bytes)?;
-    if chunk.bytes.len() as u64 > remaining {
+    if request.bytes.len() as u64 > remaining {
         return Err(CaptureError::LimitExceeded { remaining });
     }
     // A trigger adds the bytes to the artifact's retained total.
     sqlx::query(
         "INSERT INTO neoraptor.artifact_chunks \
          (run_id, artifact_id, chunk_number, chunk_bytes, byte_count, created_at) \
-         VALUES ($1, $2, $3, $4, octet_length($4), now())",
+         SELECT $1, $2, ($3 + n.position - 1)::integer, n.bytes, octet_length(n.bytes), now() \
+         FROM unnest($4::bytea[]) WITH ORDINALITY AS n(bytes, position)",
     )
-    .bind(chunk.run_id)
-    .bind(chunk.artifact_id)
-    .bind(next)
-    .bind(chunk.bytes)
+    .bind(request.run_id)
+    .bind(request.artifact_id)
+    .bind(i64::from(request.first_chunk))
+    .bind(&chunks)
     .execute(&mut *tx)
     .await?;
-    commit(tx).await
+    let next = chunk_number(after)?;
+    commit(tx).await?;
+    Ok(next)
+}
+
+/// The number of the chunk after the last stored one.
+async fn next_chunk(
+    conn: &mut PgConnection,
+    request: &AppendBytes<'_>,
+) -> Result<u32, CaptureError> {
+    let next: i64 = sqlx::query_scalar(
+        "SELECT coalesce(max(chunk_number)::bigint + 1, 0) FROM neoraptor.artifact_chunks \
+         WHERE run_id = $1 AND artifact_id = $2",
+    )
+    .bind(request.run_id)
+    .bind(request.artifact_id)
+    .fetch_one(conn)
+    .await?;
+    chunk_number(next)
+}
+
+/// Whether all these chunks are stored under their numbers with the same bytes.
+async fn are_stored(
+    conn: &mut PgConnection,
+    request: &AppendBytes<'_>,
+    chunks: &[&[u8]],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT coalesce(bool_and(c.chunk_bytes IS NOT DISTINCT FROM n.bytes), false) \
+         FROM unnest($4::bytea[]) WITH ORDINALITY AS n(bytes, position) \
+         LEFT JOIN neoraptor.artifact_chunks c \
+           ON c.run_id = $1 AND c.artifact_id = $2 \
+          AND c.chunk_number = ($3 + n.position - 1)::integer",
+    )
+    .bind(request.run_id)
+    .bind(request.artifact_id)
+    .bind(i64::from(request.first_chunk))
+    .bind(chunks)
+    .fetch_one(conn)
+    .await
+}
+
+fn chunk_number(number: i64) -> Result<u32, CaptureError> {
+    u32::try_from(number).map_err(|_| CaptureError::Inconsistent("a chunk number"))
 }
 
 /// Makes the artifact immutable, settles its reservation, and records the
@@ -276,9 +307,9 @@ pub async fn finalize_capture(
     request: &FinalizeCapture,
 ) -> Result<Finalized, CaptureError> {
     let (completeness, reason) = request.completeness.codes();
-    let mut tx = transaction::begin_write(pool).await?;
-    lock(&mut tx, LockClass::RunCapture, Some(request.run_id)).await?;
-    let artifact = load_artifact(&mut tx, request.run_id, request.artifact_id).await?;
+    let mut tx = begin_write(pool).await?;
+    let lock = lock_run_capture(&mut tx, request.run_id).await?;
+    let artifact = load_artifact(&mut tx, &lock, request.artifact_id).await?;
     if artifact.finalized {
         let identical = artifact.capture_completeness.as_deref() == Some(completeness)
             && artifact.capture_reason_code.as_deref() == reason;
@@ -287,7 +318,7 @@ pub async fn finalize_capture(
                 retained_bytes: from_stored(artifact.retained_bytes)?,
                 digest,
             }),
-            (true, None) => Err(CaptureError::Inconsistent),
+            (true, None) => Err(CaptureError::Inconsistent("a finalized artifact's digest")),
             (false, _) => Err(CaptureError::Conflict),
         };
     }
@@ -299,24 +330,24 @@ pub async fn finalize_capture(
     {
         return Err(CaptureError::LengthMismatch);
     }
-    let finalized = finalize_staging(&mut tx, request, &artifact).await?;
+    let finalized = finalize_staging(&mut tx, &lock, &artifact, request.completeness).await?;
     commit(tx).await?;
     Ok(finalized)
 }
 
-/// Settles the reservation of a staging artifact and records it as finalized. Hold
-/// the run capture lock and the artifact's row.
+/// Settles the reservation of a staging artifact and records it as finalized.
 pub(crate) async fn finalize_staging(
-    conn: &mut PgConnection,
-    request: &FinalizeCapture,
+    tx: &mut Transaction<'_, Postgres>,
+    lock: &RunCaptureLock,
     artifact: &StoredArtifact,
+    completeness: Completeness,
 ) -> Result<Finalized, CaptureError> {
-    let (completeness, reason) = request.completeness.codes();
+    let (code, reason) = completeness.codes();
     let retained_bytes = from_stored(artifact.retained_bytes)?;
-    let mut accounting = load_accounting(conn, request.run_id).await?;
+    let mut accounting = load_accounting(tx, lock).await?;
     let reservation = CaptureReservation::from_stored(from_stored(artifact.reserved_bytes)?);
     accounting.settle(reservation, retained_bytes)?;
-    store_accounting(conn, request.run_id, &accounting).await?;
+    store_accounting(tx, lock, &accounting).await?;
 
     // A trigger computes the digest from the stored chunks.
     let digest: String = sqlx::query_scalar(
@@ -326,13 +357,14 @@ pub(crate) async fn finalize_staging(
              capture_reason_code = $4::neoraptor.capture_reason_code \
          WHERE run_id = $1 AND id = $2 RETURNING retained_digest",
     )
-    .bind(request.run_id)
-    .bind(request.artifact_id)
-    .bind(completeness)
+    .bind(lock.run_id())
+    .bind(artifact.id)
+    .bind(code)
     .bind(reason)
-    .fetch_one(&mut *conn)
+    .fetch_one(&mut **tx)
     .await?;
-    record_finalized(conn, request, artifact, &digest).await?;
+    let append = lock_run_append(tx, lock.run_id()).await?;
+    record_finalized(tx, &append, artifact, completeness, &digest).await?;
     Ok(Finalized {
         retained_bytes,
         digest,
@@ -343,8 +375,8 @@ pub(crate) async fn finalize_staging(
 /// operator closed the run's capture, this also covers an unfinished artifact.
 pub async fn record_unavailable(pool: &PgPool, request: &Unavailable) -> Result<(), CaptureError> {
     let reason = reason_code(request.reason);
-    let mut tx = transaction::begin_write(pool).await?;
-    lock(&mut tx, LockClass::RunCapture, Some(request.run_id)).await?;
+    let mut tx = begin_write(pool).await?;
+    let lock = lock_run_capture(&mut tx, request.run_id).await?;
     let request_id: Uuid = sqlx::query_scalar(
         "SELECT request_id FROM neoraptor.execution_attempts WHERE run_id = $1 AND id = $2",
     )
@@ -382,35 +414,33 @@ pub async fn record_unavailable(pool: &PgPool, request: &Unavailable) -> Result<
 
     observe_unavailable(
         &mut tx,
-        request.run_id,
+        &lock,
         request.attempt_id,
         request_id,
         request.reason,
     )
     .await?;
-    commit(tx).await
+    commit(tx).await?;
+    Ok(())
 }
 
-/// Records an attempt that has no observation as unavailable. Hold the run capture
-/// lock.
+/// Records an attempt that has no observation as unavailable.
 pub(crate) async fn observe_unavailable(
-    conn: &mut PgConnection,
-    run_id: Uuid,
+    tx: &mut Transaction<'_, Postgres>,
+    lock: &RunCaptureLock,
     attempt_id: Uuid,
     request_id: Uuid,
     reason: CaptureReasonCode,
 ) -> Result<(), sqlx::Error> {
-    lock(conn, LockClass::RunAppend, Some(run_id)).await?;
+    let append = lock_run_append(tx, lock.run_id()).await?;
     let observation = Observation {
-        run_id,
         attempt_id,
         request_id,
         availability: "unavailable",
         reason: Some(reason_code(reason)),
         artifact_id: None,
     };
-    let sequence = current_revision(conn, run_id).await? + 1;
-    record_observation(conn, &observation, sequence).await
+    record_observation(tx, &append, &observation).await
 }
 
 /// The declared length as stored, once every field is within its limits.
@@ -487,6 +517,7 @@ async fn approved_capture(
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct StoredArtifact {
+    id: Uuid,
     attempt_id: Uuid,
     request_id: Uuid,
     finalized: bool,
@@ -500,14 +531,14 @@ pub(crate) struct StoredArtifact {
     retained_digest: Option<String>,
 }
 
-/// Reads the artifact and locks its row. Hold the run capture lock.
+/// Reads the artifact and locks its row.
 pub(crate) async fn load_artifact(
     conn: &mut PgConnection,
-    run_id: Uuid,
+    lock: &RunCaptureLock,
     artifact_id: Uuid,
 ) -> Result<StoredArtifact, CaptureError> {
     sqlx::query_as(
-        "SELECT a.attempt_id, t.request_id, a.lifecycle = 'finalized' AS finalized, \
+        "SELECT a.id, a.attempt_id, t.request_id, a.lifecycle = 'finalized' AS finalized, \
                 a.capture_completeness::text, a.capture_reason_code::text, \
                 a.max_retained_bytes, a.reserved_bytes, a.retained_bytes, a.http_status, \
                 a.content_length, a.retained_digest \
@@ -515,7 +546,7 @@ pub(crate) async fn load_artifact(
          JOIN neoraptor.execution_attempts t ON t.run_id = a.run_id AND t.id = a.attempt_id \
          WHERE a.run_id = $1 AND a.id = $2 FOR NO KEY UPDATE OF a",
     )
-    .bind(run_id)
+    .bind(lock.run_id())
     .bind(artifact_id)
     .fetch_optional(conn)
     .await?
@@ -544,16 +575,16 @@ async fn require_open_capture(conn: &mut PgConnection, run_id: Uuid) -> Result<(
 
 async fn load_accounting(
     conn: &mut PgConnection,
-    run_id: Uuid,
+    lock: &RunCaptureLock,
 ) -> Result<CaptureAccounting, CaptureError> {
     let (limit, reserved, retained): (i64, i64, i64) = sqlx::query_as(
         "SELECT capture_limit, reserved_bytes, retained_bytes \
          FROM neoraptor.run_capture_accounting WHERE run_id = $1",
     )
-    .bind(run_id)
+    .bind(lock.run_id())
     .fetch_optional(conn)
     .await?
-    .ok_or(CaptureError::Inconsistent)?;
+    .ok_or(CaptureError::Inconsistent("the run's capture counters"))?;
     Ok(CaptureAccounting::from_stored(
         from_stored(limit)?,
         from_stored(reserved)?,
@@ -561,17 +592,16 @@ async fn load_accounting(
     )?)
 }
 
-/// Hold the run capture lock since the counters were read.
 async fn store_accounting(
     conn: &mut PgConnection,
-    run_id: Uuid,
+    lock: &RunCaptureLock,
     accounting: &CaptureAccounting,
 ) -> Result<(), CaptureError> {
     sqlx::query(
         "UPDATE neoraptor.run_capture_accounting \
          SET reserved_bytes = $2, retained_bytes = $3, updated_at = now() WHERE run_id = $1",
     )
-    .bind(run_id)
+    .bind(lock.run_id())
     .bind(to_stored(accounting.reserved())?)
     .bind(to_stored(accounting.retained())?)
     .execute(conn)
@@ -583,54 +613,47 @@ async fn store_accounting(
 /// refuses the commit if any of them is missing or disagrees with the artifact.
 async fn record_finalized(
     conn: &mut PgConnection,
-    request: &FinalizeCapture,
+    lock: &RunAppendLock,
     artifact: &StoredArtifact,
+    completeness: Completeness,
     digest: &str,
-) -> Result<(), CaptureError> {
-    lock(conn, LockClass::RunAppend, Some(request.run_id)).await?;
-    let sequence = current_revision(conn, request.run_id).await? + 1;
-    let (completeness, reason) = request.completeness.codes();
-    // Every value is a fixed code, a UUID, an integer, or a hex digest, so none
-    // needs escaping.
-    let payload = format!(
-        r#"{{"artifact_id":"{}","completeness":"{completeness}"{},"http_status":{},"retained_bytes":{},"max_retained_bytes":{},"digest":"{digest}"}}"#,
-        request.artifact_id,
-        reason_field(reason),
-        artifact.http_status,
-        artifact.retained_bytes,
-        artifact.max_retained_bytes,
-    );
-    let event = ingestion_event(
-        "artifact_finalized",
-        artifact.request_id,
-        artifact.attempt_id,
-        payload,
-    );
-    insert_event(conn, request.run_id, sequence, &event).await?;
+) -> Result<(), sqlx::Error> {
+    let (code, reason) = completeness.codes();
+    let payload = Payload::new()
+        .id("artifact_id", artifact.id)
+        .text("completeness", code)
+        .optional_text("reason", reason)
+        .integer("http_status", artifact.http_status.into())
+        .integer("retained_bytes", artifact.retained_bytes)
+        .integer("max_retained_bytes", artifact.max_retained_bytes)
+        .text("digest", digest);
+    let event = NewEvent {
+        request_id: Some(artifact.request_id),
+        attempt_id: Some(artifact.attempt_id),
+        ..NewEvent::by_ingestion(EventKind::ArtifactFinalized, payload)
+    };
+    append_next(conn, lock, &event).await?;
     sqlx::query(
         "INSERT INTO neoraptor.artifact_event_links \
          (run_id, artifact_id, event_id, link_kind, created_at) \
          VALUES ($1, $2, $3, 'artifact_finalized', now())",
     )
-    .bind(request.run_id)
-    .bind(request.artifact_id)
+    .bind(lock.run_id())
+    .bind(artifact.id)
     .bind(event.id)
     .execute(&mut *conn)
     .await?;
     let observation = Observation {
-        run_id: request.run_id,
         attempt_id: artifact.attempt_id,
         request_id: artifact.request_id,
-        availability: completeness,
+        availability: code,
         reason,
-        artifact_id: Some(request.artifact_id),
+        artifact_id: Some(artifact.id),
     };
-    record_observation(conn, &observation, sequence + 1).await?;
-    Ok(())
+    record_observation(conn, lock, &observation).await
 }
 
 struct Observation {
-    run_id: Uuid,
     attempt_id: Uuid,
     request_id: Uuid,
     availability: &'static str,
@@ -638,28 +661,24 @@ struct Observation {
     artifact_id: Option<Uuid>,
 }
 
-/// Stores the attempt's observation and its event at `sequence`. Hold the run
-/// append lock.
+/// Stores the attempt's observation and its event.
 async fn record_observation(
     conn: &mut PgConnection,
+    lock: &RunAppendLock,
     observation: &Observation,
-    sequence: i64,
 ) -> Result<(), sqlx::Error> {
-    let artifact = observation
-        .artifact_id
-        .map_or_else(String::new, |id| format!(r#","artifact_id":"{id}""#));
-    let payload = format!(
-        r#"{{"availability":"{}"{}{artifact}}}"#,
-        observation.availability,
-        reason_field(observation.reason),
-    );
-    let event = ingestion_event(
-        "observation_recorded",
-        observation.request_id,
-        observation.attempt_id,
-        payload,
-    );
-    insert_event(conn, observation.run_id, sequence, &event).await?;
+    let mut payload = Payload::new()
+        .text("availability", observation.availability)
+        .optional_text("reason", observation.reason);
+    if let Some(artifact_id) = observation.artifact_id {
+        payload = payload.id("artifact_id", artifact_id);
+    }
+    let event = NewEvent {
+        request_id: Some(observation.request_id),
+        attempt_id: Some(observation.attempt_id),
+        ..NewEvent::by_ingestion(EventKind::ObservationRecorded, payload)
+    };
+    append_next(conn, lock, &event).await?;
     sqlx::query(
         "INSERT INTO neoraptor.attempt_observations \
          (id, run_id, attempt_id, availability, reason_code, artifact_id, event_id, recorded_at) \
@@ -667,7 +686,7 @@ async fn record_observation(
                  $5::neoraptor.capture_reason_code, $6, $7, now())",
     )
     .bind(Uuid::now_v7())
-    .bind(observation.run_id)
+    .bind(lock.run_id())
     .bind(observation.attempt_id)
     .bind(observation.availability)
     .bind(observation.reason)
@@ -676,25 +695,6 @@ async fn record_observation(
     .execute(conn)
     .await?;
     Ok(())
-}
-
-fn ingestion_event(kind: &str, request_id: Uuid, attempt_id: Uuid, payload: String) -> NewEvent {
-    NewEvent {
-        id: Uuid::now_v7(),
-        kind: kind.into(),
-        schema_version: 1,
-        actor: "worker_report".into(),
-        actor_operator_id: None,
-        actor_reference: "ingestion".into(),
-        request_id: Some(request_id),
-        policy_revision_id: None,
-        attempt_id: Some(attempt_id),
-        payload,
-    }
-}
-
-fn reason_field(reason: Option<&'static str>) -> String {
-    reason.map_or_else(String::new, |code| format!(r#","reason":"{code}""#))
 }
 
 const fn reason_code(reason: CaptureReasonCode) -> &'static str {
@@ -725,13 +725,9 @@ pub(crate) fn parse_reason_code(code: &str) -> Option<CaptureReasonCode> {
 }
 
 fn from_stored(value: i64) -> Result<u64, CaptureError> {
-    u64::try_from(value).map_err(|_| CaptureError::Inconsistent)
+    u64::try_from(value).map_err(|_| CaptureError::Inconsistent("a negative byte count"))
 }
 
 fn to_stored(value: u64) -> Result<i64, CaptureError> {
-    i64::try_from(value).map_err(|_| CaptureError::Inconsistent)
-}
-
-pub(crate) async fn commit(tx: Transaction<'_, Postgres>) -> Result<(), CaptureError> {
-    transaction::commit(tx, CaptureError::Database, CaptureError::Indeterminate).await
+    i64::try_from(value).map_err(|_| CaptureError::Inconsistent("a byte count too large to store"))
 }

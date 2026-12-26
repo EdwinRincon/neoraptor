@@ -11,9 +11,10 @@ use neoraptor::domain::{
     CaptureReasonCode, ExecutionOutcome, NotStartedReason, ObservationAvailability, RunLifecycle,
 };
 use neoraptor::replay::{ReplayError, RunState};
+use neoraptor_db::StorageError;
 use neoraptor_db::admission::{StartRequest, StartResult, start_run};
 use neoraptor_db::evidence::{
-    BeginCapture, Chunk, Unavailable, append_chunk, begin_capture, record_unavailable,
+    AppendBytes, BeginCapture, Unavailable, append_bytes, begin_capture, record_unavailable,
 };
 use neoraptor_db::recovery::{CloseCapture, close_capture, recover_capture};
 use neoraptor_db::replay::{LoadRun, LoadRunError, load_run};
@@ -203,13 +204,13 @@ async fn a_real_start_capture_and_recovery_replays_to_its_state() {
     begin_capture(&ctx.env.ingestion, &begin)
         .await
         .expect("begin");
-    let chunk = Chunk {
+    let body = AppendBytes {
         run_id,
         artifact_id,
-        number: 0,
+        first_chunk: 0,
         bytes: b"abc",
     };
-    append_chunk(&ctx.env.ingestion, &chunk)
+    append_bytes(&ctx.env.ingestion, &body)
         .await
         .expect("append");
     ctx.event(run_id, "worker_stopped", Some(attempt_id), "{}")
@@ -372,7 +373,7 @@ async fn the_database_refuses_a_write_during_replay() {
         .await
         .expect("the probe works");
     let err = ctx.load(run_id).await.unwrap_err();
-    let LoadRunError::Database(e) = err else {
+    let LoadRunError::Storage(StorageError::Database(e)) = err else {
         panic!("{err}");
     };
     assert_eq!(sqlstate(&e), "25006", "{e}");
@@ -459,7 +460,7 @@ async fn events_that_disagree_with_the_stored_records_are_refused() {
     let run_id = ctx.run().await;
     seed_attempt_chain(&ctx.env, run_id, ctx.operator_id).await;
     let err = ctx.load(run_id).await.unwrap_err();
-    assert!(matches!(err, LoadRunError::Inconsistent), "{err}");
+    assert!(matches!(err, LoadRunError::Inconsistent(_)), "{err}");
 
     // An observation whose record is gone.
     let (run_id, attempt_id) = ctx.prepared().await;
@@ -475,7 +476,7 @@ async fn events_that_disagree_with_the_stored_records_are_refused() {
     ctx.migrate("DELETE FROM neoraptor.attempt_observations")
         .await;
     let err = ctx.load(run_id).await.unwrap_err();
-    assert!(matches!(err, LoadRunError::Inconsistent), "{err}");
+    assert!(matches!(err, LoadRunError::Inconsistent(_)), "{err}");
 }
 
 /// Longer than two pages, and ending exactly at a page boundary.

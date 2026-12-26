@@ -1,6 +1,7 @@
 //! Steps shared by the transactions that write.
 
 use crate::locks::lock_operator_status;
+use crate::storage::StorageError;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -38,15 +39,11 @@ pub(crate) async fn lock_active_operator(
     Ok(active == Some(true))
 }
 
-/// Commits. A failure is `refused` if the server answered, so nothing was written,
-/// and otherwise `unknown`.
-pub(crate) async fn commit<E>(
-    tx: Transaction<'_, Postgres>,
-    refused: fn(sqlx::Error) -> E,
-    unknown: fn(sqlx::Error) -> E,
-) -> Result<(), E> {
+/// Commits. If the server answered with an error, nothing was written; any other
+/// failure leaves the outcome unknown.
+pub(crate) async fn commit(tx: Transaction<'_, Postgres>) -> Result<(), StorageError> {
     tx.commit().await.map_err(|error| match error {
-        sqlx::Error::Database(_) => refused(error),
-        _ => unknown(error),
+        sqlx::Error::Database(_) => StorageError::Database(error),
+        _ => StorageError::Indeterminate(error),
     })
 }

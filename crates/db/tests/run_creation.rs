@@ -9,8 +9,9 @@ use common::{
     seed_deployment_identity, seed_operator, sqlstate, start_env, until_waiting,
 };
 use neoraptor_db::admission::{StartRequest, StartResult, start_run};
-use neoraptor_db::events::{AppendError, NewEvent, append_events};
+use neoraptor_db::events::{ActorKind, AppendError, EventKind, NewEvent, append_events};
 use neoraptor_db::runs::{CreateRun, CreateRunError, create_run};
+use neoraptor_db::{Payload, StorageError};
 use std::time::SystemTime;
 use uuid::Uuid;
 
@@ -71,18 +72,18 @@ impl Ctx {
     }
 
     /// An operator event that may follow `run_created`.
-    fn event(&self, kind: &str) -> NewEvent {
+    fn event(&self, kind: EventKind) -> NewEvent {
         NewEvent {
             id: Uuid::now_v7(),
-            kind: kind.into(),
+            kind,
             schema_version: 1,
-            actor: "operator".into(),
+            actor: ActorKind::Operator,
             actor_operator_id: Some(self.request.operator_id),
             actor_reference: "test".into(),
             request_id: None,
             policy_revision_id: None,
             attempt_id: None,
-            payload: "{}".into(),
+            payload: Payload::new(),
         }
     }
 
@@ -319,7 +320,7 @@ async fn an_identical_retry_writes_nothing() {
 async fn a_retry_succeeds_after_later_events_and_configuration() {
     let ctx = Ctx::new().await;
     ctx.create(&ctx.request).await.expect("create");
-    let later = ctx.event("run_aborted");
+    let later = ctx.event(EventKind::RunAborted);
     append_events(&ctx.env.control, ctx.request.run_id, 1, &[later])
         .await
         .expect("append after run_created");
@@ -389,11 +390,11 @@ async fn a_history_must_start_with_run_created() {
 async fn run_created_cannot_be_recorded_twice() {
     let ctx = Ctx::new().await;
     ctx.create(&ctx.request).await.expect("create");
-    let again = ctx.event("run_created");
+    let again = ctx.event(EventKind::RunCreated);
     let err = append_events(&ctx.env.control, ctx.request.run_id, 1, &[again])
         .await
         .unwrap_err();
-    let AppendError::Database(err) = err else {
+    let AppendError::Storage(StorageError::Database(err)) = err else {
         panic!("expected a database refusal, got {err}");
     };
     assert_eq!(constraint(&err), Some("run_events_first_event"), "{err}");
@@ -427,7 +428,10 @@ async fn a_lost_commit_is_indeterminate_and_a_retry_succeeds() {
     let ctx = Ctx::new().await;
     let lossy = commit_acknowledgement_losing_control_pool(&ctx.env, Phases::start()).await;
     let err = create_run(&lossy, &ctx.request).await.unwrap_err();
-    assert!(matches!(err, CreateRunError::Indeterminate(_)), "{err:?}");
+    assert!(
+        matches!(err, CreateRunError::Storage(StorageError::Indeterminate(_))),
+        "{err:?}"
+    );
     ctx.create(&ctx.request).await.expect("retry");
     assert_eq!(ctx.footprint().await, (1, 1, 1));
 }
