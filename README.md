@@ -5,10 +5,10 @@ aim is to let teams run authorized assessments where scope is enforced in code
 and every action leaves reviewable evidence. See
 [product direction](docs/product.md).
 
-**It cannot run an assessment yet.** What exists is the domain model (`src/`) and
+**It cannot run an assessment yet.** What exists is the domain model (`crates/domain`) and
 the first part of the PostgreSQL persistence layer (`crates/db`). There is no API,
-broker, worker, or client, and the binary only prints `Hello, world!`. Verified
-results are in [status](docs/plan/STATUS.md).
+broker, worker, or client. Verified results are in
+[status](docs/plan/STATUS.md).
 
 ## Build and test
 

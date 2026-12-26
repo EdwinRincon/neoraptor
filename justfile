@@ -31,10 +31,6 @@ test:
 check:
     cargo check --workspace
 
-# Run dev server
-dev:
-    cargo run
-
 # Prepare sqlx offline mode
 prepare-sqlx:
     cargo sqlx prepare --workspace

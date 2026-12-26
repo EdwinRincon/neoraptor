@@ -9,7 +9,7 @@ decision, its reasons, and any alternative that would be better in a named situa
 
 | ADR | Status | Milestone relevance | Implementation state | Purpose |
 |---|---|---|---|---|
-| [ADR-001: Event Sourcing for Authoritative Run Facts](./ADR-001-event-sourcing.md) | Accepted | M1 persistence/events | Implemented in `src/replay.rs` and `crates/db`; no stored projection exists, by decision. | Accepted events are authoritative; projections are rebuildable and replay is side-effect-free. |
+| [ADR-001: Event Sourcing for Authoritative Run Facts](./ADR-001-event-sourcing.md) | Accepted | M1 persistence/events | Implemented in `crates/domain/src/replay.rs` and `crates/db`; no stored projection exists, by decision. | Accepted events are authoritative; projections are rebuildable and replay is side-effect-free. |
 | [ADR-002: Structured Action Requests and Explicit Schema Versioning](./ADR-002-typed-probes.md) | Accepted | M1 request/domain/persistence | Partial: domain validation and versioned storage exist; no API. | Validate structured requests and version stored data without overstating type or digest guarantees. |
 | [ADR-003: Fail-Closed Authorization and Execution Enforcement](./ADR-003-fail-closed-governance.md) | Accepted | M1 and later execution gates | Partial: policy evaluation at admission exists; the final permission check and execution boundary do not. | Separate structural validation, policy evaluation, final permission, and execution-boundary enforcement. |
 | [ADR-004: Bounded Queues and Explicit Overload Handling](./ADR-004-bounded-queues.md) | Accepted | M1 runtime | Design only; queues and runtime are not implemented. | Bound work and surface overload or cancellation failures without silently dropping authoritative facts. |

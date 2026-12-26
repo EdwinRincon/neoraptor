@@ -5,7 +5,7 @@
 and how run state is derived. Transactions and storage are in the
 [M1 protocol](m1-protocol.md).
 
-**Status:** the pure types in [`src/domain.rs`](../src/domain.rs) are
+**Status:** the pure types in [`domain.rs`](../crates/domain/src/domain.rs) are
 implemented. Sections and concepts marked `Proposed` are not.
 [Status](plan/STATUS.md) lists what is verified.
 
@@ -19,9 +19,9 @@ implemented. Sections and concepts marked `Proposed` are not.
 | `Approval` | Binds one exact request to its policy revision, both configuration revisions, the approved limits, and the approving principal. Equal content or the same run is not enough. |
 | `AuthorizationDecision` | The result of evaluating that exact combination at one moment. It is not permission to execute later. |
 | `StartIdempotency` | The durable result for one start key. It is neither an attempt outcome nor permission. |
-| `ExecutionAttempt` | One attempt, bound to its request and approval. Only the identity is implemented; its lifecycle is `Proposed`. |
+| `ExecutionAttempt` | One attempt, bound to its request and approval. Its record and identifier are implemented; its lifecycle is `Proposed`. |
 | `ArtifactMetadata` | `Proposed`. Describes stored evidence: identifiers, byte count and limit, digest, lifecycle, completeness and reason, capture time, tool version, and redaction status. Never holds a live stream. |
-| `CheckObservation` | The HTTP status that was observed. It is not a vulnerability. |
+| `CheckObservation` | `Proposed` as a type; the status is stored with the artifact. The HTTP status that was observed. It is not a vulnerability. |
 | `FindingValidation` | `Proposed`, after M1. Tries to prove a candidate finding; confirmed, rejected, or inconclusive ([ADR-029](adr/ADR-029-finding-validation.md)). It is not the human verdict. |
 
 The fixture-key syntax and request-equality rules are in the
@@ -152,7 +152,7 @@ The rationale is in
 
 ## Run lifecycle derivation
 
-**Implemented** in [`replay.rs`](../src/replay.rs), without I/O;
+**Implemented** in [`replay.rs`](../crates/domain/src/replay.rs), without I/O;
 [replay](m1-protocol.md#replay) feeds it the stored events.
 
 ```text

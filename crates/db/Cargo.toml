@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-neoraptor = { path = "../.." }
+neoraptor = { path = "../domain" }
 sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls",

@@ -4,7 +4,7 @@
 boundaries, and how data flows between them. Exact mechanics are in the
 [M1 protocol](m1-protocol.md).
 
-**Status:** `Proposed`, except the domain types in `src/` and the persistence in
+**Status:** `Proposed`, except the domain types in `crates/domain` and the persistence in
 `crates/db` listed in [status](plan/STATUS.md).
 
 ## Components

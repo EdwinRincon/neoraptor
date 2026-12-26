@@ -92,7 +92,7 @@ CREATE TABLE neoraptor.fixture_config_revisions (
   revision      INTEGER NOT NULL UNIQUE,
   fixture_key   TEXT NOT NULL,
   -- One private host: M1 has no public targets. Matches FixtureEndpoint in
-  -- src/config.rs.
+  -- crates/domain/src/config.rs.
   endpoint_ipv4 INET NOT NULL CHECK (
     family(endpoint_ipv4) = 4 AND masklen(endpoint_ipv4) = 32
     AND (endpoint_ipv4 <<= '10.0.0.0/8' OR endpoint_ipv4 <<= '172.16.0.0/12'
@@ -104,7 +104,7 @@ CREATE TABLE neoraptor.fixture_config_revisions (
   created_at    TIMESTAMPTZ NOT NULL
 );
 
--- The checks match ResourceLimits::try_new in src/domain.rs.
+-- The checks match ResourceLimits::try_new in crates/domain/src/domain.rs.
 CREATE TABLE neoraptor.resource_limits (
   id                     UUID PRIMARY KEY,
   execution_runtime_ms   BIGINT NOT NULL CHECK (execution_runtime_ms > 0),
@@ -122,7 +122,7 @@ CREATE TABLE neoraptor.resource_limits (
 CREATE TABLE neoraptor.execution_config_revisions (
   id                   UUID PRIMARY KEY,
   revision             INTEGER NOT NULL UNIQUE,
-  -- These checks match ImageDigest and FirewallProfile in src/config.rs.
+  -- These checks match ImageDigest and FirewallProfile in crates/domain/src/config.rs.
   worker_image_digest  TEXT NOT NULL CHECK (worker_image_digest ~ '^sha256:[0-9a-f]{64}$'),
   fixture_image_digest TEXT NOT NULL CHECK (fixture_image_digest ~ '^sha256:[0-9a-f]{64}$'),
   firewall_profile     TEXT NOT NULL
