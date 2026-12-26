@@ -7,7 +7,7 @@ mod common;
 
 use common::{
     hold_table, overlapping, record_finalization, seed_attempt_chain, seed_deployment_identity,
-    seed_operator, seed_run, sqlstate, start_env,
+    seed_operator, seed_run, sqlstate, start_raw_sql_env,
 };
 use uuid::Uuid;
 
@@ -16,7 +16,7 @@ use uuid::Uuid;
 /// other must affect zero rows, never both.
 #[tokio::test]
 async fn only_one_concurrent_claim_occupies_the_execution_slot() {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
@@ -52,7 +52,7 @@ async fn only_one_concurrent_claim_occupies_the_execution_slot() {
 /// expected-revision check docs/m1-protocol.md requires.
 #[tokio::test]
 async fn concurrent_inserts_at_the_same_event_sequence_do_not_both_succeed() {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
@@ -101,7 +101,7 @@ async fn concurrent_inserts_at_the_same_event_sequence_do_not_both_succeed() {
 /// (never a separate read followed by a write).
 #[tokio::test]
 async fn concurrent_reservations_never_exceed_the_capture_limit() {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
@@ -151,7 +151,7 @@ async fn concurrent_reservations_never_exceed_the_capture_limit() {
 /// rejected, so a finalized artifact never gains an unaccounted chunk.
 #[tokio::test]
 async fn chunk_insert_during_finalization_waits_and_is_rejected() {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;

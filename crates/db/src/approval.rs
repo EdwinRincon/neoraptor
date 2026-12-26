@@ -6,7 +6,7 @@ use crate::authorization::{EvaluationError, StartIdentity, authorize};
 use crate::events::{NewEvent, append_next};
 use crate::locks::{LockClass, lock};
 use crate::runs::run_eligibility;
-use crate::transaction::{commit, lock_active_operator};
+use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::{
     AuthorizationDenial, FixtureKey, PROBE_REQUEST_SCHEMA_VERSION, RunEligibility,
 };
@@ -146,7 +146,7 @@ impl From<EvaluationError> for ApproveError {
 /// nothing. Runs as the control role.
 pub async fn propose_request(pool: &PgPool, request: &ProposeRequest) -> Result<(), ProposeError> {
     let run_id = request.run_id;
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(ProposeError::OperatorNotActive);
     }
@@ -184,7 +184,7 @@ pub async fn approve_request(
     clock: fn() -> SystemTime,
 ) -> Result<(), ApproveError> {
     let run_id = request.run_id;
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(ApproveError::OperatorNotActive);
     }

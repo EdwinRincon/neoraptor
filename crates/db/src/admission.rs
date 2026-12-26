@@ -4,7 +4,7 @@ use crate::authorization::{Denial, Evaluation, StartIdentity, authorize};
 use crate::events::{NewEvent, append_next};
 use crate::locks::{LockClass, lock};
 use crate::runs::run_eligibility;
-use crate::transaction::{commit, lock_active_operator};
+use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::capture::CaptureAccounting;
 use neoraptor::domain::{
     AdmissionOutcome, AdmissionRejection, AuthorizationDenial, CaptureBudget, ExecutionSlotState,
@@ -110,7 +110,7 @@ pub async fn start_run(
     if !(1..=MAX_IDEMPOTENCY_KEY_BYTES).contains(&request.idempotency_key.len()) {
         return Err(StartError::InvalidKey);
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(StartError::OperatorNotActive);
     }

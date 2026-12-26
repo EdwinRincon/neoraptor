@@ -5,7 +5,7 @@ mod common;
 
 use common::{
     TestEnv, record_finalization, seed_attempt_chain, seed_deployment_identity, seed_operator,
-    seed_run, sqlstate, start_env,
+    seed_run, sqlstate, start_raw_sql_env,
 };
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -55,7 +55,7 @@ async fn seed_staging_artifact(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) ->
 /// trigger's own code, not a privilege denial.
 #[tokio::test]
 async fn update_on_a_finalized_artifact_is_rejected() {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
@@ -78,7 +78,7 @@ async fn update_on_a_finalized_artifact_is_rejected() {
 /// No service holds DELETE, and the trigger refuses even the table owner.
 #[tokio::test]
 async fn delete_of_a_finalized_artifact_is_rejected() {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
@@ -99,7 +99,7 @@ async fn delete_of_a_finalized_artifact_is_rejected() {
 
 /// A staging artifact, for the response-metadata checks.
 async fn staging_artifact() -> (TestEnv, Uuid) {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
@@ -145,7 +145,7 @@ async fn a_negative_content_length_is_rejected() {
 /// Positive control: updating a still-staging artifact succeeds.
 #[tokio::test]
 async fn update_on_a_staging_artifact_succeeds() {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
@@ -164,7 +164,7 @@ async fn update_on_a_staging_artifact_succeeds() {
 /// are meaningful to test).
 #[tokio::test]
 async fn insert_chunk_for_a_finalized_artifact_is_rejected() {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
@@ -191,7 +191,7 @@ async fn insert_chunk_for_a_finalized_artifact_is_rejected() {
 /// succeeds.
 #[tokio::test]
 async fn insert_chunk_for_a_staging_artifact_succeeds() {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
@@ -256,7 +256,7 @@ async fn finalize_only(
 }
 
 async fn staging_with_chunk(bytes: &[u8]) -> (TestEnv, Uuid, Uuid) {
-    let env = start_env().await;
+    let env = start_raw_sql_env().await;
     let operator_id = seed_operator(&env).await;
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;

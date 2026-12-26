@@ -198,7 +198,7 @@ impl Ctx {
         .bind(a.run_id)
         .bind(reserved)
         .bind(retained)
-        .execute(&self.env.ingestion)
+        .execute(&self.env.migrator)
         .await
         .expect("set counters");
     }
@@ -412,7 +412,7 @@ async fn hold_capture_lock(pool: &PgPool, run_id: Uuid) -> sqlx::Transaction<'_,
 async fn a_chunk_in_flight_is_kept_and_a_later_one_refused() {
     let ctx = Ctx::new().await;
     let a = ctx.interrupted().await;
-    let mut tx = hold_capture_lock(&ctx.env.ingestion, a.run_id).await;
+    let mut tx = hold_capture_lock(&ctx.env.migrator, a.run_id).await;
     sqlx::query(
         "INSERT INTO neoraptor.artifact_chunks \
          (run_id, artifact_id, chunk_number, chunk_bytes, byte_count, created_at) \

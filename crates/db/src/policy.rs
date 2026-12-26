@@ -5,7 +5,7 @@ use crate::limits::StoredLimits;
 use crate::locks::{LockClass, lock};
 use crate::runs::run_eligibility;
 use crate::stop::record_revocation;
-use crate::transaction::{commit, lock_active_operator};
+use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::{FixtureKey, ResourceLimitsError, ResourceLimitsInput, RunEligibility};
 use sqlx::{PgConnection, PgPool};
 use std::time::SystemTime;
@@ -124,7 +124,7 @@ pub async fn create_policy(pool: &PgPool, request: &CreatePolicy) -> Result<(), 
         .ok_or(CreatePolicyError::LimitsExceedDeployment)?;
 
     let run_id = request.run_id;
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(CreatePolicyError::OperatorNotActive);
     }

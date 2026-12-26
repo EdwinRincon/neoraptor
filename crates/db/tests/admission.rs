@@ -943,6 +943,60 @@ async fn admission_waits_for_an_in_flight_deactivation() {
 }
 
 #[tokio::test]
+async fn a_start_stops_waiting_for_a_lock_and_can_be_retried() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    let hold = hold_lock(&ctx.env, 3, Some(p.run_id)).await;
+
+    let start = spawn_start(&ctx, p, SystemTime::now);
+    let err = tokio::time::timeout(Duration::from_secs(20), start)
+        .await
+        .expect("the wait must be bounded")
+        .expect("task")
+        .expect_err("the lock is still held");
+    let StartError::Database(cause) = err else {
+        panic!("expected a database error, got {err}");
+    };
+    assert_eq!(sqlstate(&cause), "55P03");
+    assert_eq!(ctx.footprint().await, (0, 0, 0));
+
+    hold.commit().await.expect("release");
+    spawn_start(&ctx, p, SystemTime::now)
+        .await
+        .expect("task")
+        .expect("the retry starts the run");
+}
+
+#[tokio::test]
+async fn a_stalled_start_does_not_block_the_next_one() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    let hold = hold_lock(&ctx.env, 3, Some(p.run_id)).await;
+    let request = StartRequest {
+        operator_id: ctx.operator_id,
+        run_id: p.run_id,
+        request_id: p.request_id,
+        approval_id: p.approval_id,
+        idempotency_key: "k",
+    };
+    // Never polled again after this, so it keeps the slot lock and sends nothing.
+    let mut stalled = std::pin::pin!(start_run(&ctx.env.control, &request, SystemTime::now));
+    tokio::select! {
+        result = &mut stalled => panic!("must wait for the lock, got {result:?}"),
+        () = until_waiting(&ctx.env, 1, || false) => {}
+    }
+    hold.commit().await.expect("release");
+
+    let next = spawn_start(&ctx, p, SystemTime::now);
+    tokio::time::timeout(Duration::from_secs(20), next)
+        .await
+        .expect("the stalled start must be ended")
+        .expect("task")
+        .expect("the next start takes the slot");
+    stalled.await.expect_err("the stalled start was ended");
+}
+
+#[tokio::test]
 async fn deactivation_waits_for_an_in_flight_admission() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare().await;

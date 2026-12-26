@@ -623,6 +623,12 @@ LANGUAGE plpgsql
 SECURITY INVOKER
 AS $$
 BEGIN
+  -- A stricter level keeps the snapshot from before the wait, so the check below
+  -- would miss a closure. Any role can choose its level, so refuse it here.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'capture writes require READ COMMITTED'
+      USING ERRCODE = '55000';
+  END IF;
   PERFORM pg_advisory_xact_lock(5, hashtext(NEW.run_id::text));
   -- A separate statement, so it sees a closure committed during the wait.
   IF EXISTS (

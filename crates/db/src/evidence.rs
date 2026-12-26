@@ -165,7 +165,7 @@ impl From<CaptureAccountingError> for CaptureError {
 /// same limit.
 pub async fn begin_capture(pool: &PgPool, request: &BeginCapture<'_>) -> Result<u64, CaptureError> {
     let content_length = checked_metadata(request)?;
-    let mut tx = pool.begin().await?;
+    let mut tx = transaction::begin_write(pool).await?;
     lock(&mut tx, LockClass::RunCapture, Some(request.run_id)).await?;
     if let Some(limit) = stored_begin(&mut tx, request, content_length).await? {
         return Ok(limit);
@@ -213,7 +213,7 @@ pub async fn append_chunk(pool: &PgPool, chunk: &Chunk<'_>) -> Result<(), Captur
     if !(1..=MAX_CHUNK_BYTES).contains(&chunk.bytes.len()) {
         return Err(CaptureError::InvalidChunk);
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = transaction::begin_write(pool).await?;
     lock(&mut tx, LockClass::RunCapture, Some(chunk.run_id)).await?;
     let artifact = load_artifact(&mut tx, chunk.run_id, chunk.artifact_id).await?;
 
@@ -276,7 +276,7 @@ pub async fn finalize_capture(
     request: &FinalizeCapture,
 ) -> Result<Finalized, CaptureError> {
     let (completeness, reason) = request.completeness.codes();
-    let mut tx = pool.begin().await?;
+    let mut tx = transaction::begin_write(pool).await?;
     lock(&mut tx, LockClass::RunCapture, Some(request.run_id)).await?;
     let artifact = load_artifact(&mut tx, request.run_id, request.artifact_id).await?;
     if artifact.finalized {
@@ -343,7 +343,7 @@ pub(crate) async fn finalize_staging(
 /// operator closed the run's capture, this also covers an unfinished artifact.
 pub async fn record_unavailable(pool: &PgPool, request: &Unavailable) -> Result<(), CaptureError> {
     let reason = reason_code(request.reason);
-    let mut tx = pool.begin().await?;
+    let mut tx = transaction::begin_write(pool).await?;
     lock(&mut tx, LockClass::RunCapture, Some(request.run_id)).await?;
     let request_id: Uuid = sqlx::query_scalar(
         "SELECT request_id FROM neoraptor.execution_attempts WHERE run_id = $1 AND id = $2",

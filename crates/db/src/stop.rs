@@ -7,7 +7,7 @@
 use crate::events::{NewEvent, append_next, recorded_by};
 use crate::locks::{LockClass, lock};
 use crate::replay::{LoadRun, LoadRunError, replay};
-use crate::transaction::{commit, lock_active_operator};
+use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::replay::{ReplayError, RunFact};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -168,7 +168,7 @@ impl From<ReplayError> for AbortError {
 /// Success does not mean that a running worker has stopped.
 pub async fn revoke_policy(pool: &PgPool, request: &RevokePolicy) -> Result<Stopped, RevokeError> {
     let run_id = request.run_id;
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(RevokeError::OperatorNotActive);
     }
@@ -206,7 +206,7 @@ pub async fn revoke_policy(pool: &PgPool, request: &RevokePolicy) -> Result<Stop
 /// Runs as the control role.
 pub async fn abort_run(pool: &PgPool, request: &AbortRun) -> Result<Stopped, AbortError> {
     let run_id = request.run_id;
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(AbortError::OperatorNotActive);
     }

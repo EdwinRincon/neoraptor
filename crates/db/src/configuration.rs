@@ -3,7 +3,7 @@
 
 use crate::limits::StoredLimits;
 use crate::locks::{LockClass, lock};
-use crate::transaction::{commit, lock_active_operator};
+use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::config::{FirewallProfile, FixtureEndpoint, ImageDigest};
 use neoraptor::domain::{FixtureKey, ResourceLimitsError, ResourceLimitsInput};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -149,7 +149,7 @@ async fn begin(
     pool: &PgPool,
     operator_id: Uuid,
 ) -> Result<Transaction<'static, Postgres>, ConfigureError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     if !lock_active_operator(&mut tx, operator_id).await? {
         return Err(ConfigureError::OperatorNotActive);
     }

@@ -2,7 +2,7 @@
 
 use crate::events::{NewEvent, insert_event};
 use crate::locks::{LockClass, lock};
-use crate::transaction::{commit, lock_active_operator};
+use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::RunEligibility;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -75,7 +75,7 @@ impl From<sqlx::Error> for CreateRunError {
 /// Creates the run, its capture accounting, and its `run_created` event in one
 /// transaction. An identical retry succeeds and writes nothing.
 pub async fn create_run(pool: &PgPool, request: &CreateRun) -> Result<(), CreateRunError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(CreateRunError::OperatorNotActive);
     }

@@ -333,6 +333,23 @@ so a policy change is strictly ordered against an authorization check however it
 written. A command that writes either table must still take the lock in class order,
 before any later class.
 
+Every command that writes sets these for its own transaction, whatever the server's
+defaults are:
+
+| Setting | Value | Reason |
+|---|---|---|
+| Isolation level | `READ COMMITTED` | A command reads after it gets a lock. A stricter level would show it the data from before the wait. |
+| `idle_in_transaction_session_timeout` | 5 seconds | PostgreSQL ends a stalled transaction, which releases its locks. |
+| `lock_timeout` | 10 seconds | Each lock wait is bounded. It is longer than the idle limit, so a waiting command outlasts a stalled one. |
+
+A lock wait that runs out returns SQLSTATE `55P03` as a database error. Nothing was
+written, so the same command can be retried. The trigger that refuses writes to a
+closed capture also refuses, with `55000`, any isolation level other than
+`READ COMMITTED`, because a role can choose its own.
+
+`Proposed`: the control service gives revocation and abort their own small connection
+pool, so waiting starts cannot use up the connections needed to stop work.
+
 **Commit each durable transition before calling Docker, and never hold a
 transaction open across a Docker operation.** A failed transaction or lost commit
 acknowledgement is not success: query by the original key or inspect the claim

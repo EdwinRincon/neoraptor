@@ -164,7 +164,7 @@ impl From<sqlx::Error> for CloseCaptureError {
 /// Call it when ingestion starts, before it accepts output: it ends any capture
 /// still in progress as incomplete. Reads every byte the run retains.
 pub async fn recover_capture(pool: &PgPool, run_id: Uuid) -> Result<Recovered, RecoverError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = transaction::begin_write(pool).await?;
     lock(&mut tx, LockClass::RunCapture, Some(run_id)).await?;
     if !run_exists(&mut tx, run_id).await? {
         return Err(RecoverError::NotFound);
@@ -198,7 +198,7 @@ pub async fn recover_capture(pool: &PgPool, run_id: Uuid) -> Result<Recovered, R
 /// nothing. Runs as the control role. Reads every byte the run retains.
 pub async fn close_capture(pool: &PgPool, request: &CloseCapture) -> Result<(), CloseCaptureError> {
     let run_id = request.run_id;
-    let mut tx = pool.begin().await?;
+    let mut tx = transaction::begin_write(pool).await?;
     if !lock_active_operator(&mut tx, request.operator_id).await? {
         return Err(CloseCaptureError::OperatorNotActive);
     }

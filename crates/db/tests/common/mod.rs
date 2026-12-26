@@ -5,7 +5,7 @@
 //! assertions begin.
 #![allow(dead_code)]
 
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Transaction};
 use std::pin::pin;
 use std::sync::Arc;
@@ -90,7 +90,19 @@ fn superuser_url(address: &str) -> String {
     format!("postgres://postgres:postgres@{address}/postgres")
 }
 
+/// An environment whose roles default to `REPEATABLE READ`, under which reading
+/// after a lock wait is stale. A command must pass whatever the default is.
 pub async fn start_env() -> TestEnv {
+    start_env_with_isolation("repeatable read").await
+}
+
+/// An environment for tests that write with their own SQL, under PostgreSQL's
+/// usual default.
+pub async fn start_raw_sql_env() -> TestEnv {
+    start_env_with_isolation("read committed").await
+}
+
+async fn start_env_with_isolation(default_isolation: &str) -> TestEnv {
     let (container, address) = start_reachable_postgres().await;
     let migrator = PgPool::connect(&superuser_url(&address))
         .await
@@ -115,8 +127,13 @@ pub async fn start_env() -> TestEnv {
     }
 
     let connect_as = |role: &str| {
-        let url = format!("postgres://{role}:{TEST_PASSWORD}@{address}/postgres");
-        PgPool::connect_lazy(&url).expect("build lazy per-role pool")
+        let options: PgConnectOptions =
+            format!("postgres://{role}:{TEST_PASSWORD}@{address}/postgres")
+                .parse()
+                .expect("parse per-role URL");
+        PgPool::connect_lazy_with(
+            options.options([("default_transaction_isolation", default_isolation)]),
+        )
     };
 
     TestEnv {
@@ -675,6 +692,8 @@ async fn relay_losing_commit_acknowledgement(
     t: Phases,
     connection: u32,
 ) {
+    // The whole statement with its terminator, so `READ COMMITTED` is not a match.
+    const COMMIT: &[u8] = b"COMMIT\0";
     let (mut client_rx, mut client_tx) = client.into_split();
     let (mut server_rx, mut server_tx) = server.into_split();
     let commit_sent = Arc::new(AtomicBool::new(false));
@@ -690,12 +709,12 @@ async fn relay_losing_commit_acknowledgement(
                 Ok(n) => n,
             };
             window.extend_from_slice(&buf[..n]);
-            if window.windows(b"COMMIT".len()).any(|w| w == b"COMMIT") {
+            if window.windows(COMMIT.len()).any(|w| w == COMMIT) {
                 // Set before forwarding, so the reply is always discarded.
                 marker.store(true, Ordering::SeqCst);
                 t.mark(format!("proxy #{connection}: COMMIT seen, forwarding"));
             }
-            let keep_from = window.len().saturating_sub(b"COMMIT".len() - 1);
+            let keep_from = window.len().saturating_sub(COMMIT.len() - 1);
             window.drain(..keep_from);
             if server_tx.write_all(&buf[..n]).await.is_err() {
                 return;

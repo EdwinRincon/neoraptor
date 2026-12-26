@@ -55,6 +55,9 @@ authorization.
 - [Preparing a start](../m1-protocol.md#preparing-a-start): creating a policy revision,
   proposing a request, and approving it. An approval that could not start is refused.
 - Per-run event append (ADR-009).
+- [Fixed isolation and bounded waits](../m1-protocol.md#transaction-and-ordering-requirements)
+  for every command that writes. The command tests run with a `REPEATABLE READ` server
+  default.
 - Admission with start idempotency (ADR-011), including checks for an active operator
   and for [current](../m1-protocol.md#current-revisions) policy and configurations.
 - Strict ordering of admission against a revocation or a new policy revision, enforced
@@ -78,7 +81,7 @@ sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 314 passed, 0 failed: 76 domain, 237 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 317 passed, 0 failed: 76 domain, 240 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |

@@ -5,9 +5,9 @@ mod common;
 
 use common::{
     TestEnv, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, sqlstate,
-    start_env, until_waiting,
+    start_raw_sql_env, until_waiting,
 };
-use sqlx::PgExecutor;
+use sqlx::{AssertSqlSafe, PgExecutor};
 use std::pin::pin;
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ struct Capture {
 
 impl Ctx {
     async fn new() -> Self {
-        let env = start_env().await;
+        let env = start_raw_sql_env().await;
         let operator_id = seed_operator(&env).await;
         let tenant = seed_deployment_identity(&env).await;
         Self {
@@ -293,6 +293,25 @@ async fn assert_loses_to_a_closure(
     closing.commit().await.expect("commit closure");
     let err = write.await.expect_err("nothing may follow a closure");
     assert_capture_closed(&err);
+}
+
+#[tokio::test]
+async fn a_capture_write_that_could_miss_a_closure_is_refused() {
+    let ctx = Ctx::new().await;
+    let c = ctx.capture().await;
+    for level in ["REPEATABLE READ", "SERIALIZABLE"] {
+        let mut tx = ctx.env.ingestion.begin().await.expect("begin");
+        sqlx::query(AssertSqlSafe(format!(
+            "SET TRANSACTION ISOLATION LEVEL {level}"
+        )))
+        .execute(&mut *tx)
+        .await
+        .expect("set the level");
+        let err = insert_chunk(&mut *tx, c)
+            .await
+            .expect_err("the closure check would read a stale snapshot");
+        assert_eq!(sqlstate(&err), "55000", "{level}: {err}");
+    }
 }
 
 #[tokio::test]

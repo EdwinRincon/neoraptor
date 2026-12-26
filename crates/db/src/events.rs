@@ -1,7 +1,7 @@
 //! Per-run event append (docs/m1-protocol.md, "Per-run event append").
 
 use crate::locks::{LockClass, lock};
-use crate::transaction::commit;
+use crate::transaction::{begin_write, commit};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -120,7 +120,7 @@ async fn try_append(
     expected_revision: i64,
     events: &[NewEvent],
 ) -> Result<Appended, AppendError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     lock(&mut tx, LockClass::RunAppend, Some(run_id)).await?;
 
     let run_exists: bool =
