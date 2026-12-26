@@ -39,12 +39,14 @@ is not evidence that a test exists.
 **Events and lifecycle**
 
 - Concurrent append, stale revision, UUID retry with identical content only
-  (JSONB-equivalent payloads are equal), multi-event rollback, and lock order.
+  (JSONB-equivalent payloads are equal), and multi-event rollback.
+- Every command takes its advisory locks in the
+  [documented order](m1-protocol.md#transaction-and-ordering-requirements), and no others.
 - Lifecycle derivation, with replay reaching the same state and causing no
   authorization, execution, slot, accounting, artifact, or idempotency change. Replay
   refuses a gap, a contradiction, an unknown kind or version, and another tenant's run.
-- The abort predicate, including a run that never started, and serialization of abort against outcome append and slot
-  release.
+- The abort predicate, including a run that never started, and serialization of abort
+  against outcome append.
 - Each event kind rejects every actor that does not own it.
 
 **Capture and artifacts**
@@ -58,9 +60,8 @@ is not evidence that a test exists.
 - Interrupted staging is recovered only after its worker stops. Unverifiable
   evidence is refused and left as it was. Finalization and event linkage are atomic, and require
   chunk bytes to equal retained bytes without gaps. An identical retry changes nothing.
-- Unresolved accounting keeps capture, dispatch, and the slot disabled until an
-  operator [closes the run's capture](m1-protocol.md#closing-a-runs-capture). Closing
-  is refused while the worker or a capture owner may still run, when accounting is
+- An operator can [close the capture](m1-protocol.md#closing-a-runs-capture) of a run
+  whose accounting cannot be verified. Closing is refused while the worker or a capture owner may still run, when accounting is
   consistent, and a second time. Afterwards every reservation, chunk write, and
   finalization fails, including one racing the close, and no counter changes.
 - Observation, outcome, and finding stay independent; an HTTP status is not a
@@ -68,15 +69,14 @@ is not evidence that a test exists.
 
 **Failure**
 
-- Persistence failure and low storage stop new work. Queue overload and send
-  timeouts return explicit results. Shutdown is bounded.
-- The slot is not released while a worker may still run.
+- A failed or unacknowledged commit is never reported as success, and missing
+  accounting refuses a start.
 
 **Database privileges**
 
 - Every service connection has `current_user = session_user`.
-- No role can update or delete an append-only table, or assert another role's
-  actor kind.
+- Each role can update only its documented tables; every other table is append-only.
+  No role can assert another role's actor kind.
 - Finalized artifacts and chunks are immutable for every role, including a chunk
   insert that races finalization.
 - No role can delete anything.
@@ -93,6 +93,9 @@ is not evidence that a test exists.
   leaves the outcome unknown and is never redispatched. An ambiguous start is not
   repeated.
 - Persistence failure during execution cancels active work.
+- The slot is not released while a worker may still run or the run's accounting is
+  unresolved, and its release is serialized against an abort.
+- Queue overload and send timeouts return explicit results.
 - Cancellation has its own bounded path and is not reported as successful when it
   fails.
 - The default-deny policy is inspected, and reachability is tested separately for
@@ -103,7 +106,8 @@ is not evidence that a test exists.
 ## Gate C: controlled fixture execution
 
 - Execution reaches only the approved fixture.
-- Capture limits, cleanup, shutdown, and recovery hold against real output.
+- Capture limits, cleanup, bounded shutdown, and recovery hold against real output.
+- Low storage stops new work.
 - Missing, invalid, and expired credentials cannot read API, artifact, or stream
   data.
 - HTML and terminal control sequences render inertly, and the raw capture stays
@@ -124,5 +128,7 @@ is not evidence that a test exists.
   or constraint. "It failed" can pass for the wrong reason.
 - Pair each privilege denial with a positive control under the permitted role.
 - Use controlled clocks and synchronization instead of sleeps.
+- Make racing commands certainly overlap: hold a lock that both need, and release it
+  once both wait.
 - A test shows only what it exercises. Finite reachability tests do not prove that
   every address is blocked.

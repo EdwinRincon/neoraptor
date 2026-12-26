@@ -8,7 +8,7 @@ what is open. This is the only document that records verification results.
 | Gate | State |
 |---|---|
 | M0 design baseline | Closed at `7ce5b0b` |
-| M1 Gate A: domain and storage | Design closed; implementation in progress. Stays open until the [required coverage](../testing.md#gate-a-domain-and-storage) passes. |
+| M1 Gate A: domain and storage | Implemented, and the [required coverage](../testing.md#gate-a-domain-and-storage) passes. Awaiting the decision to close it. |
 | M1 Gate B: broker and network | Blocked by the [deferred items](#deferred-items) |
 | M1 Gate C: fixture execution | Blocked; not authorized |
 | M1 Gate D: full acceptance | Blocked |
@@ -78,7 +78,7 @@ sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 307 passed, 0 failed: 76 domain, 230 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 314 passed, 0 failed: 76 domain, 237 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |
@@ -132,5 +132,5 @@ event.
 
 ## Next eligible task
 
-The Gate A closing check: compare the tests with the
-[required coverage](../testing.md#gate-a-domain-and-storage) and list what is missing.
+Close Gate A, then design the slot release guard, the first of the
+[deferred items](#deferred-items) that block Gate B.
