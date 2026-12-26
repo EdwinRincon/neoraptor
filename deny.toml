@@ -1,0 +1,15 @@
+# Dependency policy for `cargo deny check advisories bans sources`.
+
+[bans]
+# Two versions of one crate cost build time, not safety, and usually come from
+# dependencies we do not control.
+multiple-versions = "warn"
+# A dependency must name a version. Workspace crates are found by path.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# Only crates.io, so nobody can add code from an unreviewed place unnoticed.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
