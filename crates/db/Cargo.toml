@@ -15,6 +15,7 @@ sqlx = { version = "0.9", default-features = false, features = [
     "tls-rustls",
     "postgres",
     "uuid",
+    "derive",
 ] }
 uuid = { version = "1", features = ["v7"] }
 
