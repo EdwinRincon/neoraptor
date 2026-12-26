@@ -8,7 +8,7 @@ what is open. This is the only document that records verification results.
 | Gate | State |
 |---|---|
 | M0 design baseline | Closed at `7ce5b0b` |
-| M1 Gate A: domain and storage | Implemented, and the [required coverage](../testing.md#gate-a-domain-and-storage) passes. Awaiting the decision to close it. |
+| M1 Gate A: domain and storage | Closed at `b5f37c4`; the [required coverage](../testing.md#gate-a-domain-and-storage) passes |
 | M1 Gate B: broker and network | Blocked by the [deferred items](#deferred-items) |
 | M1 Gate C: fixture execution | Blocked; not authorized |
 | M1 Gate D: full acceptance | Blocked |
@@ -132,5 +132,5 @@ event.
 
 ## Next eligible task
 
-Close Gate A, then design the slot release guard, the first of the
-[deferred items](#deferred-items) that block Gate B.
+Design the slot release guard, the first of the [deferred items](#deferred-items)
+that block Gate B.
