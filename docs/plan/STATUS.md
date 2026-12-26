@@ -80,6 +80,7 @@ sqlx 0.9.1:
 |---|---|
 | `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 307 passed, 0 failed: 76 domain, 230 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
+| `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, default configuration |
 
@@ -104,7 +105,8 @@ API and authentication, broker, worker, network enforcement, and client.
   own container. With 32 starting at once, 4 of 800 refused every connection while
   PostgreSQL inside was healthy; the 3 watched for 20 more seconds never recovered. The
   test harness now replaces such a container, at most twice: in a second 800, it
-  replaced 10 and all 800 were usable. It also replaces a container that does not start
+  replaced 10 and all 800 were usable. It also replaces a container that publishes no
+  port (`PortNotExposed`, seen once), and one that does not start
   (`WaitContainer(StartupTimeout)`, 3 of 80 earlier runs), whose cause is unknown and
   which costs 60 seconds each time.
 - **Approvals are not signed.** A compromised control service could insert one in an

@@ -39,9 +39,9 @@ const CONTAINER_ATTEMPTS: usize = 3;
 /// Starts a container that answers on its published port, and returns it with that
 /// host and port.
 ///
-/// Docker Desktop occasionally publishes a port that refuses every connection for
-/// the container's whole life, while the server inside is healthy. Waiting does not
-/// help, so the container is replaced. Nothing under test has run yet, so this
+/// Docker Desktop occasionally publishes no port, or one that refuses every
+/// connection for the container's whole life, while the server inside is healthy.
+/// Waiting does not help, so the container is replaced. Nothing under test has run yet, so this
 /// cannot hide a failure of the code.
 async fn start_reachable_postgres() -> (ContainerAsync<Postgres>, String) {
     let mut failures = Vec::new();
@@ -61,10 +61,13 @@ async fn start_reachable_postgres() -> (ContainerAsync<Postgres>, String) {
             }
         };
         let host = container.get_host().await.expect("container host");
-        let port = container
-            .get_host_port_ipv4(5432.tcp())
-            .await
-            .expect("container port");
+        let port = match container.get_host_port_ipv4(5432.tcp()).await {
+            Ok(port) => port,
+            Err(e) => {
+                failures.push(format!("port: {e:?}"));
+                continue;
+            }
+        };
         let address = format!("{host}:{port}");
         // The pool retries a refused connection until this timeout.
         let answered = PgPoolOptions::new()
