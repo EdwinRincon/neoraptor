@@ -230,7 +230,29 @@ impl StoredEvent {
     }
 }
 
-fn parse_outcome(outcome: Option<&str>, reason: Option<&str>) -> Option<ExecutionOutcome> {
+/// The stored outcome and reason codes.
+pub(crate) const fn outcome_codes(
+    outcome: ExecutionOutcome,
+) -> (&'static str, Option<&'static str>) {
+    match outcome {
+        ExecutionOutcome::Completed => ("completed", None),
+        ExecutionOutcome::Interrupted => ("interrupted", None),
+        ExecutionOutcome::Unknown => ("unknown", None),
+        ExecutionOutcome::NotStarted(NotStartedReason::Denied) => ("not_started", Some("denied")),
+        ExecutionOutcome::NotStarted(NotStartedReason::Cancelled) => {
+            ("not_started", Some("cancelled"))
+        }
+        ExecutionOutcome::NotStarted(NotStartedReason::LaunchFailed) => {
+            ("not_started", Some("launch_failed"))
+        }
+    }
+}
+
+/// The inverse of [`outcome_codes`]; `None` for unknown codes.
+pub(crate) fn parse_outcome(
+    outcome: Option<&str>,
+    reason: Option<&str>,
+) -> Option<ExecutionOutcome> {
     match (outcome?, reason) {
         ("completed", None) => Some(ExecutionOutcome::Completed),
         ("interrupted", None) => Some(ExecutionOutcome::Interrupted),

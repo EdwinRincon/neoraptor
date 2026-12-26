@@ -5,13 +5,19 @@
 mod common;
 
 use common::{
-    TestEnv, confirm_cleanup, next_event, seed_attempt_chain, seed_deployment_identity,
-    seed_operator, seed_run, start_env, until_waiting,
+    SEEDED_HOST, TestEnv, authorize_launch, confirm_cleanup, next_event, reserve_claim,
+    seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, start_env,
+    until_waiting,
 };
 use neoraptor::config::{FirewallProfile, FixtureEndpoint, ImageDigest};
-use neoraptor::domain::{CaptureReasonCode, FixtureKey, ResourceLimitsInput};
+use neoraptor::domain::{CaptureReasonCode, ExecutionOutcome, FixtureKey, ResourceLimitsInput};
 use neoraptor_db::admission::{StartRequest, start_run};
 use neoraptor_db::approval::{ApproveRequest, ProposeRequest, approve_request, propose_request};
+use neoraptor_db::broker::{
+    RegisterBroker, WorkerEnd, claim_attempt, confirm_cleanup as confirm_removed, record_created,
+    record_outcome, record_started, record_worker_end, register_broker, request_create,
+    request_start, unfinished_claims,
+};
 use neoraptor_db::configuration::{
     ConfigureExecution, ConfigureFixture, configure_execution, configure_fixture,
 };
@@ -61,7 +67,8 @@ const LIMITS: ResourceLimitsInput = ResourceLimitsInput {
 /// Whose locks a command takes.
 struct Subject<'a> {
     env: &'a TestEnv,
-    operator_id: Uuid,
+    /// What the lock of class 0 is for: an operator, or the broker's epoch.
+    first_key: String,
     run_id: Uuid,
 }
 
@@ -70,9 +77,9 @@ impl Subject<'_> {
         let mut tx = self.env.migrator.begin().await.expect("begin");
         for class in classes {
             let key = match *class {
-                OPERATOR => Some(self.operator_id),
+                OPERATOR => Some(self.first_key.clone()),
                 SLOT | CONFIGURATION => None,
-                _ => Some(self.run_id),
+                _ => Some(self.run_id.to_string()),
             };
             sqlx::query("SELECT pg_advisory_xact_lock($1, coalesce(hashtext($2::text), 0))")
                 .bind(class)
@@ -154,7 +161,7 @@ async fn control_commands_take_their_locks_in_order() {
     let [run_id, policy_revision_id, request_id, approval_id] = [(); 4].map(|()| Uuid::now_v7());
     let subject = Subject {
         env: &env,
-        operator_id,
+        first_key: operator_id.to_string(),
         run_id,
     };
 
@@ -317,7 +324,7 @@ async fn capture_commands_take_their_locks_in_order() {
     }
     let subject = |run_id| Subject {
         env: &env,
-        operator_id,
+        first_key: operator_id.to_string(),
         run_id,
     };
     let capture = |(run_id, attempt_id): (Uuid, Uuid)| BeginCapture {
@@ -397,6 +404,74 @@ async fn capture_commands_take_their_locks_in_order() {
     subject(run_id)
         .takes("close_capture", &[OPERATOR, CAPTURE, APPEND], || {
             close_capture(&env.control, &close)
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn broker_commands_take_their_locks_in_order() {
+    let env = start_env().await;
+    let operator_id = seed_operator(&env).await;
+    let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
+    let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
+    let id = seed_attempt_chain(&env, run_id, operator_id)
+        .await
+        .attempt_id;
+    reserve_claim(&env, id).await;
+    let pool = &env.broker;
+    let subject = Subject {
+        env: &env,
+        first_key: "broker_epoch".to_owned(),
+        run_id,
+    };
+
+    let request = RegisterBroker {
+        deployment_id: Uuid::now_v7(),
+        host_identity: SEEDED_HOST,
+    };
+    subject
+        .takes("register_broker", &[OPERATOR], || {
+            register_broker(pool, &request)
+        })
+        .await;
+    let epoch = register_broker(pool, &request).await.expect("register");
+    let both = [OPERATOR, APPEND];
+    subject
+        .takes("claim_attempt", &both, || claim_attempt(pool, &epoch, id))
+        .await;
+    subject
+        .takes("unfinished_claims", &[OPERATOR], || {
+            unfinished_claims(pool, &epoch)
+        })
+        .await;
+    authorize_launch(&env, &epoch, run_id, id).await;
+    subject
+        .takes("request_create", &both, || request_create(pool, &epoch, id))
+        .await;
+    subject
+        .takes("record_created", &both, || {
+            record_created(pool, &epoch, id, "c1")
+        })
+        .await;
+    subject
+        .takes("request_start", &both, || request_start(pool, &epoch, id))
+        .await;
+    subject
+        .takes("record_started", &both, || record_started(pool, &epoch, id))
+        .await;
+    subject
+        .takes("record_worker_end", &both, || {
+            record_worker_end(pool, &epoch, id, WorkerEnd::Stopped, None)
+        })
+        .await;
+    subject
+        .takes("record_outcome", &both, || {
+            record_outcome(pool, &epoch, id, ExecutionOutcome::Completed)
+        })
+        .await;
+    subject
+        .takes("confirm_cleanup", &[OPERATOR], || {
+            confirm_removed(pool, &epoch, id)
         })
         .await;
 }

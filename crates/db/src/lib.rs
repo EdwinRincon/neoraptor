@@ -5,9 +5,11 @@
 pub mod admission;
 pub mod approval;
 mod authorization;
+pub mod broker;
 pub mod configuration;
 pub mod events;
 pub mod evidence;
+mod labels;
 mod limits;
 mod locks;
 mod payload;

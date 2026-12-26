@@ -14,7 +14,8 @@
 mod common;
 
 use common::{
-    reserve_claim, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, start_env,
+    claim, reserve_claim, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run,
+    start_env,
 };
 
 #[tokio::test]
@@ -36,19 +37,7 @@ async fn an_update_scoped_to_one_attempt_does_not_affect_another() {
         reserve_claim(&env, attempt_id).await;
     }
 
-    let affected = sqlx::query(
-        "UPDATE neoraptor.execution_claims SET launch_progress = 'claimed', updated_at = now() \
-         WHERE attempt_id = $1",
-    )
-    .bind(attempt_a)
-    .execute(&env.broker)
-    .await
-    .expect("scoped update")
-    .rows_affected();
-    assert_eq!(
-        affected, 1,
-        "a statement scoped to one attempt_id must affect exactly one row"
-    );
+    claim(&env, attempt_a).await;
 
     let other_progress: String = sqlx::query_scalar(
         "SELECT launch_progress::text FROM neoraptor.execution_claims WHERE attempt_id = $1",

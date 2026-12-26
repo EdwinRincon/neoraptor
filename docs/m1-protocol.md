@@ -255,8 +255,8 @@ is in [event ownership](domain-model.md#event-ownership).
 
 **Slot and claim.** The broker reports and the control service releases: only
 control updates the slot row, and only the broker updates a claim after control
-creates it. A grant cannot express which broker incarnation owns a claim, so the
-broker must check that itself. The slot and deployment identity rows are seeded
+creates it. A grant cannot express which broker incarnation owns a claim, so
+[claim fencing](#claim-fencing) enforces that with triggers. The slot and deployment identity rows are seeded
 once and never inserted by a service.
 
 **Operators.** Deployment tooling creates the operator row under a separate
@@ -300,7 +300,7 @@ parent artifact, so they cannot race finalization.
 ² Only `id`, `run_id`, and `resource_limits_id`, to find the approved capture limits.
 
 **Residual risk: grants are table-wide.** The database does not stop a correctly
-authenticated broker from updating another attempt's claim. Every statement that
+authenticated broker from updating the claim of another run's attempt. Every statement that
 writes a scoped table must therefore name the exact `run_id`, and `attempt_id`
 where the table has one, in its `WHERE` clause. Revisit this, for example with
 row-level security, before serving more than one tenant or engagement.
@@ -313,7 +313,7 @@ but never return to an earlier one.
 
 | Class | Lock |
 |---|---|
-| 0 | Operator status (advisory; shared for admission, exclusive for deactivation) |
+| 0 | Operator status (advisory; shared for admission, exclusive for deactivation), and the [broker epoch](#claim-fencing) (advisory; shared for broker writes, exclusive for registration) |
 | 1 | The execution slot (advisory) |
 | 2 | The scoped `start_idempotency` key, through its unique constraint |
 | 3 | Run authorization: policy revisions and revocations (advisory, by run) |
@@ -646,9 +646,8 @@ Record `NotStarted(reason)` only when accepted facts establish the worker did
 not start; a cancellation request, ambiguous Docker operation, crash, missing
 reconciliation evidence, or confirmed stop does not. When facts cannot
 establish whether execution started or completed, record or retain `unknown`;
-conflicting or unverifiable facts fail closed. `execution_claims.outcome_knowledge`
-and its reason are non-authoritative mirrors of accepted events, and later
-reconciliation appends supported facts, preserving prior events. Observation
+conflicting or unverifiable facts fail closed. Later reconciliation appends
+supported facts, preserving prior events. Observation
 availability and evidence completeness are independent of outcome.
 
 #### Stopping work
@@ -677,10 +676,9 @@ that was admitted but not launched holds the slot until the broker resolves it.
 
 ### Broker transition contract
 
-The claim stores launch progress, worker presence, cancellation status, and a
-non-authoritative outcome mirror as separate dimensions. Cancellation does not
-roll back launch progress, and a confirmed stop can coexist with an unknown
-outcome. Only the broker incarnation recorded as owner may advance an active
+The claim stores launch progress and the worker's end; cancellation and the outcome
+are events. Cancellation does not roll back launch progress, and a confirmed stop can
+coexist with an unknown outcome. Only the broker incarnation recorded as owner may advance an active
 claim. A new broker may perform startup/historical reconciliation only after
 the previous broker is confirmed absent and the exclusive host lock is
 acquired, and reconciliation never resets an old attempt for launch.
@@ -697,9 +695,9 @@ not another runtime call.
 | Broker claim | Reserved attempt and claim; slot points to attempt; broker holds the host lock and assigns itself owner once | Set owner and claimed progress; append claim fact | Same owner returns current claim; other owner rejected; no second launch | Owner mismatch or unresolved prior broker keeps dispatch disabled; no lease takeover |
 | Launch authorization | Claimed, not cancelled, no create/start request, final permission valid; owning broker | Commit final check and launch-authorized fact | Returns the recorded result; authorizes nothing new | Denial prevents create; ambiguous commit is queried first |
 | Policy revocation | Policy revision exists, revocation not committed; operator (the `policy_revoked` event requires `actor = operator`) | [Append revocation](#stopping-work); if launch is authorized, request cancellation in the same commit | Succeeds and names the operator who recorded it; a different reason does not overwrite | Lock order serializes against final authorization; persistence failure blocks dispatch and triggers bounded cancellation |
-| Container creation | Launch authorized, no cancellation; owning broker | Commit `create_requested`, call Docker outside the transaction, then record container ID and created state | Inspect persisted identity; never create again blindly | Timeout/error is ambiguous: inspect owned resources; if absence is unproven, mark presence unknown and keep the slot |
+| Container creation | Launch authorized, no cancellation; owning broker | Commit `create_requested`, call Docker outside the transaction, then record container ID and created state | Inspect persisted identity; never create again blindly | Timeout/error is ambiguous: inspect owned resources; if absence is unproven, record no worker end and keep the slot |
 | Container start | Creation confirmed, no cancellation; owning broker | Before the Docker call establish monotonic deadlines; commit start-requested and a wall-clock report timestamp; call Docker; record a confirmed result | Inspect; no second start | Lost acknowledgement or timeout is ambiguous: timer continues; inspect and cancel/reconcile; no unconditional repeat |
-| Cancellation | Progress not conclusively stopped; control service records, owning broker acts | Set cancellation requested and append the fact; broker checks before create/start and signals stop | Idempotent; returns current state | Does not wait for the runtime deadline; an unavailable broker keeps cleanup unresolved and the slot held |
+| Cancellation | Progress not conclusively stopped; control service records, owning broker acts | Append the fact; broker checks before create/start and signals stop | Idempotent; returns current state | Does not wait for the runtime deadline; an unavailable broker keeps cleanup unresolved and the slot held |
 | Stop confirmation | Cancellation or launch failure, worker may exist; owning broker | Record stopped/absent only from trusted inspection evidence; append stop fact | Returns recorded state; never restarts | May coexist with an unknown outcome; uncertain presence keeps the slot |
 | Artifact/result finalization | Staging exists, or no response arrived; outcome recorded independently; control-plane ingestion (worker data untrusted) | Atomically finalize metadata/chunks, update accounting, record observation and event linkage; unavailable creates no artifact | The same artifact ID and completeness return the committed result; a different completeness conflicts; finalized content immutable | Interrupted transaction leaves staging for verification, never exposed as final; reconciliation appends facts without editing finalized evidence |
 | Reconciliation | Prior broker absent, state inspected, slot occupied or `recovery_disabled`; new broker with host lock plus attributed operator/control-plane action (an operator is attributed when `actor_operator_id` is set; the `run_events_execution_reconciliation` constraint enforces it) | Append an `execution_reconciliation_recorded` event and independently established facts; preserve old events and artifacts | Same evidence reference returns the existing result; changed evidence conflicts | Ambiguous ownership or cleanup keeps dispatch disabled; no fresh launch from a historical attempt |
@@ -708,7 +706,7 @@ not another runtime call.
 #### Slot release guard
 
 **Implemented** as `release_slot` in `crates/db/src/slot.rs` and triggers in the migration.
-No broker exists yet to confirm a cleanup. The database, not only the command, refuses an
+The database, not only the command, refuses an
 unsafe change to the slot:
 
 | Change | Allowed |
@@ -728,9 +726,7 @@ Release requires:
    the counters match the finalized artifacts, and a launched attempt has an observation.
 
 The broker confirms cleanup in the claim column `cleanup_confirmed_at`, which requires
-an owning broker and a worker that is `stopped` or `absent`. The initial `not_created` is
-not enough: the broker must look first. Once set, launch progress, worker presence, and
-owner cannot change, so a released attempt can never launch. A claim can only be created
+a recorded worker end: the broker must look first. Once set, the claim is final, so a released attempt can never launch. A claim can only be created
 in its initial state.
 
 The rule applies to each slot, so it does not change when there are more. One SQL function
@@ -738,6 +734,117 @@ returns the blocking reason to both the trigger and the `release_slot` command. 
 normal commands no condition can become false again, so an outdated read can only refuse
 too early. Proving that the host has no stray container before dispatch is enabled again
 belongs to claim fencing.
+
+#### Claim fencing
+
+**Implemented** for the database: the triggers in the migration and the commands in
+`crates/db/src/broker.rs`. The host lock, the Docker calls, and startup are `Proposed`,
+because no broker process exists.
+
+A broker that was replaced must not be able to change a claim, add to a history, or
+launch a worker, even if it wakes up later and does not know that it was replaced.
+PostgreSQL can refuse an old broker. Docker cannot, so the Docker rules below make a late
+call harmless instead.
+
+**One broker for each host.** The broker holds an exclusive lock on a local file
+(`File::try_lock`) for its whole life and exits if it cannot get it. The kernel releases
+the lock when the process ends, never after a timeout, so a paused broker is not
+replaced. The lock file is not inherited by child processes.
+
+**Epochs.** After it gets the host lock, a broker registers once and receives an epoch:
+the next integer, stored in `broker_instances.epoch`. Only the highest epoch may write.
+
+- Every broker transaction states its epoch in the transaction-local setting
+  `neoraptor.broker_epoch`. Triggers on `execution_claims` and on the broker's inserts into
+  `run_events` refuse a missing or older one with SQLSTATE `NR001`. That error is not
+  retryable: the broker makes no further Docker call and exits. Both sides refuse any
+  isolation level other than `READ COMMITTED`, which would hide a replacement.
+- A broker transaction takes a shared advisory lock on the epoch, and registration takes
+  the exclusive side, both in lock class 0. Registration therefore waits for transactions
+  already in progress, and every later one from the old broker is refused.
+- Registration is refused from another host, with `NR002`, while a claim is unfinished,
+  because only the host where a worker ran can show that it is gone.
+
+The epoch protects against mistakes and leftovers, not against a stolen broker
+credential, which could register its own epoch.
+
+**The claim.** A claim records only what no event or other column already says:
+
+| Column | Meaning |
+|---|---|
+| `launch_progress` | Moves only along the steps below |
+| `container_id` | Set once, and only after creation was requested |
+| `worker_end` | Empty, `stopped`, or `absent`. Set once, after the broker looked |
+| `cleanup_confirmed_at` | Set once, after `worker_end` |
+
+```text
+reserved -> claimed -> launch_authorized -> create_requested -> container_created
+         -> start_requested -> worker_started
+launch_authorized, create_requested, container_created, start_requested -> launch_failed
+```
+
+After `worker_end` is set, only `launch_failed` can follow. A trigger refuses any other
+step, and any change of owner, worker identity, or a recorded
+container ID. A step that has an event (`execution_claimed`, `launch_authorized`,
+`worker_created`, `worker_started`, `launch_failed`) is refused unless that event exists.
+Only the epoch that owns the claim may change `launch_progress`. A later epoch may only
+record the container ID it found, the worker's end, and the cleanup, so it can finish an
+old attempt but never launch it.
+
+**Docker calls.**
+
+1. Commit the step, then call Docker, and only if this call recorded the step. If the step
+   was already recorded, or its commit is `Indeterminate`, inspect instead.
+2. Name the container after the claim's unique worker identity. Docker refuses a second
+   container with the same name. Label it with the deployment, attempt, and epoch, and use
+   restart policy `no` without automatic removal.
+3. Start by the recorded container ID, never by name.
+4. Cleanup means removed, not stopped: Docker starts a stopped container again, but not a
+   removed one. Set `cleanup_confirmed_at` only after the container is removed or inspection
+   finds none.
+5. The worker also ends itself at its runtime limit, so it stops even while no broker runs.
+
+**Startup.** In this order: host lock, registration, unfinished claims, stray containers,
+then dispatch. For each unfinished claim the broker finds the container by its exact name
+and labels, records what it shows, stops and removes it, and records the outcome:
+
+| Last recorded step | What it proves | Outcome |
+|---|---|---|
+| `reserved` | No broker acted | None yet: it can be claimed, and every check runs again |
+| `claimed` to `container_created` | Start was never called | `not_started(launch_failed)` |
+| `start_requested` or later | The worker may have run | `unknown`, unless trusted evidence shows more |
+
+A create call that Docker finishes after its broker died leaves a container that nobody
+can start. Before dispatch is enabled and again before each create, the broker removes
+containers that carry this deployment's label and belong to no unfinished claim. A
+container without the exact name and labels is never touched; it is reported.
+
+**Accepted limits.** A virtual machine copied while it runs has the same host identity,
+so the database refuses the older broker, but its worker continues until its own runtime
+limit. Moving the broker to another host requires finishing its claims first.
+
+**Commands** run as the broker role. Those that append an event take the claim row and then
+the run append lock. A create or start request is refused once cancellation was
+requested.
+
+| Command | Result |
+|---|---|
+| `register_broker` | A `BrokerEpoch`, which every other command requires |
+| `unfinished_claims` | Claims with an owner and no confirmed cleanup; at most one for each slot |
+| `claim_attempt`, `request_create`, `record_created`, `request_start`, `record_started`, `record_launch_failed` | `Now` or `Already`; only `Now` permits a Docker call |
+| `record_worker_end`, `record_outcome`, `confirm_cleanup` | `Now` or `Already`; also for a claim of an earlier epoch |
+
+`record_outcome` requires a recorded worker end and refuses an outcome that the claim
+contradicts:
+
+| Outcome | Requires |
+|---|---|
+| `completed`, `interrupted`, `unknown` | Start was requested, and the launch is not recorded as failed |
+| `not_started(launch_failed)` | Start was never requested, or the launch is recorded as failed |
+| `not_started(denied)`, `not_started(cancelled)` | The same, and a `launch_denied` or `cancellation_requested` event |
+
+The launch authorization step is not among them: it is the broker's final permission
+check, a task of its own.
 
 ## Artifact staging and bounded storage
 

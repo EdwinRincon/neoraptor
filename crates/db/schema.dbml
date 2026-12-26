@@ -37,34 +37,9 @@ Enum launch_progress {
   launch_failed
 }
 
-Enum worker_presence {
-  not_created
-  creation_unknown
-  created
-  start_unknown
-  running
+Enum worker_end {
   stopped
   absent
-  ownership_unknown
-}
-
-Enum cancellation_status {
-  not_requested
-  requested
-}
-
-Enum execution_outcome_knowledge {
-  not_established
-  not_started
-  completed
-  interrupted
-  unknown
-}
-
-Enum attempt_outcome_reason {
-  denied
-  cancelled
-  launch_failed
 }
 
 Enum artifact_lifecycle {
@@ -317,22 +292,20 @@ Table broker_instances {
   id              uuid [pk]
   deployment_id   uuid [not null]
   host_identity   text [not null]
+  epoch           bigint [not null, unique]
   started_at      timestamptz [not null]
 
   Indexes {
     (deployment_id, id) [unique, name: "uniq_broker_deployment_instance"]
   }
 
-  Note: "Durable identity reference only. Exclusive live broker ownership comes from a protected OS service lock; database replay does not restore that lock or permit lease-timeout failover."
+  Note: "Durable identity reference only. Exclusive live broker ownership comes from a protected OS service lock; database replay does not restore that lock or permit lease-timeout failover. A trigger assigns the next epoch under an exclusive advisory lock, and refuses another host while claims are unfinished. Only the highest epoch may write."
 }
 
 Table execution_claims {
   attempt_id              uuid [pk, ref: > execution_attempts.id]
   launch_progress         launch_progress [not null]
-  worker_presence         worker_presence [not null]
-  cancellation_status     cancellation_status [not null]
-  outcome_knowledge       execution_outcome_knowledge [not null]
-  outcome_reason          attempt_outcome_reason
+  worker_end              worker_end
   broker_instance_id      uuid [ref: > broker_instances.id]
   worker_identity         uuid [not null, unique]
   container_id            text [unique]
@@ -344,7 +317,11 @@ Table execution_claims {
   cleanup_confirmed_at    timestamptz
   updated_at              timestamptz [not null]
 
-  Note: "Mutable live coordination state, not replay-derived authority. The broker owner is null while reserved and assigned once at claim. Keep launch progress, cancellation, worker presence, and outcome mirror separate; worker stop may coexist with unknown outcome. outcome_knowledge and outcome_reason are a non-authoritative mirror of accepted attempt_outcome_recorded events: not_established has no reason; not_started requires exactly one of denied, cancelled, launch_failed; completed, interrupted, and unknown have no reason. Never infer outcome from observation availability/completeness. Only the owning broker incarnation advances a live claim. cleanup_confirmed_at requires an owning broker and a stopped or absent worker, and freezes launch progress, presence, and owner. Persist worker identity before creation. Exact container ownership requires verified stored identity/labels and container ID; a name prefix alone is insufficient. Wall-clock timestamps are reporting data, not enforcement timers."
+  Indexes {
+    attempt_id [name: "idx_execution_claims_unfinished", note: "WHERE broker_instance_id IS NOT NULL AND cleanup_confirmed_at IS NULL"]
+  }
+
+  Note: "Mutable live coordination state, not replay-derived authority. Cancellation and outcome are read from run_events. A trigger lets a claim move only forward, requires the matching event, and lets only the broker that claimed it launch; a later broker may record the container ID, worker_end, and cleanup_confirmed_at. The owner is null exactly while reserved. worker_end requires an owner, and cleanup requires worker_end. Persist worker identity before creation. Exact container ownership requires verified stored identity, labels, and container ID; a name prefix alone is insufficient. Wall-clock timestamps are reporting data, not enforcement timers."
 }
 
 Table deployment_execution_slot {

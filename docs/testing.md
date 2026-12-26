@@ -85,6 +85,11 @@ is not evidence that a test exists.
 
 - The broker accepts only its fixed operations; claim transitions and ownership
   hold; a duplicate command creates no second launch.
+- A replaced broker cannot change a claim or append an event, including one whose
+  transaction was in progress when its successor registered. Its successor can finish
+  its claim but not launch it.
+- A crash after each launch step leaves no container that can start, and the outcome in
+  [claim fencing](m1-protocol.md#claim-fencing).
 - The final permission check rejects a stale request, approval, policy,
   configuration, or operator, and is ordered against revocation.
 - Expiry or revocation during execution starts bounded cancellation, and the

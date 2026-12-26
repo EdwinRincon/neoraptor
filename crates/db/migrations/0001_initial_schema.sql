@@ -44,15 +44,7 @@ CREATE TYPE neoraptor.launch_progress AS ENUM (
   'reserved', 'claimed', 'launch_authorized', 'create_requested',
   'container_created', 'start_requested', 'worker_started', 'launch_failed'
 );
-CREATE TYPE neoraptor.worker_presence AS ENUM (
-  'not_created', 'creation_unknown', 'created', 'start_unknown',
-  'running', 'stopped', 'absent', 'ownership_unknown'
-);
-CREATE TYPE neoraptor.cancellation_status AS ENUM ('not_requested', 'requested');
-CREATE TYPE neoraptor.execution_outcome_knowledge AS ENUM (
-  'not_established', 'not_started', 'completed', 'interrupted', 'unknown'
-);
-CREATE TYPE neoraptor.attempt_outcome_reason AS ENUM ('denied', 'cancelled', 'launch_failed');
+CREATE TYPE neoraptor.worker_end AS ENUM ('stopped', 'absent');
 CREATE TYPE neoraptor.artifact_lifecycle AS ENUM ('staging', 'finalized');
 CREATE TYPE neoraptor.capture_completeness AS ENUM ('complete', 'incomplete');
 CREATE TYPE neoraptor.observation_availability AS ENUM ('unavailable', 'complete', 'incomplete');
@@ -249,6 +241,8 @@ CREATE TABLE neoraptor.broker_instances (
   id            UUID PRIMARY KEY,
   deployment_id UUID NOT NULL,
   host_identity TEXT NOT NULL,
+  -- Assigned by a trigger. Only the highest one may write.
+  epoch         BIGINT NOT NULL UNIQUE,
   started_at    TIMESTAMPTZ NOT NULL,
   CONSTRAINT uniq_broker_deployment_instance UNIQUE (deployment_id, id)
 );
@@ -256,10 +250,8 @@ CREATE TABLE neoraptor.broker_instances (
 CREATE TABLE neoraptor.execution_claims (
   attempt_id                  UUID PRIMARY KEY REFERENCES neoraptor.execution_attempts (id),
   launch_progress             neoraptor.launch_progress NOT NULL,
-  worker_presence             neoraptor.worker_presence NOT NULL,
-  cancellation_status         neoraptor.cancellation_status NOT NULL,
-  outcome_knowledge           neoraptor.execution_outcome_knowledge NOT NULL,
-  outcome_reason              neoraptor.attempt_outcome_reason,
+  -- Set once the broker saw that the worker is gone.
+  worker_end                  neoraptor.worker_end,
   broker_instance_id          UUID REFERENCES neoraptor.broker_instances (id),
   worker_identity             UUID NOT NULL UNIQUE,
   container_id                TEXT UNIQUE,
@@ -268,19 +260,32 @@ CREATE TABLE neoraptor.execution_claims (
   observed_worker_started_at  TIMESTAMPTZ,
   reserved_at                 TIMESTAMPTZ NOT NULL,
   claimed_at                  TIMESTAMPTZ,
-  -- The broker looked, and neither a worker nor anything to clean up remains.
+  -- The container is removed, or the broker looked and found none.
   cleanup_confirmed_at        TIMESTAMPTZ,
   updated_at                  TIMESTAMPTZ NOT NULL,
-  CONSTRAINT execution_claims_cleanup_confirmed CHECK (
-    cleanup_confirmed_at IS NULL
-    OR (broker_instance_id IS NOT NULL AND worker_presence IN ('stopped', 'absent'))
+  CONSTRAINT execution_claims_owner CHECK (
+    (launch_progress = 'reserved') = (broker_instance_id IS NULL)
   ),
-  CHECK (
-    (outcome_knowledge = 'not_established' AND outcome_reason IS NULL)
-    OR (outcome_knowledge = 'not_started' AND outcome_reason IS NOT NULL)
-    OR (outcome_knowledge IN ('completed', 'interrupted', 'unknown') AND outcome_reason IS NULL)
+  CONSTRAINT execution_claims_container CHECK (
+    CASE
+      WHEN launch_progress IN ('reserved', 'claimed', 'launch_authorized')
+        THEN container_id IS NULL
+      WHEN launch_progress IN ('container_created', 'start_requested', 'worker_started')
+        THEN container_id IS NOT NULL
+      ELSE TRUE
+    END
+  ),
+  CONSTRAINT execution_claims_worker_end CHECK (
+    worker_end IS NULL OR broker_instance_id IS NOT NULL
+  ),
+  CONSTRAINT execution_claims_cleanup_confirmed CHECK (
+    cleanup_confirmed_at IS NULL OR worker_end IS NOT NULL
   )
 );
+
+-- What a starting broker must finish.
+CREATE INDEX idx_execution_claims_unfinished ON neoraptor.execution_claims (attempt_id)
+  WHERE broker_instance_id IS NOT NULL AND cleanup_confirmed_at IS NULL;
 
 -- Singleton. Its one row IS seeded by this migration: unlike
 -- deployment_identity, nothing about it is deployment-specific.
@@ -920,9 +925,8 @@ LANGUAGE plpgsql
 SECURITY INVOKER
 AS $$
 BEGIN
-  IF (NEW.launch_progress, NEW.worker_presence, NEW.cancellation_status, NEW.outcome_knowledge)
-       IS DISTINCT FROM ('reserved', 'not_created', 'not_requested', 'not_established')
-     OR num_nonnulls(NEW.broker_instance_id, NEW.container_id, NEW.create_start_started_at,
+  IF NEW.launch_progress <> 'reserved'
+     OR num_nonnulls(NEW.worker_end, NEW.broker_instance_id, NEW.container_id, NEW.create_start_started_at,
                      NEW.start_requested_at, NEW.observed_worker_started_at, NEW.claimed_at,
                      NEW.cleanup_confirmed_at) > 0
   THEN
@@ -938,31 +942,154 @@ CREATE TRIGGER execution_claims_initial_state
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.require_initial_claim();
 
--- After cleanup the slot may pass to another attempt, so this one must never launch.
-CREATE FUNCTION neoraptor.reject_cleaned_up_claim_change()
+-- Claim fencing (docs/m1-protocol.md#claim-fencing). NR001: the broker was replaced.
+-- NR002: claims of another host are unfinished.
+CREATE FUNCTION neoraptor.assign_broker_epoch()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY INVOKER
 AS $$
 BEGIN
-  IF (NEW.attempt_id, NEW.launch_progress, NEW.worker_presence, NEW.broker_instance_id,
-      NEW.cleanup_confirmed_at)
-     IS DISTINCT FROM
-     (OLD.attempt_id, OLD.launch_progress, OLD.worker_presence, OLD.broker_instance_id,
-      OLD.cleanup_confirmed_at)
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'registering a broker requires READ COMMITTED' USING ERRCODE = '55000';
+  END IF;
+  -- Waits for every write of the broker that this one replaces.
+  PERFORM pg_advisory_xact_lock(0, hashtext('broker_epoch'));
+  IF EXISTS (
+    SELECT 1 FROM neoraptor.execution_claims c
+    JOIN neoraptor.broker_instances b ON b.id = c.broker_instance_id
+    WHERE c.broker_instance_id IS NOT NULL AND c.cleanup_confirmed_at IS NULL
+      AND b.host_identity <> NEW.host_identity
+  ) THEN
+    RAISE EXCEPTION 'another host has unfinished claims' USING ERRCODE = 'NR002';
+  END IF;
+  SELECT coalesce(max(epoch), 0) + 1 INTO NEW.epoch FROM neoraptor.broker_instances;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER broker_instances_epoch
+  BEFORE INSERT ON neoraptor.broker_instances
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.assign_broker_epoch();
+
+-- The current broker's ID, if this transaction states its epoch. Holds off a
+-- replacement until the transaction ends.
+CREATE FUNCTION neoraptor.require_current_broker()
+RETURNS UUID
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+DECLARE
+  stated TEXT := current_setting('neoraptor.broker_epoch', true);
+  newest neoraptor.broker_instances;
+BEGIN
+  -- A stricter level keeps the snapshot from before the wait and would miss the
+  -- replacement.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'broker writes require READ COMMITTED' USING ERRCODE = '55000';
+  END IF;
+  PERFORM pg_advisory_xact_lock_shared(0, hashtext('broker_epoch'));
+  SELECT * INTO newest FROM neoraptor.broker_instances ORDER BY epoch DESC LIMIT 1;
+  IF stated IS DISTINCT FROM newest.epoch::text OR stated IS NULL THEN
+    RAISE EXCEPTION 'broker epoch "%" is not the current one', stated USING ERRCODE = 'NR001';
+  END IF;
+  RETURN newest.id;
+END;
+$$;
+
+CREATE FUNCTION neoraptor.fence_broker_event()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  PERFORM neoraptor.require_current_broker();
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER run_events_broker_fence
+  BEFORE INSERT ON neoraptor.run_events
+  FOR EACH ROW
+  WHEN (NEW.actor = 'broker')
+  EXECUTE FUNCTION neoraptor.fence_broker_event();
+
+-- A claim moves only forward, and only its owner launches. A later broker can still
+-- record the container it found, the worker's end, and the cleanup.
+CREATE FUNCTION neoraptor.guard_execution_claim()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+DECLARE
+  current_broker UUID := neoraptor.require_current_broker();
+  evidence neoraptor.event_kind;
+BEGIN
+  IF (NEW.attempt_id, NEW.worker_identity, NEW.reserved_at)
+       IS DISTINCT FROM (OLD.attempt_id, OLD.worker_identity, OLD.reserved_at)
+     OR NEW.broker_instance_id IS DISTINCT FROM coalesce(OLD.broker_instance_id, NEW.broker_instance_id)
+     OR NEW.container_id IS DISTINCT FROM coalesce(OLD.container_id, NEW.container_id)
+     OR NEW.worker_end IS DISTINCT FROM coalesce(OLD.worker_end, NEW.worker_end)
+     OR NEW.cleanup_confirmed_at
+          IS DISTINCT FROM coalesce(OLD.cleanup_confirmed_at, NEW.cleanup_confirmed_at)
+     -- After cleanup the slot may pass to another attempt, so this one is final.
+     OR (OLD.cleanup_confirmed_at IS NOT NULL
+         AND (NEW.launch_progress, NEW.container_id)
+               IS DISTINCT FROM (OLD.launch_progress, OLD.container_id))
   THEN
-    RAISE EXCEPTION 'claim for attempt % is cleaned up and cannot advance', OLD.attempt_id
+    RAISE EXCEPTION 'claim for attempt % cannot change what it recorded', OLD.attempt_id
+      USING ERRCODE = '55000';
+  END IF;
+  IF NEW.launch_progress = OLD.launch_progress THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.broker_instance_id IS DISTINCT FROM current_broker THEN
+    RAISE EXCEPTION 'claim for attempt % belongs to an earlier broker', OLD.attempt_id
+      USING ERRCODE = '55000';
+  END IF;
+  IF (OLD.launch_progress, NEW.launch_progress) NOT IN (
+       ('reserved', 'claimed'),
+       ('claimed', 'launch_authorized'),
+       ('launch_authorized', 'create_requested'),
+       ('create_requested', 'container_created'),
+       ('container_created', 'start_requested'),
+       ('start_requested', 'worker_started'),
+       ('launch_authorized', 'launch_failed'),
+       ('create_requested', 'launch_failed'),
+       ('container_created', 'launch_failed'),
+       ('start_requested', 'launch_failed'))
+     OR (OLD.worker_end IS NOT NULL AND NEW.launch_progress <> 'launch_failed')
+  THEN
+    RAISE EXCEPTION 'claim for attempt % cannot go from % to %',
+      OLD.attempt_id, OLD.launch_progress, NEW.launch_progress
+      USING ERRCODE = '55000';
+  END IF;
+
+  evidence := CASE NEW.launch_progress
+    WHEN 'claimed' THEN 'execution_claimed'
+    WHEN 'launch_authorized' THEN 'launch_authorized'
+    WHEN 'container_created' THEN 'worker_created'
+    WHEN 'worker_started' THEN 'worker_started'
+    WHEN 'launch_failed' THEN 'launch_failed'
+  END;
+  IF evidence IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM neoraptor.execution_attempts a
+    JOIN neoraptor.run_events v ON v.run_id = a.run_id AND v.attempt_id = a.id
+    WHERE a.id = OLD.attempt_id AND v.kind = evidence
+  ) THEN
+    RAISE EXCEPTION 'claim for attempt % lacks its % event', OLD.attempt_id, evidence
       USING ERRCODE = '55000';
   END IF;
   RETURN NEW;
 END;
 $$;
 
-CREATE TRIGGER execution_claims_cleaned_up_frozen
+CREATE TRIGGER execution_claims_guard
   BEFORE UPDATE ON neoraptor.execution_claims
   FOR EACH ROW
-  WHEN (OLD.cleanup_confirmed_at IS NOT NULL)
-  EXECUTE FUNCTION neoraptor.reject_cleaned_up_claim_change();
+  EXECUTE FUNCTION neoraptor.guard_execution_claim();
 
 -- Why the slot must stay with `attempt`, or NULL if it can be released. The codes
 -- match ReleaseBlocker in crates/db/src/slot.rs. Whatever is missing counts against

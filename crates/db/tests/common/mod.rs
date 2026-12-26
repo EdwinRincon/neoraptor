@@ -20,11 +20,16 @@ use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
 pub const TEST_PASSWORD: &str = "neoraptor-test-only";
+/// The broker that every environment starts with.
+pub const SEEDED_EPOCH: &str = "1";
+pub const SEEDED_HOST: &str = "test-host";
 
 /// Held for the test's lifetime; the container is removed on drop.
 pub struct TestEnv {
     pub container: ContainerAsync<Postgres>,
     pub control: PgPool,
+    /// Connects as the seeded broker, epoch [`SEEDED_EPOCH`], for tests that write with
+    /// their own SQL.
     pub broker: PgPool,
     pub ingestion: PgPool,
     /// The container's own superuser connection. Stands in for the
@@ -126,20 +131,34 @@ async fn start_env_with_isolation(default_isolation: &str) -> TestEnv {
             .unwrap_or_else(|e| panic!("set test password for {role}: {e}"));
     }
 
-    let connect_as = |role: &str| {
+    let connect_as = |role: &str, default_isolation: &str| {
         let options: PgConnectOptions =
             format!("postgres://{role}:{TEST_PASSWORD}@{address}/postgres")
                 .parse()
                 .expect("parse per-role URL");
-        PgPool::connect_lazy_with(
-            options.options([("default_transaction_isolation", default_isolation)]),
-        )
+        PgPool::connect_lazy_with(options.options([
+            ("default_transaction_isolation", default_isolation),
+            ("neoraptor.broker_epoch", SEEDED_EPOCH),
+        ]))
     };
 
+    // Broker writes are refused at any stricter level.
+    let broker = connect_as(neoraptor_db::roles::BROKER, "read committed");
+    sqlx::query(
+        "INSERT INTO neoraptor.broker_instances (id, deployment_id, host_identity, started_at) \
+         VALUES ($1, $2, $3, now())",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .bind(SEEDED_HOST)
+    .execute(&broker)
+    .await
+    .expect("seed a broker");
+
     TestEnv {
-        control: connect_as(neoraptor_db::roles::CONTROL),
-        broker: connect_as(neoraptor_db::roles::BROKER),
-        ingestion: connect_as(neoraptor_db::roles::INGESTION),
+        control: connect_as(neoraptor_db::roles::CONTROL, default_isolation),
+        broker,
+        ingestion: connect_as(neoraptor_db::roles::INGESTION, default_isolation),
         migrator,
         container,
     }
@@ -629,9 +648,8 @@ pub async fn next_event<'e>(
 pub async fn reserve_claim(env: &TestEnv, attempt_id: Uuid) {
     sqlx::query(
         "INSERT INTO neoraptor.execution_claims \
-         (attempt_id, launch_progress, worker_presence, cancellation_status, \
-          outcome_knowledge, worker_identity, reserved_at, updated_at) \
-         VALUES ($1, 'reserved', 'not_created', 'not_requested', 'not_established', $2, now(), now())",
+         (attempt_id, launch_progress, worker_identity, reserved_at, updated_at) \
+         VALUES ($1, 'reserved', $2, now(), now())",
     )
     .bind(attempt_id)
     .bind(Uuid::now_v7())
@@ -640,35 +658,90 @@ pub async fn reserve_claim(env: &TestEnv, attempt_id: Uuid) {
     .expect("reserve a claim");
 }
 
-/// The broker finds no worker for the attempt, and nothing left to clean up.
-pub async fn confirm_cleanup(env: &TestEnv, attempt_id: Uuid) {
-    let broker_id = seed_broker(env).await;
-    let confirmed = sqlx::query(
+/// The seeded broker claims the attempt.
+pub async fn claim(env: &TestEnv, attempt_id: Uuid) {
+    let run_id =
+        sqlx::query_scalar("SELECT run_id FROM neoraptor.execution_attempts WHERE id = $1")
+            .bind(attempt_id)
+            .fetch_one(&env.broker)
+            .await
+            .expect("the attempt's run");
+    next_event(
+        &env.broker,
+        run_id,
+        "execution_claimed",
+        "broker",
+        attempt_id,
+        "{}",
+    )
+    .await;
+    let claimed = sqlx::query(
         "UPDATE neoraptor.execution_claims \
-         SET broker_instance_id = $2, worker_presence = 'absent', cleanup_confirmed_at = now(), \
-             updated_at = now() \
+         SET launch_progress = 'claimed', updated_at = now(), \
+             broker_instance_id = (SELECT id FROM neoraptor.broker_instances WHERE epoch = 1) \
          WHERE attempt_id = $1",
     )
     .bind(attempt_id)
-    .bind(broker_id)
+    .execute(&env.broker)
+    .await
+    .expect("claim");
+    assert_eq!(claimed.rows_affected(), 1);
+}
+
+/// A transaction that states the epoch, for a broker's own SQL.
+pub async fn begin_as(
+    env: &TestEnv,
+    epoch: &neoraptor_db::broker::BrokerEpoch,
+) -> Transaction<'static, sqlx::Postgres> {
+    let mut tx = env.broker.begin().await.expect("begin");
+    sqlx::query("SELECT set_config('neoraptor.broker_epoch', $1, true)")
+        .bind(epoch.number().to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("state the epoch");
+    tx
+}
+
+/// Records a permitted launch. Its command belongs to launch authorization.
+pub async fn authorize_launch(
+    env: &TestEnv,
+    epoch: &neoraptor_db::broker::BrokerEpoch,
+    run_id: Uuid,
+    attempt_id: Uuid,
+) {
+    let mut tx = begin_as(env, epoch).await;
+    next_event(
+        &mut *tx,
+        run_id,
+        "launch_authorized",
+        "broker",
+        attempt_id,
+        "{}",
+    )
+    .await;
+    sqlx::query(
+        "UPDATE neoraptor.execution_claims SET launch_progress = 'launch_authorized' \
+         WHERE attempt_id = $1",
+    )
+    .bind(attempt_id)
+    .execute(&mut *tx)
+    .await
+    .expect("authorize the launch");
+    tx.commit().await.expect("commit");
+}
+
+/// The broker claims the attempt, and finds no worker and nothing left to clean up.
+pub async fn confirm_cleanup(env: &TestEnv, attempt_id: Uuid) {
+    claim(env, attempt_id).await;
+    sqlx::query(
+        "UPDATE neoraptor.execution_claims \
+         SET worker_end = 'absent', cleanup_confirmed_at = now(), updated_at = now() \
+         WHERE attempt_id = $1",
+    )
+    .bind(attempt_id)
     .execute(&env.broker)
     .await
     .expect("confirm cleanup");
-    assert_eq!(confirmed.rows_affected(), 1);
-}
-
-pub async fn seed_broker(env: &TestEnv) -> Uuid {
-    let id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO neoraptor.broker_instances (id, deployment_id, host_identity, started_at) \
-         VALUES ($1, $2, 'test', now())",
-    )
-    .bind(id)
-    .bind(Uuid::now_v7())
-    .execute(&env.broker)
-    .await
-    .expect("seed a broker instance");
-    id
 }
 
 /// Ends an attempt that never launched, and releases its slot.

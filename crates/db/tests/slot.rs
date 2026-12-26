@@ -5,9 +5,9 @@
 mod common;
 
 use common::{
-    Phases, TestEnv, commit_acknowledgement_losing_control_pool, confirm_cleanup, hold_lock,
-    next_event, overlapping, reserve_claim, seed_attempt_chain, seed_broker,
-    seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
+    Phases, TestEnv, claim, commit_acknowledgement_losing_control_pool, confirm_cleanup, hold_lock,
+    next_event, overlapping, reserve_claim, seed_attempt_chain, seed_deployment_identity,
+    seed_operator, seed_run, sqlstate, start_env,
 };
 use neoraptor::domain::CaptureReasonCode;
 use neoraptor_db::StorageError;
@@ -201,7 +201,7 @@ async fn a_worker_that_is_not_confirmed_gone_keeps_the_slot() {
     let ctx = Ctx::new().await;
     let attempt = ctx.occupying().await;
     ctx.event(attempt, "attempt_outcome_recorded", DENIED).await;
-    // `not_created` is only the initial value: nobody has looked yet.
+    // Nobody has looked yet.
     ctx.assert_blocked(attempt, ReleaseBlocker::WorkerNotConfirmed)
         .await;
 }
@@ -352,9 +352,7 @@ async fn only_a_fresh_attempt_can_occupy_the_slot() {
     let released = ctx.denied().await;
     ctx.assert_released(released).await;
     let advanced = ctx.reserved().await;
-    ctx.change_claim(advanced, "launch_progress = 'claimed'")
-        .await
-        .expect("advance");
+    claim(&ctx.env, advanced.id).await;
     let unclaimed = ctx.unclaimed().await;
 
     for (case, attempt) in [
@@ -390,90 +388,43 @@ async fn a_disabled_slot_is_enabled_only_when_free() {
 async fn cleanup_is_confirmed_only_by_a_broker_that_found_the_worker_gone() {
     let ctx = Ctx::new().await;
     let attempt = ctx.reserved().await;
-    let err = ctx
-        .change_claim(
-            attempt,
-            "worker_presence = 'absent', cleanup_confirmed_at = now()",
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(sqlstate(&err), CHECK_VIOLATION, "no broker: {err}");
+    let gone = "worker_end = 'absent', cleanup_confirmed_at = now()";
+    let err = ctx.change_claim(attempt, gone).await.unwrap_err();
+    assert_eq!(sqlstate(&err), CHECK_VIOLATION, "no owner: {err}");
 
-    seed_broker(&ctx.env).await;
-    for present in [
-        "not_created",
-        "creation_unknown",
-        "created",
-        "start_unknown",
-        "running",
-        "ownership_unknown",
-    ] {
-        let err = sqlx::query(
-            "UPDATE neoraptor.execution_claims \
-             SET broker_instance_id = (SELECT id FROM neoraptor.broker_instances), \
-                 worker_presence = $2::neoraptor.worker_presence, cleanup_confirmed_at = now() \
-             WHERE attempt_id = $1",
-        )
-        .bind(attempt.id)
-        .bind(present)
-        .execute(&ctx.env.broker)
-        .await
-        .unwrap_err();
-        assert_eq!(sqlstate(&err), CHECK_VIOLATION, "{present}: {err}");
-    }
-}
-
-#[tokio::test]
-async fn a_cleaned_up_claim_can_never_launch() {
-    let ctx = Ctx::new().await;
-    let attempt = ctx.reserved().await;
-    confirm_cleanup(&ctx.env, attempt.id).await;
-    seed_broker(&ctx.env).await;
-    for change in [
-        "launch_progress = 'claimed'",
-        "worker_presence = 'stopped'",
-        "broker_instance_id = (SELECT id FROM neoraptor.broker_instances ORDER BY id DESC LIMIT 1)",
-        "cleanup_confirmed_at = NULL",
-    ] {
-        let err = ctx.change_claim(attempt, change).await.unwrap_err();
-        assert_eq!(sqlstate(&err), NOT_READY, "{change}: {err}");
-    }
-    // The outcome may be learned after cleanup.
-    ctx.change_claim(attempt, "outcome_knowledge = 'unknown'")
-        .await
-        .expect("mirror the outcome");
+    claim(&ctx.env, attempt.id).await;
+    let unseen = "cleanup_confirmed_at = now()";
+    let err = ctx.change_claim(attempt, unseen).await.unwrap_err();
+    assert_eq!(sqlstate(&err), CHECK_VIOLATION, "not looked: {err}");
+    ctx.change_claim(attempt, gone).await.expect("confirm");
 }
 
 #[tokio::test]
 async fn a_claim_starts_in_its_initial_state() {
     let ctx = Ctx::new().await;
     let attempt = ctx.unclaimed().await;
-    let broker_id = seed_broker(&ctx.env).await;
-    for (progress, presence, broker, clean) in [
-        ("claimed", "not_created", None, false),
-        ("reserved", "absent", None, false),
-        ("reserved", "not_created", Some(broker_id), false),
-        ("reserved", "absent", Some(broker_id), true),
+    for (progress, broker, end, clean) in [
+        ("claimed", true, None, false),
+        ("reserved", false, Some("absent"), false),
+        ("reserved", true, None, false),
+        ("claimed", true, Some("absent"), true),
     ] {
         let err = sqlx::query(
             "INSERT INTO neoraptor.execution_claims \
-             (attempt_id, launch_progress, worker_presence, cancellation_status, \
-              outcome_knowledge, broker_instance_id, worker_identity, reserved_at, updated_at, \
-              cleanup_confirmed_at) \
-             VALUES ($1, $2::neoraptor.launch_progress, $3::neoraptor.worker_presence, \
-                     'not_requested', 'not_established', $4, $5, now(), now(), \
-                     CASE WHEN $6 THEN now() END)",
+             (attempt_id, launch_progress, broker_instance_id, worker_end, cleanup_confirmed_at, \
+              worker_identity, reserved_at, updated_at) \
+             VALUES ($1, $2::neoraptor.launch_progress, CASE WHEN $3 THEN $1 END, \
+                     $4::neoraptor.worker_end, CASE WHEN $5 THEN now() END, $1, now(), now())",
         )
         .bind(attempt.id)
         .bind(progress)
-        .bind(presence)
         .bind(broker)
-        .bind(Uuid::now_v7())
+        .bind(end)
         .bind(clean)
         .execute(&ctx.env.control)
         .await
         .unwrap_err();
-        assert_eq!(sqlstate(&err), NOT_READY, "{progress}, {presence}: {err}");
+        assert_eq!(sqlstate(&err), NOT_READY, "{progress}, {end:?}: {err}");
     }
 }
 

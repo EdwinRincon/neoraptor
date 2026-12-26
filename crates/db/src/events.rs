@@ -1,33 +1,12 @@
 //! Per-run event append (docs/m1-protocol.md, "Per-run event append").
 
+use crate::labels::labels;
 use crate::locks::{RunAppendLock, lock_run_append};
 use crate::payload::Payload;
 use crate::storage::{StorageError, storage_variant};
 use crate::transaction::{begin_write, commit};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-
-/// Declares an enum whose values are the labels of a PostgreSQL enum, in its order.
-macro_rules! labels {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident => $label:literal,)+ }) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum $name { $($variant,)+ }
-
-        impl $name {
-            pub const ALL: &[Self] = &[$(Self::$variant,)+];
-
-            pub const fn label(self) -> &'static str {
-                match self { $(Self::$variant => $label,)+ }
-            }
-
-            /// `None` for a label this version does not know.
-            pub fn from_label(label: &str) -> Option<Self> {
-                match label { $($label => Some(Self::$variant),)+ _ => None }
-            }
-        }
-    };
-}
 
 labels! {
     /// What an event records (docs/domain-model.md, "Event ownership").
@@ -96,6 +75,11 @@ impl NewEvent {
     /// Something the control service records on its own account.
     pub(crate) fn by_control_service(kind: EventKind, payload: Payload) -> Self {
         Self::recorded(kind, ActorKind::ControlService, "control_service", payload)
+    }
+
+    /// Something a broker records about an attempt.
+    pub(crate) fn by_broker(kind: EventKind, instance_id: Uuid, payload: Payload) -> Self {
+        Self::recorded(kind, ActorKind::Broker, &instance_id.to_string(), payload)
     }
 
     /// Something ingestion records from a worker's report.

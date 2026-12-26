@@ -259,9 +259,8 @@ async fn reserve_attempt(
     .await?;
     sqlx::query(
         "INSERT INTO neoraptor.execution_claims \
-         (attempt_id, launch_progress, worker_presence, cancellation_status, outcome_knowledge, \
-          worker_identity, reserved_at, updated_at) \
-         VALUES ($1, 'reserved', 'not_created', 'not_requested', 'not_established', $2, now(), now())",
+         (attempt_id, launch_progress, worker_identity, reserved_at, updated_at) \
+         VALUES ($1, 'reserved', $2, now(), now())",
     )
     .bind(attempt_id)
     .bind(Uuid::now_v7())

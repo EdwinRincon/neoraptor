@@ -44,7 +44,6 @@ An outcome is an authoritative recorded fact, carried by
 - `not_started` needs accepted facts showing that the worker did not start. A
   cancellation request, an ambiguous Docker operation, a crash, or missing
   evidence is not enough.
-- `execution_claims.outcome_knowledge` only mirrors accepted facts.
 - Observation availability and completeness never determine the outcome.
 
 The recording rules are in the
