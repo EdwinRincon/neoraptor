@@ -27,7 +27,31 @@ structured requests of [ADR-002](ADR-002-typed-probes.md).
 - They share the asset graph, which holds facts from recorded events under aliases
   ([ADR-025](ADR-025-run-learning-and-data-retention.md)), not each other's
   conversations.
-- M3 runs one agent at a time. Running several in parallel is a later capability.
+
+**Parallel agents (M3).** The coordinator keeps the planned jobs in the database, and
+each agent takes one.
+
+- The same check with the same input on the same asset is one job, so two agents never
+  repeat it.
+- Jobs that only read can run together. Jobs that can change the target run one at a
+  time per target account.
+- Agents share the target's [request budget](ADR-030-egress-gateway.md#request-budgets).
+  More agents never means more traffic than the policy allows.
+- The number of agents has a fixed maximum. The default rises only when lab results show
+  more confirmed findings for the same cost.
+
+**Trust in shared facts.** One misled agent must not mislead the others, so every entry
+in the asset graph carries its source:
+
+| Level | Source | Use |
+|---|---|---|
+| Claimed | An agent said it | Can suggest a job. Never supports a finding. |
+| Observed | Code extracted it from recorded traffic | Can support a finding |
+| Proven | A [validator](ADR-029-finding-validation.md) repeated it | Supports a confirmed finding |
+
+Only code raises a level. Observed text is still target data, never an instruction.
+
+Agents reach a model only through the [model gateway](ADR-032-ai-model-access.md).
 
 **No shell.** An agent picks actions from the reviewed catalog. Running code that an
 agent wrote is a later capability with its own high risk tier; the
@@ -40,7 +64,7 @@ the code.
   policy and runners can reject.
 - Agent and model identity and version are recorded with each proposal.
 - Third-party agents can be supported without granting them trust.
-- This rule is what makes hybrid and auto modes safe: the agent may run a
+- This rule is what makes running without asking safe: the agent may run a
   bounded loop to completion, but it never approves, authorizes, or holds
   credentials ([ADR-021](ADR-021-approval-modes.md)).
 - A fixed catalog cannot express every attack. When an agent needs a missing action, it
@@ -50,7 +74,7 @@ the code.
 
 ## What can change later
 
-The adapter protocol, supported agent frameworks and models, and whether
+The number of agents, the adapter protocol, supported agent frameworks and models, and whether
 NEORAPTOR ships its own agent can change. Agents remaining untrusted does
 not.
 

@@ -88,11 +88,24 @@ content, and persisted schema versioning.
 **Future amendment (Proposed, merged from ADR-015):**
 
 A later revision may extend structured requests with a contract version and a
-risk tier ordered by potential impact. The risk tier is the threshold an
-hybrid or auto mode uses to decide which actions a standing authorization
-may self-approve and which require per-action human approval
+risk tier ordered by potential impact. The policy uses it to
+decide which actions run under a standing authorization, which wait for a person, and
+which never run
 ([ADR-021](ADR-021-approval-modes.md)). Approval, cleanup, and evidence-plan
 requirements per action remain M2 design work. M1 adds neither field.
+
+**Extending the catalog (Proposed, M3):**
+
+New checks arrive as *packs*, so the catalog can grow without weakening it:
+
+- A pack lists its actions, their schemas and risk tiers, and the digest of each image
+  it runs. It is data, not instructions that an agent follows.
+- A pack is off until an authorized person reviews and enables that exact version. A
+  new version needs a new review.
+- A pack cannot change policy or the gateway. Its actions pass the same checks as
+  built-in ones.
+- An action declares whether it only reads or can change the target. An undeclared one
+  counts as changing it.
 
 **References:**
 

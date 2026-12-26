@@ -1,4 +1,4 @@
-# ADR-021: Approval Modes Over One Enforced Core
+# ADR-021: Approval Levels Over One Enforced Core
 
 **Status:** Accepted; depends on ADR-002, ADR-014, ADR-018
 
@@ -17,21 +17,32 @@ manner" and requires a human to validate every finding before submission.
 
 ## Decision
 
-Offer three modes as **policy profiles over one enforced core**. A mode decides
-only who approves an action and how much may run before a human looks.
+A person works in one of two ways, over **one enforced core**:
 
-| Mode | Who approves actions | Intended use |
+- **Manual:** the person tests. Their own browser or tool sends its traffic through the
+  [egress gateway](ADR-030-egress-gateway.md), so scope, budgets, evidence, and the
+  report work the same. No AI is needed. The gateway cannot tell what a hand-written
+  request is meant to do, so forbidden test types stay the tester's responsibility.
+- **Assisted:** the AI proposes actions. One policy value, the highest risk tier that runs
+  without asking, decides which of them wait for a person.
+
+That value has three named levels. They are names for a setting, not separate modes in
+the code:
+
+| Level | Runs without asking | Intended use |
 |---|---|---|
-| Supervised | A human approves every action | New targets, sensitive systems, first use of a check |
-| Hybrid | Actions up to a chosen risk tier run under a standing authorization; higher tiers wait for a human | Default for companies and consultancies |
-| Auto | All permitted actions run under a standing authorization until the work or a budget is finished | Authorized bug-bounty programs and owned labs |
+| Supervised | Nothing | New targets, sensitive systems, first use of a check |
+| Hybrid | Low-risk tiers | Default for companies and consultancies |
+| Auto | Every tier the policy allows | Authorized bug-bounty programs and owned labs |
 
-**Standing authorization.** A human grants it before a hybrid or auto run. It
-fixes the scope, validity window, highest risk tier, request rate, and time and
-cost budgets. Risk tiers come from [ADR-002](ADR-002-typed-probes.md). Auto still
-has a highest tier: an action above it is skipped and reported, not run.
+An action above the highest tier the policy allows never runs at any level. It is skipped
+and reported. Risk tiers come from [ADR-002](ADR-002-typed-probes.md).
 
-**In every mode:**
+**Standing authorization.** A human grants it before a manual session or an assisted run
+that does not ask every time. It fixes the scope, validity window, both risk tiers,
+request rate, and time and cost budgets.
+
+**In both ways, at every level:**
 
 - Scope, destination, and execution-boundary checks are identical
   ([ADR-003](ADR-003-fail-closed-governance.md)).
@@ -42,7 +53,7 @@ has a highest tier: an action above it is skipped and reported, not run.
 - A human can stop the run at any time.
 - Findings stay drafts until a human confirms them, and only a human submits.
 
-**Human review before submission.** Auto mode ends with draft findings, never
+**Human review before submission.** A run ends with draft findings, never
 with a submission. For each finding the reviewer sees the steps to reproduce, the
 captured evidence, the action log, the graph of how it was reached, and the draft
 report text, and then chooses one verdict:
@@ -60,10 +71,11 @@ report text, and then chooses one verdict:
   for bug-bounty platforms and has no submit action. The human can record the
   program's reference and answer afterwards.
 
-**Extra conditions for auto mode.** The program's rules are captured in the
+**Bug-bounty programs.** The program's rules are [imported](ADR-033-engagement-setup.md) into the
 policy: in-scope and out-of-scope assets, forbidden test types, rate limit,
-required headers, and whether automation is allowed. Auto refuses to start if the
-program forbids automation or its answer is unknown. A change in the program's
+required headers, and whether automation is allowed. An assisted run
+refuses to start if the program forbids automation or its answer is unknown; manual
+work stays possible. A change in the program's
 scope requires a new authorization.
 
 ## Consequences
@@ -72,17 +84,17 @@ scope requires a new authorization.
 - "Does everything" means discovery, testing, validation, evidence, and a draft
   report. Confirming and submitting stay human, which also protects the
   researcher's standing on the platform.
-- Mode and authorization are versioned policy, so each run shows which applied.
+- The level and authorization are versioned policy, so each run shows which applied.
 - Reviewing findings one by one takes time. [Validation](ADR-029-finding-validation.md)
   runs first, and proven findings are shown before inconclusive ones.
 
 ## What can change later
 
-Modes, tier thresholds, and budget fields can change through versioned policy.
-Three rules do not: a mode never relaxes scope or boundary enforcement, agents
+Levels, tier thresholds, and budget fields can change through versioned policy.
+Three rules do not: a level never relaxes scope or boundary enforcement, agents
 never approve, and the platform never submits.
 
 ## References
 
-- [Product direction](../product.md#operating-modes)
+- [Product direction](../product.md#ways-of-working)
 - [ADR-014: Declarative, Versioned Policy](ADR-014-declarative-versioned-policy.md)

@@ -34,7 +34,7 @@ It follows the
 | Section | Content |
 |---|---|
 | Executive summary | One page: overall result, main risks, and what to fix first, without jargon |
-| Engagement | Scope, exclusions, dates, mode, who authorized it, and limitations |
+| Engagement | Scope, exclusions, dates, way of working and level, who authorized it, and limitations |
 | Findings summary | Count by severity and a table |
 | Findings | One entry each, as below |
 | Fix plan | Actions ordered by risk removed; one action can close several findings |
@@ -46,6 +46,11 @@ Each finding has an ID, title, severity, affected asset, description, impact, st
 to reproduce, attack path, evidence, fix, reviewer and verdict, and retest result.
 Severity is a CVSS 4.0 vector with a written reason. When a program uses its own
 scale, that value is shown beside it.
+
+**Formats for programs.** Each bug-bounty platform has a small Markdown template with its
+field names, order, and severity scale, such as another CVSS version or a category list.
+A template only arranges the record. A person confirms the converted severity, and
+submits.
 
 ### Rules
 
@@ -101,6 +106,6 @@ an error if the document breaks either rule.
 
 ## References
 
-- [ADR-021: Approval Modes](ADR-021-approval-modes.md)
+- [ADR-021: Approval Levels](ADR-021-approval-modes.md)
 - [ADR-025: Run Learning and Data Retention](ADR-025-run-learning-and-data-retention.md)
 - [Domain model](../domain-model.md)

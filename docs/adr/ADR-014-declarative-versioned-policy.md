@@ -19,9 +19,9 @@ agent output.
 
 This representation is the intended home for scope beyond a single fixture key
 (for example reviewed destination sets with deny rules and scope distance) and
-for the supervised, hybrid, and auto approval modes of
+for the approval levels of
 [ADR-021](ADR-021-approval-modes.md), including the standing-authorization
-envelope that hybrid and auto modes evaluate against. Those remain deferred design
+envelope they evaluate against. Those remain deferred design
 work; M1 keeps the Rust `ScopePolicy`.
 
 The rules are a short, fixed list, so data is enough:
@@ -31,27 +31,48 @@ The rules are a short, fixed list, so data is enough:
 | Allowed destinations | `*.example.com`, `203.0.113.0/24` |
 | Excluded destinations | `payments.example.com` |
 | Forbidden test types | denial of service |
-| Highest risk tier without a human | set by the mode |
-| Rate, time, and cost budgets | 5 requests per second |
+| Highest risk tier allowed | tier 3; anything above never runs |
+| Highest risk tier that runs without asking | tier 1; set by the [level](ADR-021-approval-modes.md) |
+| Rate, time, and cost budgets | 5 requests per second to one host |
 | Validity window | start and end |
+| AI models that may see the data | [none](ADR-032-ai-model-access.md) |
+| Testing hours | 22:00 to 06:00 in the target's time zone |
+| Approvers needed per risk tier | two different people for the highest tier |
 
 An exclusion always beats an allowance. A destination or rule that nothing matches is
 denied. An unknown rule makes the whole policy invalid.
+
+### Policy layers
+
+A company sets rules that no project can loosen. Policy has three layers: **company**,
+**engagement**, and **run**. A lower layer can only make the result stricter:
+
+| Rule | How layers combine |
+|---|---|
+| Allowed destinations, AI models, validity, testing hours | Only what every layer allows |
+| Exclusions and forbidden test types | Everything any layer lists |
+| Budgets and both risk tiers | The lowest value |
+| Approvers needed | The highest value |
+
+A layer that says nothing about a rule leaves it to the others, but a destination or an
+AI model must be allowed by at least one layer. Each decision records the revision of every layer it used.
+A stricter company rule applies to running work at its next check. A single researcher
+needs only the engagement and run layers.
 
 ## Consequences
 
 - `ScopePolicy` grows new typed fields in versioned revisions; M1 records stay valid.
 - Any evaluation error is a denial.
 - Because the evaluator is a security boundary of our own, property tests must show
-  that adding an exclusion never allows more, and that the same input always gives
+  that adding an exclusion or a layer never allows more, and that the same input always gives
   the same answer.
 - Reusable templates are saved policy data that a person copies into an engagement
   and approves.
 
 ## Alternatives considered
 
-- **Cedar:** better if customers must write their own approval rules, such as "two
-  approvers for production". A fixed list cannot express those, and Cedar can analyze
+- **Cedar:** better if customers must write rules that depend on conditions, such as "two
+  approvers only for production, and only on weekends". A fixed list cannot express those, and Cedar can analyze
   them before use.
 
 ## What can change later

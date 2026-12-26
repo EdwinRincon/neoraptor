@@ -19,7 +19,7 @@ has no other route, no DNS, and no internet access.
 ### Opening and closing
 
 - Closed by default. The broker opens it for one attempt after recording
-  `launch_authorized`, with that attempt's scope, rate, and expiry.
+  `launch_authorized`, with that attempt's scope and expiry.
 - It closes on expiry, revocation, stop, or 60 seconds without contact with the
   broker. Closing also cuts open connections.
 
@@ -31,10 +31,35 @@ has no other route, no DNS, and no internet access.
    lists them explicitly.
 3. Connect to the exact address that was checked, so a DNS change cannot redirect it.
 4. Require the TLS server name and the `Host` header to match the approved host.
-5. Apply the request rate and budget, and add any header the program requires.
+5. Apply the [request budgets](#request-budgets), and add any header the program requires.
 
 The gateway never follows a redirect. It returns it to the worker, and following it is
 a new request with all five checks.
+
+### Request budgets
+
+A budget belongs to the target, not to an attempt. Otherwise ten agents at 5 requests
+per second would send 50.
+
+- Every request counts against its host, the address it connects to, and the engagement.
+  All attempts and people share these budgets, and the lowest one decides.
+- Requests in flight are limited the same way.
+- When the target answers 429 or 503, the gateway slows down for everyone and honors
+  `Retry-After`.
+- With several runners, each gets a fixed share, so the total holds even if one loses
+  contact.
+
+### Program or customer VPN
+
+Some programs and companies accept tests only through their VPN. The gateway then uses
+it as the only exit for that engagement. If the VPN drops, traffic stops; it never falls
+back to the normal connection. The five checks still apply.
+
+### Identifiable traffic
+
+The gateway never disguises its traffic or removes a mark that identifies the
+assessment. With an [attestation](ADR-022-authorization-attestation.md), a defender can
+check that the traffic was authorized.
 
 ### Credentials
 
@@ -69,6 +94,7 @@ it has its own checks.
 - Each of these is refused: an excluded subdomain, a redirect out of scope, a name
   that changes to a private address, an IPv6 address for an excluded host, a
   mismatched `Host` header, and a direct connection that skips the gateway.
+- Several attempts on one host together stay within its rate.
 - Revocation during a transfer cuts the connection within one second.
 - Stopping the gateway, the broker, or the database stops target traffic.
 

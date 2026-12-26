@@ -22,8 +22,8 @@ actually implemented.
 
 Recording *which* human principal approved an action is distinct from adding a
 new principal type. Each approval binding records the identity of the approving
-human principal so that approvals, including the standing authorization of hybrid
-and auto modes ([ADR-021](ADR-021-approval-modes.md)), are attributable and can
+human principal so that approvals, including a standing authorization
+([ADR-021](ADR-021-approval-modes.md)), are attributable and can
 anchor an [authorization attestation](ADR-022-authorization-attestation.md).
 
 ### Signed approvals
@@ -37,8 +37,7 @@ To close that gap:
   expiry.
 - The broker verifies the signature before `launch_authorized`. It reads operator
   public keys from its own configuration, which the control service cannot change.
-- Hybrid and auto modes need one signature per standing authorization, not one per
-  action.
+- A standing authorization needs one signature, not one per action.
 
 ## Consequences
 

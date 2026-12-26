@@ -28,12 +28,12 @@ Milestone gates and the design decisions tied to them, in dependency order. Evid
 | 8 | M1 Gate D | Full M1 acceptance, including frontend | Blocked | Gate C complete |
 | 9 | [ADR-014](../adr/ADR-014-declarative-versioned-policy.md) | Scope-model generalization beyond a single fixture key | Deferred | M1 core |
 | 10 | [ADR-015](../adr/ADR-015-typed-action-contracts.md) | Risk tier on typed actions | Merged into ADR-002; deferred | Item 9 |
-| 11 | [ADR-021](../adr/ADR-021-approval-modes.md) | Supervised, hybrid, and auto modes over one enforced core | Decided; not started | Items 9, 10, ADR-018 |
+| 11 | [ADR-021](../adr/ADR-021-approval-modes.md) | Manual and assisted work, with approval levels, over one enforced core | Decided; not started | Items 9, 10, ADR-018 |
 | 12 | [ADR-017](../adr/ADR-017-evidence-format.md) | Evidence signing, bundle, offline verifier | Deferred | M1 event/artifact work |
 | 13 | [ADR-022](../adr/ADR-022-authorization-attestation.md) | Authorization attestation | Proposed | Item 12; ADR-018 |
 | 14 | M2 | Curated web/API lab assessment, findings, report, retest | Entry gated on M1 exit | Items 1–8 |
-| 15 | M3 | Governed AI planning; hybrid and auto mode | Entry gated on M2 exit | Item 14; items 10, 11 |
-| 16 | M4 | Authorized non-lab pilots, including the author's bug-bounty research in auto mode | Entry gated on M3 exit | Item 15 |
+| 15 | M3 | Governed AI planning; assisted work at every level | Entry gated on M2 exit | Item 14; items 10, 11 |
+| 16 | M4 | Authorized non-lab pilots, including the author's bug-bounty research at the auto level | Entry gated on M3 exit | Item 15 |
 | 17 | M5 | Continuous assessment and integrations | Entry gated on M4 exit | Item 16 |
 | 18 | [ADR-025](../adr/ADR-025-run-learning-and-data-retention.md) | Learning from reviewed runs; aliases; retention | Decided; not started | Aliases, verdicts, and lessons: part of M2. Sealed labs: M2 exit. Retention: before M4 |
 | 19 | [ADR-026](../adr/ADR-026-assessment-report.md) | Assessment report | Decided; not started | Part of M2 |
@@ -53,9 +53,9 @@ Items 1–8 follow the milestone gates below. Items 9–13 and 18–23 are seque
 | M1 Gate A | ADR-001, 002, 003, 005, 008 to 012, 018, 023, 024, 028 |
 | M1 Gates B and C | ADR-003, 004, 005, 006, 010, 013, 028 |
 | M1 Gate D | ADR-019, and the [frontend contract](../frontend.md) |
-| M2 | ADR-002 (risk tier), 014, 016, 021, 025, 026, 027, 029, 030 |
-| M3 | ADR-016, 020, 021, 025, 029, 030 |
-| M4 | ADR-016, 017, 018, 021, 022, 025, 030 |
+| M2 | ADR-002 (risk tier), 014, 016, 021, 025, 026, 027, 029, 030, 033 (discovery) |
+| M3 | ADR-016, 020, 021, 025, 029, 030, 032 |
+| M4 | ADR-016, 017, 018, 021, 022, 025, 030, 032, 033, 034 |
 
 ## Proposed 90-day plan
 
@@ -146,6 +146,7 @@ D. **Full M1 acceptance**
 - Supported discovery/modeling and approved checks operate only against explicitly authorized lab targets.
 - Findings distinguish observed facts from conclusions, support inconclusive outcomes, and receive human review.
 - The report meets [ADR-026](../adr/ADR-026-assessment-report.md), and the live view passes the acceptance tests in [ADR-027](../adr/ADR-027-live-run-visualization.md#acceptance-tests).
+- Manual work goes through the egress gateway, and policy layers combine as in [ADR-014](../adr/ADR-014-declarative-versioned-policy.md#policy-layers).
 - Verdicts produce lessons, and one lesson set has been compared on sealed labs ([ADR-025](../adr/ADR-025-run-learning-and-data-retention.md)).
 - Lab boundaries, failures, duplicate behavior, and retest semantics have acceptance evidence.
 
@@ -165,6 +166,7 @@ D. **Full M1 acceptance**
 **Exit criteria**
 - AI plans remain proposals and cannot grant authorization, change policy, redefine destinations, or bypass execution-time checks.
 - A bounded, result-driven lab loop selects a next proposal based on recorded and validated outcomes, using explicit step-count, elapsed-time, cost, and supported-capability budgets.
+- Several agents work in parallel within one shared request budget, and a claim from one agent never supports a finding ([ADR-020](../adr/ADR-020-untrusted-pluggable-agent-runtime.md)).
 - Plan rationale, selected supported actions, policy decisions, and results are operator-visible and reviewable.
 - Evaluation covers policy-violating proposals, untrusted target/tool content, unsupported actions, and plan quality; failures fail closed.
 
@@ -176,13 +178,14 @@ D. **Full M1 acceptance**
 
 ## M4 — Authorized non-lab pilots
 
-**Purpose:** Validate the product on explicitly authorized targets outside the curated lab: client pilots in supervised or hybrid mode, and the author's own bug-bounty research in auto mode.
+**Purpose:** Validate the product on explicitly authorized targets outside the curated lab: client pilots at the supervised or hybrid level, and the author's own bug-bounty research at the auto level.
 
 **Entry criteria**
 - M3 exits.
 - Separate security, legal/authorization, privacy/data-handling, operational-readiness, incident-response, and customer approval gates are satisfied for each pilot.
 - Target resolution, egress enforcement, revocation, retention, support, and rollback procedures are reviewed for the specific deployment.
-- Auto mode on a real program additionally requires: a completed auto run on the lab with no out-of-scope request, a completed hybrid run on a non-lab target, a tested stop control, and program rules that allow automation.
+- The [legal points](../adr/ADR-034-company-deployment-and-data-protection.md#rules-to-confirm-before-the-first-sale) are reviewed before a customer contract.
+- The auto level on a real program additionally requires: a completed auto run on the lab with no out-of-scope request, a completed hybrid run on a non-lab target, a tested stop control, and program rules that allow automation.
 
 **Exit criteria**
 - Each pilot remains within its separately approved scope and produces reviewable execution and evidence records.
@@ -193,7 +196,7 @@ D. **Full M1 acceptance**
 - Per-pilot authorization and gate records, execution/evidence review, incident and reliability results, and customer feedback.
 
 **Exclusions**
-- M4 does not create general permission to test third parties. Client pilots do not use auto mode, and nothing is submitted to a program without human confirmation.
+- M4 does not create general permission to test third parties. Client pilots do not use the auto level, and nothing is submitted to a program without human confirmation.
 
 ## M5 — Continuous assessment, integrations, remediation verification
 

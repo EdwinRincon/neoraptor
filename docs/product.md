@@ -12,7 +12,7 @@
 
 **Initial wedge:** a self-hosted workspace that turns an authorized web/API assessment into a reviewer-acceptable evidence pack and report draft, while keeping every action, including later AI-proposed actions, within approved scope.
 
-**First user:** the project's author, using auto mode for authorized bug-bounty research. This tests the product on real programs before customers depend on it.
+**First user:** the project's author, using manual work and the auto level for authorized bug-bounty research. This tests the product on real programs before customers depend on it.
 
 **Beachhead:** security consultancies and selected design partners. Small and medium-sized consultancies are a beachhead, not the market ceiling.
 
@@ -32,11 +32,15 @@ current capability; the state of each is in the [decision map](adr/README.md).
 | Scope is enforced outside the AI | All target traffic leaves through one gateway. It is closed by default and checks scope on every request. | [ADR-030](adr/ADR-030-egress-gateway.md) |
 | Agents get no shell | An agent can only submit structured requests from a reviewed catalog. It cannot approve, change policy, or see a credential. | [ADR-020](adr/ADR-020-untrusted-pluggable-agent-runtime.md) |
 | No service holds every key | Separate services, each with its own database role. Only the broker can reach Docker. | [M1 protocol](m1-protocol.md#per-service-database-roles-and-table-privileges) |
+| A company rule cannot be loosened | Company, engagement, and run rules combine, and a lower layer can only be stricter. | [ADR-014](adr/ADR-014-declarative-versioned-policy.md#policy-layers) |
+| More agents never means more traffic | All agents share one request budget per target. | [ADR-030](adr/ADR-030-egress-gateway.md#request-budgets) |
 | Every request is on record | The gateway stores a request before sending it. If it cannot store it, it does not send it. | [ADR-030](adr/ADR-030-egress-gateway.md#record-of-what-was-sent) |
 | Findings are proven by code, not by AI | A validator repeats the proof and runs a negative control. Then a human decides. | [ADR-029](adr/ADR-029-finding-validation.md) |
 | Only people approve | An agent or service account can never approve. From M4, the person signs each approval. | [ADR-018](adr/ADR-018-principal-model.md) |
 | Evidence can be checked offline | A signed bundle and a separate verifier show whether signed history was changed or removed. | [ADR-017](adr/ADR-017-evidence-format.md) |
 | Target data stays in its engagement | Models and plans see aliases instead of real names. No model is trained on customer data. | [ADR-025](adr/ADR-025-run-learning-and-data-retention.md) |
+| You choose which AI sees the data | Each engagement names the models allowed, including none or only a local one. | [ADR-032](adr/ADR-032-ai-model-access.md) |
+| We cannot read customer data by default | Self-hosted first. If we host, staff access is granted by the customer, for a limited time. | [ADR-034](adr/ADR-034-company-deployment-and-data-protection.md) |
 | Runs on your own machine | One Linux host and PostgreSQL are enough. In a customer's network, the runner only connects outward. | [ADR-013](adr/ADR-013-control-and-execution-plane-separation.md) |
 
 ## Customer and problem
@@ -65,13 +69,18 @@ The workflow is a product destination, not a statement of current capability or 
 
 The intended progression is from controlled, explicitly authorized execution, to AI proposing plans over reviewed supported actions, and later to bounded adaptive assessment that adjusts its next proposal based on validated results. AI does not grant permission, alter policy, or expand the approved action set. More agents are not a success metric; customer outcomes, execution control, and evidence quality are.
 
-### Operating modes
+### Ways of working
 
-- **Supervised:** a human approves every action.
-- **Hybrid:** low-risk actions run on their own; risky ones wait for a human. The default for companies.
-- **Auto:** the platform runs the whole assessment inside the authorized scope and prepares the report. For bug-bounty programs and owned labs.
+- **Manual:** a person does the testing, through the same scope checks and records. No AI is needed.
+- **Assisted:** the AI does the testing. One setting decides when it must ask a person first:
 
-All three use the same scope enforcement. In every mode the platform stops at draft findings: a human reviews the evidence, logs, graphs, and report, confirms or rejects each finding, and does the submission. The rules are in [ADR-021](adr/ADR-021-approval-modes.md).
+| Level | When the AI asks | For |
+|---|---|---|
+| Supervised | Every time | New or sensitive targets |
+| Hybrid | For risky actions | The default for companies |
+| Auto | Never, inside the authorized scope | Bug-bounty programs that allow automation, and owned labs |
+
+Scope enforcement is always the same. The platform always stops at draft findings: a human reviews the evidence, logs, graphs, and report, confirms or rejects each finding, and does the submission. The rules are in [ADR-021](adr/ADR-021-approval-modes.md).
 
 ### Capability directions
 
@@ -94,6 +103,10 @@ each track or expand current execution scope in anticipation of them.
 
 The differentiation hypothesis is that NEORAPTOR can reduce human effort to authorize, supervise, validate, and deliver assessments while preserving execution control and evidence quality.
 
+Scope checks and parallel agents are becoming common, so neither is enough on its own.
+The expected difference is that a security, legal, or audit team can approve the tool and
+check its work without trusting the AI or us.
+
 Supporting hypotheses to validate:
 
 - Enforcing authorization in code outside the model, rather than through model
@@ -101,7 +114,7 @@ Supporting hypotheses to validate:
 - A verifiable [authorization attestation](adr/ADR-022-authorization-attestation.md)
   that distinguishes an authorized run from an attack is a capability buyers
   and their vendors want.
-- One enforced core serving all three [modes](#operating-modes) broadens usage
+- One enforced core serving [manual and assisted work](#ways-of-working) broadens usage
   without weakening control.
 
 Validate differentiation through customer interviews and supervised pilots,
@@ -129,7 +142,7 @@ Measures should not confuse completed planned checks with vulnerability-discover
 
 - M1 is a restricted local-fixture foundation, not the complete product.
 - Long-term goals do not grant current target permissions. Each milestone defines its own allowed capability and exclusions.
-- AI suggestions are proposals, not authorization or execution permission. In auto mode a human authorizes the scope and limits before the run and confirms findings after it.
+- AI suggestions are proposals, not authorization or execution permission. At the auto level a human authorizes the scope and limits before the run and confirms findings after it.
 - NEORAPTOR does not promise complete vulnerability coverage, production safety, tamper-proof audit, exactly-once target execution, or full visibility into model-internal reasoning.
 - The product is not intended to replace operator judgment, legal authorization, or independent human review of consequential findings.
 - No comparative superiority claim is made without comparative evidence.

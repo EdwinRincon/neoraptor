@@ -120,9 +120,9 @@ a lesson, only reviewed results become lessons, and one engagement can supply at
 - Reviewers must choose a reason when rejecting a finding. It is the main cost of
   this design and the source of its quality.
 - 30 labs cannot detect very small gains, so lessons are released in batches.
-- Before client work, a privacy review confirms roles, contract terms
-  ([Article 28](https://gdpr-info.eu/art-28-gdpr/)), and these periods. This is a
-  design, not legal advice.
+- Before client work, a privacy review confirms the [roles and contract
+  terms](ADR-034-company-deployment-and-data-protection.md#data-protection) and these
+  periods. This is a design, not legal advice.
 
 ## Alternatives considered
 
@@ -136,4 +136,4 @@ a lesson, only reviewed results become lessons, and one engagement can supply at
 - [Product direction](../product.md)
 - [ADR-005: Bounded Artifact Capture](ADR-005-output-size-caps.md)
 - [ADR-012: Tenant Hierarchy](ADR-012-tenant-hierarchy.md)
-- [ADR-021: Approval Modes](ADR-021-approval-modes.md)
+- [ADR-021: Approval Levels](ADR-021-approval-modes.md)

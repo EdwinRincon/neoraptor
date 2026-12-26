@@ -65,7 +65,9 @@ For M1:
 
 **Deferred:**
 
-Priority scheduling, capacity-based human-review behavior, escalation
+More than one execution slot is needed for M3 ([ADR-020](ADR-020-untrusted-pluggable-agent-runtime.md)).
+Each slot keeps the M1 release rule: it is not reused until its worker is confirmed
+gone. Priority scheduling, capacity-based human-review behavior, escalation
 auto-dispute, multi-run throughput policy, and any queue sizing or latency
 guarantee require separate evidence and design. No actor framework is required
 for M1.
