@@ -4,8 +4,9 @@
 mod common;
 
 use common::{
-    Phases, SEEDED_CAPTURE_LIMIT, TestEnv, commit_acknowledgement_losing_pool,
-    seed_attempt_chain_with, seed_deployment_identity, seed_operator, seed_run, start_env,
+    Phases, SEEDED_CAPTURE_LIMIT, TestEnv, commit_acknowledgement_losing_pool, hold_lock,
+    overlapping, seed_attempt_chain_with, seed_deployment_identity, seed_operator, seed_run,
+    start_env,
 };
 use neoraptor::domain::CaptureReasonCode;
 use neoraptor_db::evidence::{
@@ -240,6 +241,19 @@ async fn an_exhausted_budget_still_keeps_the_response_status() {
         .await
         .expect("finalize");
     assert_eq!(ctx.counters(a).await, (0, SEEDED_CAPTURE_LIMIT));
+    assert_eq!(
+        ctx.observation(a).await,
+        Some((
+            "incomplete".into(),
+            Some("cap_exceeded".into()),
+            Some(a.artifact_id)
+        ))
+    );
+    assert_eq!(
+        ctx.events(a).await,
+        ["artifact_finalized", "observation_recorded"],
+        "no outcome is recorded"
+    );
 }
 
 #[tokio::test]
@@ -583,7 +597,14 @@ async fn concurrent_finalizations_give_one_result() {
     let a = ctx.open(30).await;
     ctx.append(&a.chunk(0, b"abc")).await.expect("append");
     let request = a.finalize(Completeness::Complete);
-    let (first, second) = tokio::join!(ctx.finalize(&request), ctx.finalize(&request));
+    let hold = hold_lock(&ctx.env, 5, Some(a.run_id)).await;
+    let (first, second) = overlapping(
+        &ctx.env,
+        hold,
+        ctx.finalize(&request),
+        ctx.finalize(&request),
+    )
+    .await;
     assert_eq!(first.expect("first"), second.expect("second"));
     assert_eq!(ctx.counters(a).await, (0, 3));
     assert_eq!(ctx.events(a).await.len(), 2);
@@ -595,7 +616,9 @@ async fn a_chunk_racing_finalization_is_refused_or_included() {
     let a = ctx.open(30).await;
     let chunk = a.chunk(0, b"abc");
     let request = a.finalize(CUT_OFF);
-    let (appended, finalized) = tokio::join!(ctx.append(&chunk), ctx.finalize(&request));
+    let hold = hold_lock(&ctx.env, 5, Some(a.run_id)).await;
+    let (appended, finalized) =
+        overlapping(&ctx.env, hold, ctx.append(&chunk), ctx.finalize(&request)).await;
     let finalized = finalized.expect("finalize");
     match appended {
         Ok(()) => assert_eq!(finalized.retained_bytes, 3),

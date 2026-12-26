@@ -5,9 +5,10 @@ mod common;
 
 use common::{
     TestEnv, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, sqlstate,
-    start_env,
+    start_env, until_waiting,
 };
 use sqlx::PgExecutor;
+use std::pin::pin;
 use uuid::Uuid;
 
 struct Ctx {
@@ -125,6 +126,32 @@ async fn reserve(executor: impl PgExecutor<'_>, run_id: Uuid) -> Result<(), sqlx
     .map(|_| ())
 }
 
+async fn insert_chunk(executor: impl PgExecutor<'_>, c: Capture) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO neoraptor.artifact_chunks \
+         (run_id, artifact_id, chunk_number, chunk_bytes, byte_count, created_at) \
+         VALUES ($1, $2, 0, '\\x00', 1, now())",
+    )
+    .bind(c.run_id)
+    .bind(c.artifact_id)
+    .execute(executor)
+    .await
+    .map(|_| ())
+}
+
+async fn finalize(executor: impl PgExecutor<'_>, c: Capture) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE neoraptor.evidence_artifacts \
+         SET lifecycle = 'finalized', capture_completeness = 'complete', reserved_bytes = 0, \
+             retained_digest = 'deadbeef', finalized_at = now() \
+         WHERE id = $1",
+    )
+    .bind(c.artifact_id)
+    .execute(executor)
+    .await
+    .map(|_| ())
+}
+
 /// The closure trigger's own error, not another rule that shares its SQLSTATE.
 fn assert_capture_closed(err: &sqlx::Error) {
     assert_eq!(sqlstate(err), "22023", "{err}");
@@ -165,16 +192,9 @@ async fn a_closed_run_rejects_a_chunk() {
     let ctx = Ctx::new().await;
     let c = ctx.capture().await;
     ctx.close(c).await;
-    let err = sqlx::query(
-        "INSERT INTO neoraptor.artifact_chunks \
-         (run_id, artifact_id, chunk_number, chunk_bytes, byte_count, created_at) \
-         VALUES ($1, $2, 0, '\\x00', 1, now())",
-    )
-    .bind(c.run_id)
-    .bind(c.artifact_id)
-    .execute(&ctx.env.ingestion)
-    .await
-    .expect_err("a closed run must reject a chunk");
+    let err = insert_chunk(&ctx.env.ingestion, c)
+        .await
+        .expect_err("a closed run must reject a chunk");
     assert_capture_closed(&err);
 }
 
@@ -183,16 +203,9 @@ async fn a_closed_run_rejects_finalization() {
     let ctx = Ctx::new().await;
     let c = ctx.capture().await;
     ctx.close(c).await;
-    let err = sqlx::query(
-        "UPDATE neoraptor.evidence_artifacts \
-         SET lifecycle = 'finalized', capture_completeness = 'complete', reserved_bytes = 0, \
-             retained_digest = 'deadbeef', finalized_at = now() \
-         WHERE id = $1",
-    )
-    .bind(c.artifact_id)
-    .execute(&ctx.env.ingestion)
-    .await
-    .expect_err("a closed run must reject finalization");
+    let err = finalize(&ctx.env.ingestion, c)
+        .await
+        .expect_err("a closed run must reject finalization");
     assert_capture_closed(&err);
 
     let lifecycle: String = sqlx::query_scalar(
@@ -262,39 +275,47 @@ async fn a_second_closure_is_rejected() {
     assert_eq!(sqlstate(&err), "23505", "{err}");
 }
 
+/// Asserts that `write` waits for a closure in flight, and fails once it commits.
+async fn assert_loses_to_a_closure(
+    ctx: &Ctx,
+    c: Capture,
+    write: impl Future<Output = Result<(), sqlx::Error>>,
+) {
+    let mut closing = ctx.env.control.begin().await.expect("begin closure");
+    close(&mut *closing, c.run_id, ctx.operator_id, 2)
+        .await
+        .expect("close without committing");
+    let mut write = pin!(write);
+    tokio::select! {
+        result = &mut write => panic!("the write did not wait: {result:?}"),
+        () = until_waiting(&ctx.env, 1, || false) => {}
+    }
+    closing.commit().await.expect("commit closure");
+    let err = write.await.expect_err("nothing may follow a closure");
+    assert_capture_closed(&err);
+}
+
 #[tokio::test]
 async fn a_reservation_racing_a_closure_waits_and_is_rejected() {
     let ctx = Ctx::new().await;
     let c = ctx.capture().await;
     let before = ctx.counters(c).await;
+    assert_loses_to_a_closure(&ctx, c, reserve(&ctx.env.ingestion, c.run_id)).await;
+    assert_eq!(ctx.counters(c).await, before);
+}
 
-    let mut closing = ctx.env.control.begin().await.expect("begin closure");
-    close(&mut *closing, c.run_id, ctx.operator_id, 2)
-        .await
-        .expect("close without committing");
+#[tokio::test]
+async fn a_chunk_racing_a_closure_waits_and_is_rejected() {
+    let ctx = Ctx::new().await;
+    let c = ctx.capture().await;
+    assert_loses_to_a_closure(&ctx, c, insert_chunk(&ctx.env.ingestion, c)).await;
+}
 
-    let pool = ctx.env.ingestion.clone();
-    let reservation = tokio::spawn(async move { reserve(&pool, c.run_id).await });
-    // Commit only once the reservation waits, or has wrongly finished.
-    loop {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity \
-             WHERE usename = 'neoraptor_ingestion' AND wait_event_type = 'Lock'",
-        )
-        .fetch_one(&ctx.env.migrator)
-        .await
-        .expect("read pg_stat_activity");
-        if waiting > 0 || reservation.is_finished() {
-            break;
-        }
-    }
-    assert!(!reservation.is_finished(), "the reservation did not wait");
-    closing.commit().await.expect("commit closure");
-
-    let err = reservation
-        .await
-        .expect("reservation task")
-        .expect_err("a reservation must not follow a closure");
-    assert_capture_closed(&err);
+#[tokio::test]
+async fn a_finalization_racing_a_closure_waits_and_is_rejected() {
+    let ctx = Ctx::new().await;
+    let c = ctx.capture().await;
+    let before = ctx.counters(c).await;
+    assert_loses_to_a_closure(&ctx, c, finalize(&ctx.env.ingestion, c)).await;
     assert_eq!(ctx.counters(c).await, before);
 }

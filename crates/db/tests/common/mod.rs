@@ -6,7 +6,8 @@
 #![allow(dead_code)]
 
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{AssertSqlSafe, PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Transaction};
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -313,6 +314,59 @@ pub async fn until_waiting(env: &TestEnv, count: i64, done: impl Fn() -> bool) {
             return;
         }
     }
+}
+
+/// Holds one advisory lock (docs/m1-protocol.md, lock classes). `key` is `None` for a
+/// deployment-wide lock.
+pub async fn hold_lock(
+    env: &TestEnv,
+    class: i32,
+    key: Option<Uuid>,
+) -> Transaction<'static, sqlx::Postgres> {
+    let mut hold = env.migrator.begin().await.expect("begin");
+    sqlx::query("SELECT pg_advisory_xact_lock($1, coalesce(hashtext($2::text), 0))")
+        .bind(class)
+        .bind(key)
+        .execute(&mut *hold)
+        .await
+        .expect("hold an advisory lock");
+    hold
+}
+
+/// Stops every write to `table`, for writes that take no advisory lock.
+pub async fn hold_table(
+    env: &TestEnv,
+    table: &'static str,
+) -> Transaction<'static, sqlx::Postgres> {
+    let mut hold = env.migrator.begin().await.expect("begin");
+    // A table name cannot be a bind parameter; `'static` keeps it a literal.
+    sqlx::query(AssertSqlSafe(format!(
+        "LOCK TABLE neoraptor.{table} IN SHARE MODE"
+    )))
+    .execute(&mut *hold)
+    .await
+    .expect("hold a table");
+    hold
+}
+
+/// Runs two commands that certainly overlap: `hold` is released only once both wait
+/// for it. Joining them alone is not enough, because the first can finish while the
+/// second is still connecting.
+pub async fn overlapping<A, B>(
+    env: &TestEnv,
+    hold: Transaction<'static, sqlx::Postgres>,
+    a: impl Future<Output = A>,
+    b: impl Future<Output = B>,
+) -> (A, B) {
+    let mut both = pin!(async { tokio::join!(a, b) });
+    tokio::select! {
+        _ = &mut both => panic!("the commands did not wait"),
+        waiting = tokio::time::timeout(Duration::from_secs(30), until_waiting(env, 2, || false)) => {
+            waiting.expect("only one command waited");
+        }
+    }
+    hold.rollback().await.expect("release");
+    both.await
 }
 
 /// Every identifier needed to reach a legitimate `execution_attempts` row,

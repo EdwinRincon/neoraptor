@@ -5,7 +5,7 @@ mod common;
 
 use common::{
     Phases, TestEnv, commit_acknowledgement_losing_pool, seed_attempt_chain,
-    seed_deployment_identity, seed_operator, seed_run, start_env,
+    seed_deployment_identity, seed_operator, seed_run, start_env, until_waiting,
 };
 use neoraptor::domain::{CaptureReasonCode, ObservationAvailability};
 use neoraptor_db::evidence::{
@@ -17,7 +17,6 @@ use neoraptor_db::recovery::{
     UnverifiableReason, close_capture, recover_capture,
 };
 use sqlx::PgPool;
-use std::time::Duration;
 use uuid::Uuid;
 
 const INTERRUPTED: CaptureReasonCode = CaptureReasonCode::RecoveryInterrupted;
@@ -427,7 +426,7 @@ async fn a_chunk_in_flight_is_kept_and_a_later_one_refused() {
 
     let pool = ctx.env.ingestion.clone();
     let recovery = tokio::spawn(async move { recover_capture(&pool, a.run_id).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    until_waiting(&ctx.env, 1, || recovery.is_finished()).await;
     assert!(!recovery.is_finished(), "recovery must wait for the chunk");
     tx.commit().await.expect("commit the chunk");
     recovery.await.expect("join").expect("recover");

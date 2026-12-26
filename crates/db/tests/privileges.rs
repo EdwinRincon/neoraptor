@@ -7,58 +7,33 @@
 mod common;
 
 use common::{sqlstate, start_env};
-use sqlx::Row;
 
-const APPEND_ONLY_TABLES: &[&str] = &[
-    "run_events",
-    "scope_policies",
-    "probe_requests",
-    "approvals",
-    "policy_revocations",
-    "fixture_config_revisions",
-    "execution_config_revisions",
-    "resource_limits",
-    "start_idempotency",
-    "broker_instances",
-    "attempt_observations",
-    "artifact_event_links",
-];
-
-/// Catalog check: exhaustive over every append-only table and every
-/// application role, not a sample. A single unexpected row here is itself
-/// the failure (table + role + privilege named by the query).
+/// The complete list, so a grant on any other table, including one added later,
+/// fails. Everything else is append-only.
 #[tokio::test]
-async fn no_role_has_update_or_delete_on_an_append_only_table() {
+async fn only_the_documented_tables_can_be_updated() {
     let env = start_env().await;
-
-    let rows = sqlx::query(
-        "SELECT table_name, grantee, privilege_type \
-         FROM information_schema.role_table_grants \
-         WHERE table_schema = 'neoraptor' \
-           AND table_name = ANY($1) \
-           AND privilege_type IN ('UPDATE', 'DELETE') \
-           AND grantee IN ('neoraptor_control', 'neoraptor_broker', 'neoraptor_ingestion')",
+    // Effective privileges: also counts column grants and grants to PUBLIC.
+    let updatable: Vec<(String, String)> = sqlx::query_as(
+        "SELECT r.name, c.relname::text \
+         FROM pg_class c \
+         CROSS JOIN unnest(ARRAY['neoraptor_broker', 'neoraptor_control', \
+                                 'neoraptor_ingestion']) AS r(name) \
+         WHERE c.relnamespace = 'neoraptor'::regnamespace AND c.relkind IN ('r', 'p', 'v') \
+           AND has_any_column_privilege(r.name, c.oid, 'UPDATE') \
+         ORDER BY 1, 2",
     )
-    .bind(APPEND_ONLY_TABLES)
     .fetch_all(&env.migrator)
     .await
-    .expect("query role_table_grants");
-
-    let offending: Vec<String> = rows
-        .iter()
-        .map(|r| {
-            format!(
-                "{}.{}: {}",
-                r.get::<String, _>("grantee"),
-                r.get::<String, _>("table_name"),
-                r.get::<String, _>("privilege_type")
-            )
-        })
-        .collect();
-    assert!(
-        offending.is_empty(),
-        "unexpected UPDATE/DELETE grants: {offending:?}"
-    );
+    .expect("read privileges");
+    let expected = [
+        ("neoraptor_broker", "execution_claims"),
+        ("neoraptor_control", "deployment_execution_slot"),
+        ("neoraptor_ingestion", "evidence_artifacts"),
+        ("neoraptor_ingestion", "run_capture_accounting"),
+    ]
+    .map(|(role, table)| (role.to_owned(), table.to_owned()));
+    assert_eq!(updatable, expected);
 }
 
 /// Recovery finalizes evidence instead of deleting it, so nobody needs to.

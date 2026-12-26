@@ -6,8 +6,8 @@
 mod common;
 
 use common::{
-    record_finalization, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run,
-    sqlstate, start_env,
+    hold_table, overlapping, record_finalization, seed_attempt_chain, seed_deployment_identity,
+    seed_operator, seed_run, sqlstate, start_env,
 };
 use uuid::Uuid;
 
@@ -38,7 +38,8 @@ async fn only_one_concurrent_claim_occupies_the_execution_slot() {
         }
     };
 
-    let (a, b) = tokio::join!(claim(chain.attempt_id), claim(chain.attempt_id));
+    let hold = hold_table(&env, "deployment_execution_slot").await;
+    let (a, b) = overlapping(&env, hold, claim(chain.attempt_id), claim(chain.attempt_id)).await;
     assert_eq!(
         a + b,
         1,
@@ -72,7 +73,14 @@ async fn concurrent_inserts_at_the_same_event_sequence_do_not_both_succeed() {
         }
     };
 
-    let (a, b) = tokio::join!(insert_at_sequence_two(), insert_at_sequence_two());
+    let hold = hold_table(&env, "run_events").await;
+    let (a, b) = overlapping(
+        &env,
+        hold,
+        insert_at_sequence_two(),
+        insert_at_sequence_two(),
+    )
+    .await;
     let successes = [&a, &b].iter().filter(|r| r.is_ok()).count();
     assert_eq!(
         successes, 1,
@@ -119,7 +127,8 @@ async fn concurrent_reservations_never_exceed_the_capture_limit() {
 
     // Two concurrent reservations of 60 each against a limit of 100: both
     // succeeding would overshoot the cap, so at most one may win.
-    let (a, b) = tokio::join!(reserve(60), reserve(60));
+    let hold = hold_table(&env, "run_capture_accounting").await;
+    let (a, b) = overlapping(&env, hold, reserve(60), reserve(60)).await;
     assert!(
         a + b <= 1,
         "at most one 60-byte reservation may succeed against a 100-byte cap, got a={a} b={b}"

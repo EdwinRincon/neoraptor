@@ -3,8 +3,9 @@
 mod common;
 
 use common::{
-    Phases, TestEnv, commit_acknowledgement_losing_control_pool, insert_limits,
-    seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env, until_waiting,
+    Phases, TestEnv, commit_acknowledgement_losing_control_pool, hold_lock, insert_limits,
+    overlapping, seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
+    until_waiting,
 };
 use neoraptor::domain::{AdmissionRejection, ApprovalBindingError, AuthorizationDenial};
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
@@ -479,7 +480,8 @@ async fn concurrent_identical_denials_record_one_event() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare().await;
     ctx.revoke(p).await;
-    let (a, b) = tokio::join!(ctx.start(p, "k1"), ctx.start(p, "k2"));
+    let slot = hold_lock(&ctx.env, 1, None).await;
+    let (a, b) = overlapping(&ctx.env, slot, ctx.start(p, "k1"), ctx.start(p, "k2")).await;
     for result in [a, b] {
         assert!(matches!(result, Err(StartError::Revoked)), "{result:?}");
     }
@@ -739,6 +741,26 @@ async fn an_occupied_slot_is_busy() {
 }
 
 #[tokio::test]
+async fn a_busy_run_can_start_under_a_new_key() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    let other = ctx.prepare().await;
+    ctx.start(p, "k1").await.expect("start");
+    ctx.start(other, "k2").await.expect("busy");
+    ctx.exec("UPDATE neoraptor.deployment_execution_slot SET active_attempt_id = NULL")
+        .await;
+    assert_eq!(
+        ctx.start(other, "k2").await.expect("same key"),
+        StartResult::Busy
+    );
+    let started = ctx.start(other, "k3").await.expect("new key");
+    assert!(
+        matches!(started, StartResult::Accepted { .. }),
+        "{started:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_disabled_slot_is_busy() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare().await;
@@ -777,9 +799,26 @@ async fn missing_capture_accounting_fails_closed() {
 async fn concurrent_starts_with_one_key_give_one_result() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare().await;
-    let (a, b) = tokio::join!(ctx.start(p, "k"), ctx.start(p, "k"));
+    let slot = hold_lock(&ctx.env, 1, None).await;
+    let (a, b) = overlapping(&ctx.env, slot, ctx.start(p, "k"), ctx.start(p, "k")).await;
     assert_eq!(a.expect("first"), b.expect("second"));
     assert_eq!(ctx.footprint().await, (1, 1, 3));
+}
+
+#[tokio::test]
+async fn concurrent_starts_of_one_run_under_two_keys_admit_one() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    let slot = hold_lock(&ctx.env, 1, None).await;
+    let (a, b) = overlapping(&ctx.env, slot, ctx.start(p, "k1"), ctx.start(p, "k2")).await;
+    let results = [a.expect("first"), b.expect("second")];
+    let refused = StartResult::Rejected(AdmissionRejection::RunNotEligible);
+    assert_eq!(
+        results.iter().filter(|r| **r == refused).count(),
+        1,
+        "{results:?}"
+    );
+    assert_eq!(ctx.footprint().await, (2, 1, 3));
 }
 
 #[tokio::test]
@@ -787,7 +826,8 @@ async fn concurrent_starts_of_two_runs_admit_one() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare().await;
     let other = ctx.prepare().await;
-    let (a, b) = tokio::join!(ctx.start(p, "k1"), ctx.start(other, "k2"));
+    let slot = hold_lock(&ctx.env, 1, None).await;
+    let (a, b) = overlapping(&ctx.env, slot, ctx.start(p, "k1"), ctx.start(other, "k2")).await;
     let results = [a.expect("first"), b.expect("second")];
     let busy = results.iter().filter(|r| **r == StartResult::Busy).count();
     assert_eq!(busy, 1, "{results:?}");
@@ -833,6 +873,21 @@ async fn an_inactive_operator_is_refused_and_stores_nothing() {
     ctx.exec("UPDATE neoraptor.operators SET active = false")
         .await;
     let err = ctx.start(p, "k").await.unwrap_err();
+    assert!(matches!(err, StartError::OperatorNotActive), "{err}");
+    assert_eq!(ctx.footprint().await, (0, 0, 0));
+}
+
+#[tokio::test]
+async fn an_unknown_operator_is_refused_and_stores_nothing() {
+    let ctx = Ctx::new().await;
+    let p = ctx.prepare().await;
+    let request = StartRequest {
+        operator_id: Uuid::now_v7(),
+        ..ctx.request(p, "k")
+    };
+    let err = start_run(&ctx.env.control, &request, SystemTime::now)
+        .await
+        .unwrap_err();
     assert!(matches!(err, StartError::OperatorNotActive), "{err}");
     assert_eq!(ctx.footprint().await, (0, 0, 0));
 }

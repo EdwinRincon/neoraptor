@@ -3,8 +3,8 @@
 mod common;
 
 use common::{
-    Phases, TestEnv, commit_acknowledgement_losing_control_pool, seed_deployment_identity,
-    seed_operator, seed_run, sqlstate, start_env,
+    Phases, TestEnv, commit_acknowledgement_losing_control_pool, hold_lock, overlapping,
+    seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
 };
 use neoraptor_db::events::{AppendError, NewEvent, append_events};
 use uuid::Uuid;
@@ -198,10 +198,14 @@ async fn concurrent_appends_serialize_on_the_run() {
     let (env, op, run) = seeded().await;
     let one = [event(op)];
     let two = [event(op)];
-    let (a, b) = tokio::join!(
+    let hold = hold_lock(&env, 7, Some(run)).await;
+    let (a, b) = overlapping(
+        &env,
+        hold,
         append_events(&env.control, run, 1, &one),
-        append_events(&env.control, run, 1, &two)
-    );
+        append_events(&env.control, run, 1, &two),
+    )
+    .await;
     let loser = match (a, b) {
         (Ok(_), Err(e)) | (Err(e), Ok(_)) => e,
         other => panic!("exactly one append must win, got {other:?}"),
