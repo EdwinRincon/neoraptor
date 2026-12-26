@@ -13,7 +13,7 @@ fmt-check:
 
 # Run cargo clippy with workspace lints
 clippy:
-    cargo clippy --all-targets --all-features -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # Run cargo deny check (skip licenses for now - v0.1 foundation)
 deny-check:
@@ -27,7 +27,7 @@ fmt:
 test:
     cargo test --workspace
 
-# Check that everything compiles
+# Check that the crates compile without their test dependencies
 check:
     cargo check --workspace
 

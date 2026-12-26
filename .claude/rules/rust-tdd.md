@@ -68,7 +68,8 @@ After implementation, run:
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo check --workspace
 cargo test --workspace
 ```
 
