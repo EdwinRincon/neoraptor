@@ -3,9 +3,9 @@
 mod common;
 
 use common::{
-    Phases, TestEnv, commit_acknowledgement_losing_control_pool, hold_lock, insert_limits,
-    overlapping, seed_deployment_identity, seed_operator, seed_run, sqlstate, start_env,
-    until_waiting,
+    Phases, TestEnv, commit_acknowledgement_losing_control_pool, end_unlaunched_attempt, hold_lock,
+    insert_limits, overlapping, seed_deployment_identity, seed_operator, seed_run, sqlstate,
+    start_env, until_waiting,
 };
 use neoraptor::domain::{AdmissionRejection, ApprovalBindingError, AuthorizationDenial};
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
@@ -745,10 +745,11 @@ async fn a_busy_run_can_start_under_a_new_key() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare().await;
     let other = ctx.prepare().await;
-    ctx.start(p, "k1").await.expect("start");
+    let StartResult::Accepted { attempt_id } = ctx.start(p, "k1").await.expect("start") else {
+        panic!("the slot is free");
+    };
     ctx.start(other, "k2").await.expect("busy");
-    ctx.exec("UPDATE neoraptor.deployment_execution_slot SET active_attempt_id = NULL")
-        .await;
+    end_unlaunched_attempt(&ctx.env, p.run_id, attempt_id).await;
     assert_eq!(
         ctx.start(other, "k2").await.expect("same key"),
         StartResult::Busy

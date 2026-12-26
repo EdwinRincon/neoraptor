@@ -6,8 +6,8 @@
 mod common;
 
 use common::{
-    hold_table, overlapping, record_finalization, seed_attempt_chain, seed_deployment_identity,
-    seed_operator, seed_run, sqlstate, start_raw_sql_env,
+    hold_table, overlapping, record_finalization, reserve_claim, seed_attempt_chain,
+    seed_deployment_identity, seed_operator, seed_run, sqlstate, start_raw_sql_env,
 };
 use uuid::Uuid;
 
@@ -21,6 +21,7 @@ async fn only_one_concurrent_claim_occupies_the_execution_slot() {
     let (tenant_id, engagement_id) = seed_deployment_identity(&env).await;
     let run_id = seed_run(&env, operator_id, tenant_id, engagement_id).await;
     let chain = seed_attempt_chain(&env, run_id, operator_id).await;
+    reserve_claim(&env, chain.attempt_id).await;
 
     let claim = |attempt_id: Uuid| {
         let pool = env.control.clone();

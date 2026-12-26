@@ -13,8 +13,9 @@
 
 mod common;
 
-use common::{seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, start_env};
-use uuid::Uuid;
+use common::{
+    reserve_claim, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, start_env,
+};
 
 #[tokio::test]
 async fn an_update_scoped_to_one_attempt_does_not_affect_another() {
@@ -32,17 +33,7 @@ async fn an_update_scoped_to_one_attempt_does_not_affect_another() {
         .attempt_id;
 
     for attempt_id in [attempt_a, attempt_b] {
-        sqlx::query(
-            "INSERT INTO neoraptor.execution_claims \
-             (attempt_id, launch_progress, worker_presence, cancellation_status, \
-              outcome_knowledge, worker_identity, reserved_at, updated_at) \
-             VALUES ($1, 'reserved', 'not_created', 'not_requested', 'not_established', $2, now(), now())",
-        )
-        .bind(attempt_id)
-        .bind(Uuid::now_v7())
-        .execute(&env.control)
-        .await
-        .expect("seed execution_claims row");
+        reserve_claim(&env, attempt_id).await;
     }
 
     let affected = sqlx::query(

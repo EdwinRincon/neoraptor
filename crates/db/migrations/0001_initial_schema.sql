@@ -268,7 +268,13 @@ CREATE TABLE neoraptor.execution_claims (
   observed_worker_started_at  TIMESTAMPTZ,
   reserved_at                 TIMESTAMPTZ NOT NULL,
   claimed_at                  TIMESTAMPTZ,
+  -- The broker looked, and neither a worker nor anything to clean up remains.
+  cleanup_confirmed_at        TIMESTAMPTZ,
   updated_at                  TIMESTAMPTZ NOT NULL,
+  CONSTRAINT execution_claims_cleanup_confirmed CHECK (
+    cleanup_confirmed_at IS NULL
+    OR (broker_instance_id IS NOT NULL AND worker_presence IN ('stopped', 'absent'))
+  ),
   CHECK (
     (outcome_knowledge = 'not_established' AND outcome_reason IS NULL)
     OR (outcome_knowledge = 'not_started' AND outcome_reason IS NOT NULL)
@@ -906,6 +912,157 @@ CREATE TRIGGER policy_revocations_authorization_lock
   BEFORE INSERT ON neoraptor.policy_revocations
   FOR EACH ROW
   EXECUTE FUNCTION neoraptor.lock_run_authorization();
+
+-- Slot release guard (docs/m1-protocol.md#slot-release-guard).
+CREATE FUNCTION neoraptor.require_initial_claim()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  IF (NEW.launch_progress, NEW.worker_presence, NEW.cancellation_status, NEW.outcome_knowledge)
+       IS DISTINCT FROM ('reserved', 'not_created', 'not_requested', 'not_established')
+     OR num_nonnulls(NEW.broker_instance_id, NEW.container_id, NEW.create_start_started_at,
+                     NEW.start_requested_at, NEW.observed_worker_started_at, NEW.claimed_at,
+                     NEW.cleanup_confirmed_at) > 0
+  THEN
+    RAISE EXCEPTION 'claim for attempt % must start reserved', NEW.attempt_id
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER execution_claims_initial_state
+  BEFORE INSERT ON neoraptor.execution_claims
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.require_initial_claim();
+
+-- After cleanup the slot may pass to another attempt, so this one must never launch.
+CREATE FUNCTION neoraptor.reject_cleaned_up_claim_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+BEGIN
+  IF (NEW.attempt_id, NEW.launch_progress, NEW.worker_presence, NEW.broker_instance_id,
+      NEW.cleanup_confirmed_at)
+     IS DISTINCT FROM
+     (OLD.attempt_id, OLD.launch_progress, OLD.worker_presence, OLD.broker_instance_id,
+      OLD.cleanup_confirmed_at)
+  THEN
+    RAISE EXCEPTION 'claim for attempt % is cleaned up and cannot advance', OLD.attempt_id
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER execution_claims_cleaned_up_frozen
+  BEFORE UPDATE ON neoraptor.execution_claims
+  FOR EACH ROW
+  WHEN (OLD.cleanup_confirmed_at IS NOT NULL)
+  EXECUTE FUNCTION neoraptor.reject_cleaned_up_claim_change();
+
+-- Why the slot must stay with `attempt`, or NULL if it can be released. The codes
+-- match ReleaseBlocker in crates/db/src/slot.rs. Whatever is missing counts against
+-- the release.
+CREATE FUNCTION neoraptor.slot_release_blocker(attempt UUID)
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+AS $$
+  SELECT CASE
+    WHEN c.cleanup_confirmed_at IS NULL OR (e.launched AND NOT e.stopped)
+      THEN 'worker_not_confirmed'
+    WHEN NOT e.has_outcome
+      THEN 'outcome_missing'
+    WHEN (e.capture_closed OR (s.settled AND (NOT e.launched OR s.observed))) IS NOT TRUE
+      THEN 'capture_unresolved'
+  END
+  FROM (VALUES (attempt)) AS wanted (id)
+  LEFT JOIN neoraptor.execution_attempts a ON a.id = wanted.id
+  LEFT JOIN neoraptor.execution_claims c ON c.attempt_id = a.id
+  CROSS JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE v.attempt_id = a.id AND v.kind = 'launch_authorized') > 0
+             AS launched,
+           count(*) FILTER (WHERE v.attempt_id = a.id AND v.kind = 'worker_stopped') > 0
+             AS stopped,
+           count(*) FILTER (WHERE v.attempt_id = a.id AND v.kind = 'attempt_outcome_recorded') > 0
+             AS has_outcome,
+           count(*) FILTER (WHERE v.kind = 'capture_closed_unverified') > 0
+             AS capture_closed
+    FROM neoraptor.run_events v
+    WHERE v.run_id = a.run_id
+  ) e
+  CROSS JOIN LATERAL (
+    SELECT (
+             SELECT r.reserved_bytes = 0
+                    AND r.retained_bytes = (
+                      SELECT coalesce(sum(f.retained_bytes), 0)
+                      FROM neoraptor.evidence_artifacts f
+                      WHERE f.run_id = a.run_id AND f.lifecycle = 'finalized')
+             FROM neoraptor.run_capture_accounting r
+             WHERE r.run_id = a.run_id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM neoraptor.evidence_artifacts f
+             WHERE f.run_id = a.run_id AND f.lifecycle = 'staging'
+           ) AS settled,
+           EXISTS (
+             SELECT 1 FROM neoraptor.attempt_observations o
+             WHERE o.run_id = a.run_id AND o.attempt_id = a.id
+           ) AS observed
+  ) s
+$$;
+
+CREATE FUNCTION neoraptor.guard_execution_slot()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+AS $$
+DECLARE
+  blocker TEXT;
+BEGIN
+  IF OLD.state = 'recovery_disabled' AND NEW.state = 'enabled'
+     AND OLD.active_attempt_id IS NOT NULL THEN
+    RAISE EXCEPTION 'the execution slot is enabled only when it is free'
+      USING ERRCODE = '55000';
+  END IF;
+  IF NEW.active_attempt_id IS NOT DISTINCT FROM OLD.active_attempt_id THEN
+    RETURN NEW;
+  END IF;
+
+  IF OLD.active_attempt_id IS NULL THEN
+    IF OLD.state <> 'enabled' OR NEW.state <> 'enabled' OR NOT EXISTS (
+      SELECT 1 FROM neoraptor.execution_claims
+      WHERE attempt_id = NEW.active_attempt_id
+        AND launch_progress = 'reserved' AND cleanup_confirmed_at IS NULL
+    ) THEN
+      RAISE EXCEPTION 'attempt % cannot occupy the execution slot', NEW.active_attempt_id
+        USING ERRCODE = '55000';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.active_attempt_id IS NOT NULL THEN
+    RAISE EXCEPTION 'the execution slot is held by attempt %', OLD.active_attempt_id
+      USING ERRCODE = '55000';
+  END IF;
+  blocker := neoraptor.slot_release_blocker(OLD.active_attempt_id);
+  IF blocker IS NOT NULL THEN
+    RAISE EXCEPTION 'attempt % keeps the execution slot: %', OLD.active_attempt_id, blocker
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER deployment_execution_slot_guard
+  BEFORE UPDATE ON neoraptor.deployment_execution_slot
+  FOR EACH ROW
+  EXECUTE FUNCTION neoraptor.guard_execution_slot();
 
 -- ============================================================
 -- Privileges

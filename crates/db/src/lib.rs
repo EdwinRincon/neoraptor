@@ -14,6 +14,7 @@ pub mod policy;
 pub mod recovery;
 pub mod replay;
 pub mod runs;
+pub mod slot;
 pub mod stop;
 mod transaction;
 

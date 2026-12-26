@@ -4,13 +4,14 @@
 mod common;
 
 use common::{
-    ApprovedRequest, Phases, TestEnv, commit_acknowledgement_losing_control_pool,
-    seed_approved_request, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run,
-    start_env, until_waiting,
+    ApprovedRequest, Phases, TestEnv, commit_acknowledgement_losing_control_pool, confirm_cleanup,
+    next_event, seed_approved_request, seed_attempt_chain, seed_deployment_identity, seed_operator,
+    seed_run, start_env, until_waiting,
 };
 use neoraptor::domain::{AdmissionRejection, RunLifecycle};
 use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
 use neoraptor_db::replay::{LoadRun, LoadRunError, load_run};
+use neoraptor_db::slot::{Released, release_slot};
 use neoraptor_db::stop::{
     AbortError, AbortRun, RevocationReason, RevokeError, RevokePolicy, Stopped, abort_run,
     revoke_policy,
@@ -110,13 +111,6 @@ impl Ctx {
         next_event(pool, run_id, kind, actor, attempt_id, payload).await;
     }
 
-    async fn free_slot(&self) {
-        sqlx::query("UPDATE neoraptor.deployment_execution_slot SET active_attempt_id = NULL")
-            .execute(&self.env.control)
-            .await
-            .expect("free the slot");
-    }
-
     fn revocation(&self, a: Approved) -> RevokePolicy {
         RevokePolicy {
             run_id: a.run_id,
@@ -194,33 +188,6 @@ async fn start(
         idempotency_key: key,
     };
     start_run(pool, &request, SystemTime::now).await
-}
-
-async fn next_event<'e>(
-    executor: impl sqlx::PgExecutor<'e>,
-    run_id: Uuid,
-    kind: &str,
-    actor: &str,
-    attempt_id: Uuid,
-    payload: &str,
-) {
-    sqlx::query(
-        "INSERT INTO neoraptor.run_events \
-         (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, \
-          attempt_id, payload, recorded_at) \
-         SELECT $1, $2, max(event_sequence) + 1, 1, $3::neoraptor.event_kind, \
-                $4::neoraptor.actor_kind, 'test', $5, $6::jsonb, now() \
-         FROM neoraptor.run_events WHERE run_id = $2",
-    )
-    .bind(Uuid::now_v7())
-    .bind(run_id)
-    .bind(kind)
-    .bind(actor)
-    .bind(attempt_id)
-    .bind(payload)
-    .execute(executor)
-    .await
-    .unwrap_or_else(|e| panic!("record {kind}: {e}"));
 }
 
 async fn hold_run_lock(conn: &mut sqlx::PgConnection, class: i32, run_id: Uuid) {
@@ -483,7 +450,9 @@ async fn a_started_run_can_be_aborted_only_after_its_outcome_and_slot_release() 
     let err = ctx.abort(a.run_id).await.unwrap_err();
     assert!(matches!(err, AbortError::SlotHeld), "{err}");
 
-    ctx.free_slot().await;
+    confirm_cleanup(&ctx.env, attempt_id).await;
+    let released = release_slot(&ctx.env.control, attempt_id).await;
+    assert_eq!(released.expect("release"), Released::Now);
     assert_eq!(ctx.abort(a.run_id).await.expect("abort"), Stopped::Now);
     assert_eq!(ctx.lifecycle(a.run_id).await, RunLifecycle::Aborted);
 }

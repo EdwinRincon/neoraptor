@@ -75,13 +75,16 @@ authorization.
 - [Stopping work](../m1-protocol.md#stopping-work): revoking a policy, which also requests
   cancellation of a launch under it, and aborting a run. No broker exists to act on a
   cancellation.
+- The [slot release guard](../m1-protocol.md#slot-release-guard): the database refuses to
+  hand the slot over before the worker is confirmed gone, its outcome recorded, and its
+  capture settled.
 
 **Evidence**, 2026-12-26, cargo 1.95.0, Docker 29.10.2, incremental build with
 sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 317 passed, 0 failed: 76 domain, 240 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 335 passed, 0 failed: 76 domain, 258 against `postgres:18-alpine`, 1 container-free. The database test files were split with `--test` into two commands run at once. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |
@@ -129,11 +132,10 @@ event.
 |---|---|---|
 | Worker-to-ingestion channel: path and authentication ([format decided](../adr/ADR-028-data-formats.md#worker-output)) | Criterion in the [M1 protocol](../m1-protocol.md#design-and-verification-boundary) | Gate B |
 | Claim transitions and fencing | `execution_claims` updates are forward-only, enforced in the database, and every broker write and Docker call carries a monotonic fencing epoch that a superseded broker incarnation cannot use; specified, reviewed, and tested | Gate B |
-| Slot release guard | Clearing `deployment_execution_slot.active_attempt_id`, or leaving `recovery_disabled`, is refused unless the claim records the worker stopped or absent and cleanup established; enforced in the database; specified, reviewed, and tested | Gate B |
 | Scope-model generalization ([ADR-014](../adr/ADR-014-declarative-versioned-policy.md)) | Reviewed destination sets with deny rules and scope distance are specified in versioned policy | M2 |
 | Authorization attestation ([ADR-022](../adr/ADR-022-authorization-attestation.md)) | The signed format, its derivation from policy and principal facts, and its place in the evidence bundle are specified and reviewed | Evidence export |
 
 ## Next eligible task
 
-Review the proposed [slot release guard](../m1-protocol.md#slot-release-guard), the first of
-the [deferred items](#deferred-items) that block Gate B, then build it.
+Design claim transitions and fencing, the next of the [deferred items](#deferred-items)
+that block Gate B.

@@ -5,8 +5,8 @@
 mod common;
 
 use common::{
-    TestEnv, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, start_env,
-    until_waiting,
+    TestEnv, confirm_cleanup, next_event, seed_attempt_chain, seed_deployment_identity,
+    seed_operator, seed_run, start_env, until_waiting,
 };
 use neoraptor::config::{FirewallProfile, FixtureEndpoint, ImageDigest};
 use neoraptor::domain::{CaptureReasonCode, FixtureKey, ResourceLimitsInput};
@@ -22,6 +22,7 @@ use neoraptor_db::evidence::{
 use neoraptor_db::policy::{CreatePolicy, create_policy};
 use neoraptor_db::recovery::{CloseCapture, close_capture, recover_capture};
 use neoraptor_db::runs::{CreateRun, create_run};
+use neoraptor_db::slot::release_slot;
 use neoraptor_db::stop::{AbortRun, RevocationReason, RevokePolicy, abort_run, revoke_policy};
 use sqlx::{Postgres, Transaction};
 use std::fmt::Debug;
@@ -250,6 +251,24 @@ async fn control_commands_take_their_locks_in_order() {
         )
         .await;
 
+    let attempt_id = sqlx::query_scalar("SELECT id FROM neoraptor.execution_attempts")
+        .fetch_one(pool)
+        .await
+        .expect("the started attempt");
+    next_event(
+        &env.broker,
+        run_id,
+        "attempt_outcome_recorded",
+        "broker",
+        attempt_id,
+        r#"{"outcome":"not_started","reason":"cancelled"}"#,
+    )
+    .await;
+    confirm_cleanup(&env, attempt_id).await;
+    subject
+        .takes("release_slot", &[SLOT], || release_slot(pool, attempt_id))
+        .await;
+
     let revocation = RevokePolicy {
         run_id,
         policy_revision_id,
@@ -277,21 +296,7 @@ async fn control_commands_take_their_locks_in_order() {
 
 /// Records the run's next event as the broker.
 async fn broker_event(env: &TestEnv, run_id: Uuid, attempt_id: Uuid, kind: &str) {
-    sqlx::query(
-        "INSERT INTO neoraptor.run_events \
-         (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, \
-          attempt_id, payload, recorded_at) \
-         SELECT $1, $2, max(event_sequence) + 1, 1, $3::neoraptor.event_kind, 'broker', \
-                'test', $4, '{}'::jsonb, now() \
-         FROM neoraptor.run_events WHERE run_id = $2",
-    )
-    .bind(Uuid::now_v7())
-    .bind(run_id)
-    .bind(kind)
-    .bind(attempt_id)
-    .execute(&env.broker)
-    .await
-    .expect("record a broker event");
+    next_event(&env.broker, run_id, kind, "broker", attempt_id, "{}").await;
 }
 
 #[tokio::test]

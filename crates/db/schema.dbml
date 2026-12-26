@@ -341,9 +341,10 @@ Table execution_claims {
   observed_worker_started_at timestamptz
   reserved_at             timestamptz [not null]
   claimed_at              timestamptz
+  cleanup_confirmed_at    timestamptz
   updated_at              timestamptz [not null]
 
-  Note: "Mutable live coordination state, not replay-derived authority. The broker owner is null while reserved and assigned once at claim. Keep launch progress, cancellation, worker presence, and outcome mirror separate; worker stop may coexist with unknown outcome. outcome_knowledge and outcome_reason are a non-authoritative mirror of accepted attempt_outcome_recorded events: not_established has no reason; not_started requires exactly one of denied, cancelled, launch_failed; completed, interrupted, and unknown have no reason. Never infer outcome from observation availability/completeness. Only the owning broker incarnation advances a live claim. Persist worker identity before creation. Exact container ownership requires verified stored identity/labels and container ID; a name prefix alone is insufficient. Wall-clock timestamps are reporting data, not enforcement timers."
+  Note: "Mutable live coordination state, not replay-derived authority. The broker owner is null while reserved and assigned once at claim. Keep launch progress, cancellation, worker presence, and outcome mirror separate; worker stop may coexist with unknown outcome. outcome_knowledge and outcome_reason are a non-authoritative mirror of accepted attempt_outcome_recorded events: not_established has no reason; not_started requires exactly one of denied, cancelled, launch_failed; completed, interrupted, and unknown have no reason. Never infer outcome from observation availability/completeness. Only the owning broker incarnation advances a live claim. cleanup_confirmed_at requires an owning broker and a stopped or absent worker, and freezes launch progress, presence, and owner. Persist worker identity before creation. Exact container ownership requires verified stored identity/labels and container ID; a name prefix alone is insufficient. Wall-clock timestamps are reporting data, not enforcement timers."
 }
 
 Table deployment_execution_slot {
@@ -352,7 +353,7 @@ Table deployment_execution_slot {
   active_attempt_id   uuid [unique, ref: > execution_attempts.id]
   updated_at          timestamptz [not null]
 
-  Note: "Live coordination state, not an accepted event; replay and projection rebuild cannot acquire or release it. Domain ExecutionSlotState mapping: Free = enabled with null active_attempt_id; Occupied = enabled with non-null active_attempt_id; RecoveryDisabled = recovery_disabled regardless of active_attempt_id. Exactly one row with slot_id=1 is required: enforce the singleton concretely with CHECK (slot_id = 1) in addition to the primary key, with the one row seeded by migration, not application code. Enforce atomic row locking, enabled/recovery-disabled rules, and release only after confirmed worker stop and required cleanup in the migration/transaction implementation."
+  Note: "Live coordination state, not an accepted event; replay and projection rebuild cannot acquire or release it. Domain ExecutionSlotState mapping: Free = enabled with null active_attempt_id; Occupied = enabled with non-null active_attempt_id; RecoveryDisabled = recovery_disabled regardless of active_attempt_id. Exactly one row with slot_id=1 is required: enforce the singleton concretely with CHECK (slot_id = 1) in addition to the primary key, with the one row seeded by migration, not application code. A trigger refuses unsafe changes: docs/m1-protocol.md#slot-release-guard."
 }
 
 Table run_events {

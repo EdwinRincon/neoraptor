@@ -704,11 +704,13 @@ not another runtime call.
 
 #### Slot release guard
 
-**Proposed.** The database, not only the command, refuses an unsafe change to the slot:
+**Implemented** as `release_slot` in `crates/db/src/slot.rs` and triggers in the migration.
+No broker exists yet to confirm a cleanup. The database, not only the command, refuses an
+unsafe change to the slot:
 
 | Change | Allowed |
 |---|---|
-| Occupy | The slot is free and enabled, and the attempt's claim is still `reserved` |
+| Occupy | The slot is free and enabled, and the attempt's claim is still `reserved` and not cleaned up |
 | Release | The three conditions below hold; also while `recovery_disabled` |
 | Replace one attempt with another | Never |
 | Set `recovery_disabled` | Always |
@@ -722,7 +724,7 @@ Release requires:
 3. **Capture settled.** The run's capture is closed, or nothing is reserved or staging,
    the counters match the finalized artifacts, and a launched attempt has an observation.
 
-The broker confirms cleanup in a new claim column, `cleanup_confirmed_at`, which requires
+The broker confirms cleanup in the claim column `cleanup_confirmed_at`, which requires
 an owning broker and a worker that is `stopped` or `absent`. The initial `not_created` is
 not enough: the broker must look first. Once set, launch progress, worker presence, and
 owner cannot change, so a released attempt can never launch. A claim can only be created

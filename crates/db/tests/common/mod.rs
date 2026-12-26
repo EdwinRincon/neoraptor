@@ -597,6 +597,99 @@ pub async fn record_finalization(
     .map(|_| ())
 }
 
+/// Records the run's next event.
+pub async fn next_event<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    run_id: Uuid,
+    kind: &str,
+    actor: &str,
+    attempt_id: Uuid,
+    payload: &str,
+) {
+    sqlx::query(
+        "INSERT INTO neoraptor.run_events \
+         (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, \
+          attempt_id, payload, recorded_at) \
+         SELECT $1, $2, max(event_sequence) + 1, 1, $3::neoraptor.event_kind, \
+                $4::neoraptor.actor_kind, 'test', $5, $6::jsonb, now() \
+         FROM neoraptor.run_events WHERE run_id = $2",
+    )
+    .bind(Uuid::now_v7())
+    .bind(run_id)
+    .bind(kind)
+    .bind(actor)
+    .bind(attempt_id)
+    .bind(payload)
+    .execute(executor)
+    .await
+    .unwrap_or_else(|e| panic!("record {kind}: {e}"));
+}
+
+/// The claim that admission creates with an attempt.
+pub async fn reserve_claim(env: &TestEnv, attempt_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO neoraptor.execution_claims \
+         (attempt_id, launch_progress, worker_presence, cancellation_status, \
+          outcome_knowledge, worker_identity, reserved_at, updated_at) \
+         VALUES ($1, 'reserved', 'not_created', 'not_requested', 'not_established', $2, now(), now())",
+    )
+    .bind(attempt_id)
+    .bind(Uuid::now_v7())
+    .execute(&env.control)
+    .await
+    .expect("reserve a claim");
+}
+
+/// The broker finds no worker for the attempt, and nothing left to clean up.
+pub async fn confirm_cleanup(env: &TestEnv, attempt_id: Uuid) {
+    let broker_id = seed_broker(env).await;
+    let confirmed = sqlx::query(
+        "UPDATE neoraptor.execution_claims \
+         SET broker_instance_id = $2, worker_presence = 'absent', cleanup_confirmed_at = now(), \
+             updated_at = now() \
+         WHERE attempt_id = $1",
+    )
+    .bind(attempt_id)
+    .bind(broker_id)
+    .execute(&env.broker)
+    .await
+    .expect("confirm cleanup");
+    assert_eq!(confirmed.rows_affected(), 1);
+}
+
+pub async fn seed_broker(env: &TestEnv) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO neoraptor.broker_instances (id, deployment_id, host_identity, started_at) \
+         VALUES ($1, $2, 'test', now())",
+    )
+    .bind(id)
+    .bind(Uuid::now_v7())
+    .execute(&env.broker)
+    .await
+    .expect("seed a broker instance");
+    id
+}
+
+/// Ends an attempt that never launched, and releases its slot.
+pub async fn end_unlaunched_attempt(env: &TestEnv, run_id: Uuid, attempt_id: Uuid) {
+    next_event(
+        &env.broker,
+        run_id,
+        "attempt_outcome_recorded",
+        "broker",
+        attempt_id,
+        r#"{"outcome":"not_started","reason":"cancelled"}"#,
+    )
+    .await;
+    confirm_cleanup(env, attempt_id).await;
+    let released = neoraptor_db::slot::release_slot(&env.control, attempt_id).await;
+    assert_eq!(
+        released.expect("release"),
+        neoraptor_db::slot::Released::Now
+    );
+}
+
 fn rand_revision() -> i32 {
     (Uuid::now_v7().as_u128() % 1_000_000_000) as i32
 }

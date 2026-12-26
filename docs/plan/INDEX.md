@@ -22,7 +22,7 @@ Milestone gates and the design decisions tied to them, in dependency order. Evid
 | 2 | M1 Gate A | Per-service database roles | Implemented and tested — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
 | 3 | M1 Gate A | ADR-010 pure-domain capture accounting | Implemented and tested — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
 | 4 | M1 Gate A | Persistence and migrations | Implemented and tested — see [STATUS.md](STATUS.md#implemented-and-verified) | — |
-| 5 | M1 Gate B | Slot release guard, claim fencing, and worker-to-ingestion channel (designs) | Open — see [deferred items](STATUS.md#deferred-items) | — |
+| 5 | M1 Gate B | Slot release guard; claim fencing and worker-to-ingestion channel (designs) | Guard implemented and tested; the rest open — see [deferred items](STATUS.md#deferred-items) | — |
 | 6 | M1 Gate B | Broker and network enforcement | Not started | Item 5 reviewed; separate authorization |
 | 7 | M1 Gate C | Controlled fixture execution | Blocked | Gate B complete |
 | 8 | M1 Gate D | Full M1 acceptance, including frontend | Blocked | Gate C complete |
