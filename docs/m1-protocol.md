@@ -700,7 +700,39 @@ not another runtime call.
 | Stop confirmation | Cancellation or launch failure, worker may exist; owning broker | Record stopped/absent only from trusted inspection evidence; append stop fact | Returns recorded state; never restarts | May coexist with an unknown outcome; uncertain presence keeps the slot |
 | Artifact/result finalization | Staging exists, or no response arrived; outcome recorded independently; control-plane ingestion (worker data untrusted) | Atomically finalize metadata/chunks, update accounting, record observation and event linkage; unavailable creates no artifact | The same artifact ID and completeness return the committed result; a different completeness conflicts; finalized content immutable | Interrupted transaction leaves staging for verification, never exposed as final; reconciliation appends facts without editing finalized evidence |
 | Reconciliation | Prior broker absent, state inspected, slot occupied or `recovery_disabled`; new broker with host lock plus attributed operator/control-plane action (an operator is attributed when `actor_operator_id` is set; the `run_events_execution_reconciliation` constraint enforces it) | Append an `execution_reconciliation_recorded` event and independently established facts; preserve old events and artifacts | Same evidence reference returns the existing result; changed evidence conflicts | Ambiguous ownership or cleanup keeps dispatch disabled; no fresh launch from a historical attempt |
-| Slot release | Stop/absence and cleanup established, reservation resolved, attempt state consistent; broker reports, coordinator commits | Clear the active attempt on the slot row and update live claim state (no event); outcome may remain unknown | Free slot is a no-op; mismatched attempt rejected | Failure leaves the slot held; unknown outcome never frees a slot while the worker may run |
+| Slot release | Stop/absence and cleanup established, reservation resolved, attempt state consistent; broker reports, coordinator commits | Clear the active attempt on the slot row (no event); outcome may remain unknown | An attempt that was already released is a no-op; an unknown attempt is rejected | Failure leaves the slot held; unknown outcome never frees a slot while the worker may run |
+
+#### Slot release guard
+
+**Proposed.** The database, not only the command, refuses an unsafe change to the slot:
+
+| Change | Allowed |
+|---|---|
+| Occupy | The slot is free and enabled, and the attempt's claim is still `reserved` |
+| Release | The three conditions below hold; also while `recovery_disabled` |
+| Replace one attempt with another | Never |
+| Set `recovery_disabled` | Always |
+| Leave `recovery_disabled` | Only when the slot is free |
+
+Release requires:
+
+1. **Worker gone.** The broker confirmed cleanup, and a launched attempt has a
+   `worker_stopped` event.
+2. **Outcome recorded.** An `attempt_outcome_recorded` event exists; `unknown` is enough.
+3. **Capture settled.** The run's capture is closed, or nothing is reserved or staging,
+   the counters match the finalized artifacts, and a launched attempt has an observation.
+
+The broker confirms cleanup in a new claim column, `cleanup_confirmed_at`, which requires
+an owning broker and a worker that is `stopped` or `absent`. The initial `not_created` is
+not enough: the broker must look first. Once set, launch progress, worker presence, and
+owner cannot change, so a released attempt can never launch. A claim can only be created
+in its initial state.
+
+The rule applies to each slot, so it does not change when there are more. One SQL function
+returns the blocking reason to both the trigger and the `release_slot` command. Under
+normal commands no condition can become false again, so an outdated read can only refuse
+too early. Proving that the host has no stray container before dispatch is enabled again
+belongs to claim fencing.
 
 ## Artifact staging and bounded storage
 

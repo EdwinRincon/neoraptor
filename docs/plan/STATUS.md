@@ -135,5 +135,5 @@ event.
 
 ## Next eligible task
 
-Design the slot release guard, the first of the [deferred items](#deferred-items)
-that block Gate B.
+Review the proposed [slot release guard](../m1-protocol.md#slot-release-guard), the first of
+the [deferred items](#deferred-items) that block Gate B, then build it.
