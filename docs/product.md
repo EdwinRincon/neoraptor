@@ -4,7 +4,7 @@
 
 ## Strategy
 
-**Vision:** become a trusted platform for AI-assisted offensive security, covering web and API, source code, networks, Active Directory, containers, and cloud, and growing toward enterprise-scale continuous assessment. Web and API come first because the first user needs them and the other surfaces reuse what they build. The proposed order and shared design are in [ADR-035](adr/ADR-035-attack-surface-coverage.md).
+**Vision:** become a trusted platform for AI-assisted offensive security, covering web and API, source code, networks, Active Directory, containers, and cloud, and growing toward enterprise-scale continuous assessment. Web and API come first because the first user needs them and the other surfaces reuse what they build. The order and shared design are in [ADR-035](adr/ADR-035-attack-surface-coverage.md).
 
 **Basis of competition (hypothesis):** NEORAPTOR leads with governance: scope enforced in code outside the model, and verifiable proof of what was authorized and done. Buyers choose it for that trust.
 
@@ -30,7 +30,7 @@ current capability; the state of each is in the [decision map](adr/README.md).
 | Commitment | What it means | Rules |
 |---|---|---|
 | Scope is enforced outside the AI | All target traffic leaves through one gateway. It is closed by default and checks scope on every request. | [ADR-030](adr/ADR-030-egress-gateway.md) |
-| Agents get no shell | An agent can only submit structured requests from a reviewed catalog. It cannot approve, change policy, or see a credential. | [ADR-020](adr/ADR-020-untrusted-pluggable-agent-runtime.md) |
+| Agents get no open shell | An agent submits structured requests from a reviewed catalog. Code it writes runs only in a sealed sandbox behind the gateway. It cannot approve, change policy, or see a credential. | [ADR-020](adr/ADR-020-untrusted-pluggable-agent-runtime.md) |
 | No service holds every key | Separate services, each with its own database role. Only the broker can reach Docker. | [M1 protocol](m1-protocol.md#per-service-database-roles-and-table-privileges) |
 | A company rule cannot be loosened | Company, engagement, and run rules combine, and a lower layer can only be stricter. | [ADR-014](adr/ADR-014-declarative-versioned-policy.md#policy-layers) |
 | More agents never means more traffic | All agents share one request budget per target. | [ADR-030](adr/ADR-030-egress-gateway.md#request-budgets) |
@@ -90,6 +90,7 @@ separate authorization, and security/reliability review, include:
 - web/API and business-logic assessment, with source code review;
 - network services, Active Directory, and pivoting;
 - containers, Kubernetes, identity, and cloud assessment;
+- [optional capabilities](adr/ADR-035-attack-surface-coverage.md#optional-capabilities) that need equipment or a specialist, such as Wi-Fi, mobile, and industrial systems;
 - network topology, routing, segmentation, and management-plane validation;
 - evidence-backed cross-layer investigation;
 - [reporting](adr/ADR-026-assessment-report.md), remediation, and retest;

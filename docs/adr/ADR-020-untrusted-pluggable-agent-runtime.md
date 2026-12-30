@@ -53,11 +53,9 @@ Only code raises a level. Observed text is still target data, never an instructi
 
 Agents reach a model only through the [model gateway](ADR-032-ai-model-access.md).
 
-**No shell.** An agent picks actions from the reviewed catalog. Running code that an
-agent wrote is a later capability with its own high risk tier; the
-[egress gateway](ADR-030-egress-gateway.md) would then hold the scope, not a review of
-the code. [ADR-036](ADR-036-assessment-engine.md#4-workbench-agents-may-write-code)
-proposes it for M3.
+**No shell outside the workbench.** An agent picks actions from the reviewed catalog, or
+runs its own code in the [workbench](ADR-036-assessment-engine.md#4-workbench-agents-may-write-code),
+where the [egress gateway](ADR-030-egress-gateway.md) controls what the code can do.
 
 ## Consequences
 

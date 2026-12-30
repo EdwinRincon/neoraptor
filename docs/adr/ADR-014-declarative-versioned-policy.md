@@ -39,7 +39,8 @@ The rules are a short, fixed list, so data is enough:
 | Testing hours | 22:00 to 06:00 in the target's time zone |
 | Approvers needed per risk tier | two different people for the highest tier |
 
-An exclusion always beats an allowance. A destination or rule that nothing matches is
+Every destination has a [kind](ADR-035-attack-surface-coverage.md#destinations), such as a
+domain name or a cloud account. An exclusion always beats an allowance. A destination or rule that nothing matches is
 denied. An unknown rule makes the whole policy invalid.
 
 ### Policy layers

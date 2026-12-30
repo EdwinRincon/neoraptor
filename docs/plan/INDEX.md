@@ -7,7 +7,8 @@
 Milestones are sequential unless a later decision records a justified dependency change:
 
 ```text
-M0 -> M1 -> M2 -> M3 -> M4 -> M5 -> Later capabilities
+M0 -> M1 -> M2 -> P1 -> M3 -> S1 -> M4 -> S2 -> S3 -> S4 -> optional capabilities
+                                    M4 -> M5
 ```
 
 Finishing a design milestone does not mean its implementation or safeguards are ready. Keep design readiness, domain/storage implementation readiness, broker/network implementation readiness, controlled fixture execution readiness, and full acceptance as separate gates. Passing one gate does not grant permissions at another. No milestone grants permissions beyond its explicit scope below. Do not autonomously skip gates or start the next milestone.
@@ -35,16 +36,36 @@ Milestone gates and the design decisions tied to them, in dependency order. Evid
 | 15 | M3 | Governed AI planning; assisted work at every level | Entry gated on M2 exit | Item 14; items 10, 11 |
 | 16 | M4 | Authorized non-lab pilots, including the author's bug-bounty research at the auto level | Entry gated on M3 exit | Item 15 |
 | 17 | M5 | Continuous assessment and integrations | Entry gated on M4 exit | Item 16 |
-| 18 | [ADR-025](../adr/ADR-025-run-learning-and-data-retention.md) | Learning from reviewed runs; aliases; retention | Decided; not started | Aliases, verdicts, and lessons: part of M2. Sealed labs: M2 exit. Retention: before M4 |
+| 18 | [ADR-025](../adr/ADR-025-run-learning-and-data-retention.md) | Learning from reviewed runs; aliases; retention | Decided; not started | Aliases, verdicts, and lessons: part of M2. Sealed labs: M2 exit. Retention: before P1 |
 | 19 | [ADR-026](../adr/ADR-026-assessment-report.md) | Assessment report | Decided; not started | Part of M2 |
 | 20 | [ADR-027](../adr/ADR-027-live-run-visualization.md) | Live run view: run flow, attack path, asset map | Decided; not started | Item 8; part of M2 |
 | 21 | [ADR-030](../adr/ADR-030-egress-gateway.md) | Egress gateway: scope checked on every request | Decided; not started | Item 9; before any M2 target beyond the fixture |
 | 22 | [ADR-029](../adr/ADR-029-finding-validation.md) | Finding validation | Decided; not started | Item 21; part of M2 |
 | 23 | [ADR-018](../adr/ADR-018-principal-model.md#signed-approvals) | Approvals signed by the operator, verified by the broker | Decided; not started | Item 6; before M4 |
-| 24 | [ADR-035](../adr/ADR-035-attack-surface-coverage.md) | Surfaces beyond web/API, in four tracks | Proposed | Destination kinds: with item 9. Tracks: M2 exit |
-| 25 | [ADR-036](../adr/ADR-036-assessment-engine.md) | Assessment engine: attack graph, scheduler, workbench | Proposed | Graph: part of M2. The rest: M3 |
+| 24 | [ADR-035](../adr/ADR-035-attack-surface-coverage.md) | Surfaces beyond web/API, in four tracks, then optional capabilities | Decided; not started | Destination kinds: with item 9. Tracks: M3 exit |
+| 25 | [ADR-036](../adr/ADR-036-assessment-engine.md) | Assessment engine: attack graph, scheduler, workbench | Decided; not started | Graph: part of M2. The rest: M3 |
 
 Items 1–8 follow the milestone gates below. Items 9–13 and 18–25 are sequenced by dependency; none of them authorizes skipping a gate.
+
+### Build order
+
+**One complete path first, then more of everything.** Every part is tried early on one
+real case, so a design mistake is found while it is cheap to fix.
+
+| Step | Work | Why here |
+|---|---|---|
+| 1 | M1 Gates B, C, and D | Everything later runs through the broker |
+| 2 | Baseline: a plain AI agent on our own isolated labs, kept outside the product. After Gate C; can overlap Gate D | Gives the number the engine must beat, and shows which actions the catalog needs first |
+| 3 | M2: policy with destination kinds and risk tiers | Adding them later would change the meaning of stored policies |
+| 4 | M2: egress gateway and credential custody | Every check depends on both |
+| 5 | M2: one flaw type, broken access control, from discovery to report | First full proof of the product, on a flaw that matters for bug bounty |
+| 6 | M2: attack graph, more flaw types, lessons, live view | Widens what step 5 proved |
+| 7 | P1: the author's manual work on real programs | Real feedback before any AI depends on the design |
+| 8 | M3: scheduler, then workbench, then parallel agents | Each is measured against step 2 before the next starts |
+| 9 | S1, then M4 pilots | Source code helps web findings, and needs no new network access |
+| 10 | S2, S3, S4, then optional capabilities | Each plugs into a measured engine |
+
+M5 starts after M4 and can overlap step 10.
 
 **Read before starting.** These decisions bind the work in each milestone:
 
@@ -55,8 +76,10 @@ Items 1–8 follow the milestone gates below. Items 9–13 and 18–25 are seque
 | M1 Gate A | ADR-001, 002, 003, 005, 008 to 012, 018, 023, 024, 028 |
 | M1 Gates B and C | ADR-003, 004, 005, 006, 010, 013, 028 |
 | M1 Gate D | ADR-019, and the [frontend contract](../frontend.md) |
-| M2 | ADR-002 (risk tier), 014, 016, 021, 025, 026, 027, 029, 030, 033 (discovery) |
-| M3 | ADR-016, 020, 021, 025, 029, 030, 032 |
+| M2 | ADR-002 (risk tier), 014, 016, 021, 025, 026, 027, 029, 030, 033 (discovery), 035 (destinations), 036 (attack graph) |
+| P1 | ADR-016, 021, 025 (retention), 030, 033 |
+| M3 | ADR-016, 020, 021, 025, 029, 030, 032, 036 |
+| S1 to S4, optional capabilities | ADR-035, 036, and those of M3 |
 | M4 | ADR-016, 017, 018, 021, 022, 025, 030, 032, 033, 034 |
 
 ## Proposed 90-day plan
@@ -158,19 +181,35 @@ D. **Full M1 acceptance**
 **Exclusions**
 - No unreviewed public targets, autonomous scope expansion, or production pilot permissions.
 
-## M3 — Governed AI planning over supported actions
+## P1 — Personal manual work on real programs
 
-**Purpose:** Use AI to propose plans over an already supported and controlled action catalog.
-
-**Proposed change:** [ADR-036](../adr/ADR-036-assessment-engine.md) adds agent-written code in a sandbox and attack paths. Until it is approved, the exclusions below apply.
+**Purpose:** Let the author use the product on real bug-bounty programs, by hand and without AI.
 
 **Entry criteria**
-- M2 exits; action schemas, policy enforcement points, and human approval requirements are stable and reviewed.
+- M2 exits.
+- The program's rules are imported and approved, permission is recorded ([ADR-033](../adr/ADR-033-engagement-setup.md)), and data is deleted on schedule ([ADR-025](../adr/ADR-025-run-learning-and-data-retention.md)).
+- The stop control and the refusal of out-of-scope requests are tested on a lab.
+- The author authorizes each program separately.
+
+**Exit criteria and evidence**
+- One program tested with no request out of scope, and a report a person could submit.
+- What slowed the work down is recorded and used to order M3.
+
+**Exclusions**
+- No AI, no automated checks, and no customer targets.
+
+## M3 — Governed AI planning over supported actions
+
+**Purpose:** Build the [assessment engine](../adr/ADR-036-assessment-engine.md): AI proposes, code schedules, limits, and proves.
+
+**Entry criteria**
+- P1 exits, and the plain-agent baseline is recorded; action schemas, policy enforcement points, and human approval requirements are stable and reviewed.
 
 **Exit criteria**
 - AI plans remain proposals and cannot grant authorization, change policy, redefine destinations, or bypass execution-time checks.
 - A bounded, result-driven lab loop selects a next proposal based on recorded and validated outcomes, using explicit step-count, elapsed-time, cost, and supported-capability budgets.
 - Several agents work in parallel within one shared request budget, and a claim from one agent never supports a finding ([ADR-020](../adr/ADR-020-untrusted-pluggable-agent-runtime.md)).
+- The engine beats the plain-agent baseline on sealed labs, and each part passes [its comparison](../adr/ADR-036-assessment-engine.md#proof-that-it-is-worth-its-complexity).
 - Plan rationale, selected supported actions, policy decisions, and results are operator-visible and reviewable.
 - Evaluation covers policy-violating proposals, untrusted target/tool content, unsupported actions, and plan quality; failures fail closed.
 
@@ -178,7 +217,7 @@ D. **Full M1 acceptance**
 - Recorded evaluation results, security review of authority boundaries, and operator review of representative plans and evidence links.
 
 **Exclusions**
-- No self-authorizing execution, arbitrary tool generation, unbounded adaptive loops, autonomous escalation, or multi-agent attack chaining. Agent count is not a success criterion.
+- No self-authorizing execution, agent-written code outside the workbench, unbounded loops, or widening of scope or risk tier by an agent. Agent count is not a success criterion.
 
 ## M4 — Authorized non-lab pilots
 
@@ -221,18 +260,19 @@ D. **Full M1 acceptance**
 **Exclusions**
 - No unbounded continuous execution or automatic permission renewal.
 
-## Later — Additional attack surfaces and advanced coordination
+## S1 to S4 and optional capabilities — More attack surfaces
 
-**Proposed change:** [ADR-035](../adr/ADR-035-attack-surface-coverage.md#surfaces-and-order) starts these surfaces after M2, on owned labs, instead of after M5. Until it is approved, the entry criteria below apply.
+**Purpose:** Add the surfaces and capabilities of [ADR-035](../adr/ADR-035-attack-surface-coverage.md) to the same core.
 
 **Entry criteria**
-- M5 evidence or validated customer demand justifies a specific additional capability.
-- The capability receives a separate threat model, authorization model, implementation plan, and security/reliability acceptance gates.
+- M3 exits, and S3 also needs S2.
+- The surface has its own threat model, policy rules, validators, labs, and acceptance tests, reviewed before code.
 
 **Exit criteria and evidence**
-- Defined per capability; require demonstrated demand and successful capability-specific verification before adoption.
+- Its checks solve sealed labs that were not used to build them, with no request out of scope.
+- Real targets additionally pass the M4 gate for that surface.
 
 **Exclusions**
-- No capability is enabled merely because it appears in the long-term vision.
+- No capability is enabled for an engagement that does not allow it.
 
 The technical contracts are listed in the [README](../../README.md#documentation).

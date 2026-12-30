@@ -1,6 +1,6 @@
 # ADR-036: Assessment Engine
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
@@ -97,8 +97,7 @@ Baseline checks run first. After that, each open hypothesis has a score:
 
 ### 4. Workbench: agents may write code
 
-An agent can write and run its own code in a disposable container. This replaces the
-"later capability" in ADR-020.
+An agent can write and run its own code in a disposable container.
 
 **We control the effect, not the text of the code.** Reviewing a command or script,
 by a person or by another model, can be fooled. The gateway sees what is really sent.
@@ -106,7 +105,8 @@ by a person or by another model, can be fooled. The gateway sees what is really 
 - The only exit is the [egress gateway](ADR-030-egress-gateway.md), with the same scope,
   budgets, and records as any action.
 - It holds no credential, no database access, and no route to our own services. It
-  cannot download packages; the image has the libraries.
+  cannot download packages; the image has the libraries, and a company can add its own
+  reviewed image.
 - The gateway gives each operation a risk tier from what it does: read, change, or use a
   credential. An operation it cannot classify counts as a change.
 - Outside our own labs it uses only the
@@ -136,13 +136,7 @@ by a person or by another model, can be fooled. The gateway sees what is really 
 | Honest coverage | What was proven, disproven, blocked, and never tested |
 | Fast retest | After a fix, only the affected paths run again |
 
-### When it is built
-
-| Milestone | Part |
-|---|---|
-| M2 | Attack graph; actions with conditions and effects; coverage output |
-| M3 | Scheduler score, workbench, parallel agents |
-| S3 | Paths across several systems ([ADR-035](ADR-035-attack-surface-coverage.md)) |
+The [build order](../plan/INDEX.md#build-order) says when each part is built.
 
 ### Proof that it is worth its complexity
 
@@ -175,8 +169,6 @@ engine does not beat the plain agent, the design has failed and is reviewed.
 ## Consequences
 
 - M1 does not change.
-- On approval, ADR-020's "No shell" rule becomes "no shell outside the workbench", and
-  M3 no longer excludes agent-written code or attack chaining.
 - Each action needs its conditions and effects written and tested. This is the main cost.
 - A read can still change a badly built target. A risk tier lowers that risk; it does not
   remove it.

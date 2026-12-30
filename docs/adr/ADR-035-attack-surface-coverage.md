@@ -1,21 +1,19 @@
 # ADR-035: Attack Surface Coverage
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
 The product is an offensive-security platform, and web/API is its first surface, not
 its limit. The authorization, recovery, and evidence core does not depend on a
-protocol. Four other parts do:
+protocol. Three other parts do:
 
 - the [egress gateway](ADR-030-egress-gateway.md#limits) passes only HTTP, HTTPS, and
   WebSocket;
 - [policy](ADR-014-declarative-versioned-policy.md) names destinations only by domain
   or address;
 - [validators](ADR-029-finding-validation.md#proof-required-per-class) prove mostly web
-  flaws;
-- the [roadmap](../plan/INDEX.md#later--additional-attack-surfaces-and-advanced-coordination)
-  leaves every other surface until after M5.
+  flaws.
 
 ## Decision
 
@@ -28,14 +26,15 @@ execute, or record work.
 | Track | Surface | Starts after | Why there |
 |---|---|---|---|
 | M2 | Web and API | M1 | Serves the first user, and builds the gateway, validators, and labs that the others reuse |
-| S1 | Source code review, combined with web tests | M2 | Sends nothing new to a target, so it needs no new gateway check |
-| S2 | Network services, passwords, privilege escalation on a host | M2 | First use of connections other than HTTP |
+| S1 | Source code review, combined with web tests | M3 | Sends nothing new to a target, so it needs no new gateway check |
+| S2 | Network services, passwords, privilege escalation on a host | M3 | First use of connections other than HTTP |
 | S3 | Active Directory and pivoting | S2 | Needs the connections, credentials, and cleanup of S2 |
-| S4 | Containers, Kubernetes, and cloud accounts | M2 | Their APIs use HTTPS, so the gateway mostly fits; the scope format does not |
+| S4 | Containers, Kubernetes, and cloud accounts | M3 | Their APIs use HTTPS, so the gateway mostly fits; the scope format does not |
 
-S1, S2, and S4 do not depend on each other. Each track has its own threat model and
-gate, and runs only on owned labs until M4 allows real targets. AI planning (M3) works
-over whatever the catalog contains, so it is not repeated per track.
+S1, S2, and S4 do not depend on each other, so customer demand can change their order.
+They follow M3 because the [engine](ADR-036-assessment-engine.md) is built and measured
+once, on web, and every later surface plugs into it. Each track has its own threat model
+and gate, and runs only on owned labs until it passes the M4 pilot gate.
 
 ### Destinations
 
@@ -111,16 +110,36 @@ Each class still needs a [validator](ADR-029-finding-validation.md):
 Changes on a target use the existing [cleanup record](ADR-029-finding-validation.md#cleaning-up),
 which also covers accounts, tickets, services, files, and routes.
 
-### Not covered
+### Optional capabilities
 
-| Excluded | Reason | Instead |
+**Nothing is left out because it needs equipment, a licence, or a specialist.** Each runner
+declares what it has: a radio adapter, a phone, a GPU, a licensed tool. A check states
+what it needs. If the runner lacks it, the report says "not tested: needs a radio
+adapter", and the rest of the assessment continues. Equipment never grants permission;
+the engagement must also allow the capability.
+
+These come after S1 to S4, in the order customers ask for them:
+
+| Capability | Needs | Rule that makes it safe |
 |---|---|---|
-| Evading antivirus or detection tools | Conflicts with [identifiable traffic](ADR-030-egress-gateway.md#identifiable-traffic) | Report which steps the defenders detected |
-| Developing new memory-corruption exploits | Research that cannot be reviewed before it runs | Reviewed checks for known flaws |
-| Denial of service, and persistence after the test | Harm without better evidence | — |
-| Wi-Fi | Needs radio hardware on site | — |
+| Wi-Fi, Bluetooth, and other radio | A runner on site with an adapter | Scope lists device identifiers, because a network name can be copied. Radio skips the egress gateway, so the runner has its own transmit check, and drops captured traffic of others before storing it |
+| Mobile apps | A device or an emulator | App traffic uses the egress gateway |
+| Industrial and embedded devices | A runner on site | A replica first; the real device only in an agreed maintenance window |
+| New flaws in programs and firmware | A copy of the program, and the [workbench](ADR-036-assessment-engine.md#4-workbench-agents-may-write-code) | Research runs on our copy. A new exploit is reviewed before it reaches a target |
+| Phishing and other tests of people | A list of participants and an approved text | A submitted password is never stored, only that it was submitted |
+| Detection exercise | A named contact who knows about the test | Defenders are not told in advance. The report compares each step with what they noticed |
+| Load and resilience | An agreed ceiling, and consent of the owner and host | Rises in steps, and stops at the ceiling or when the contact says so |
+| Persistence | Permission in the engagement | Proven inside the test window; it expires by itself and is in the cleanup record |
 
-Our own hosts, Docker, and database are never a destination, whatever the policy says.
+### Safety limits
+
+These do not depend on equipment or priority, so no engagement can turn them off:
+
+- Nothing outside the scope, and never our own hosts, Docker, or database.
+- Traffic is never [disguised](ADR-030-egress-gateway.md#identifiable-traffic), and the
+  named contact can always identify it. We do not build tools to defeat security products.
+- No load without a ceiling.
+- Nothing stays on a target after the test without being reported.
 
 ### Measuring coverage
 
@@ -137,6 +156,7 @@ number is labs solved, with the failures, not a list of tools.
 - An operation that needs a credential is refused at the connection level.
 - Agents working together never reach an account's lockout threshold.
 - Stopping a run closes its routes and listeners within one second.
+- A check whose equipment is missing is reported as not tested, never as passed.
 - After a test stopped halfway, everything it created is removed or listed.
 
 ## Alternatives

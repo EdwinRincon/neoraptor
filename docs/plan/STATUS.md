@@ -145,8 +145,7 @@ event.
 
 ## Next eligible task
 
-Review the [broker process](../m1-protocol.md#broker-process) proposal. Its first build step
-is the host setup and the network fence, which needs a Debian 13 virtual machine and
-explicit authorization. [ADR-035](../adr/ADR-035-attack-surface-coverage.md), coverage
-beyond web/API, and [ADR-036](../adr/ADR-036-assessment-engine.md), the assessment engine,
-also await review; neither blocks M1.
+Build the first step of the [broker process](../m1-protocol.md#broker-process): the host
+setup and the network fence, with their reachability tests. It needs a Debian 13 virtual
+machine and explicit authorization. The steps after it are in the
+[build order](INDEX.md#build-order).
