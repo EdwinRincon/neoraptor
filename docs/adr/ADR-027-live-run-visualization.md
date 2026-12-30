@@ -25,11 +25,11 @@ versions: Svelte 5, Svelte Flow 2, Sigma 4.
 
 ### Design
 
-| Taken from | Idea | In NEORAPTOR |
-|---|---|---|
-| [Windmill](https://www.windmill.dev/platform/flow-editor) | Each step shows its state, input, output, and logs; approval is a step | A run is a left-to-right flow. Selecting a step opens its request, evidence, and log. A waiting approval is a step with its buttons. |
-| [Argus](https://github.com/tmarkovski/dbos-argus) | A read-only viewer over recorded workflow state | The graph is built only from recorded events and cannot change a run. |
-| [NetSandbox](https://netsandbox.io/) | Follow one packet hop by hop and see why it was blocked | Replay an attack path step by step. A denied action shows the rule that stopped it. |
+| Principle | How it works |
+|---|---|
+| Every step explains itself | A run is a left-to-right flow. Selecting a step opens its request, evidence, and log. A waiting approval is a step with its buttons. |
+| The view cannot act | The graph is built only from recorded events and cannot change a run. |
+| A path can be replayed | An attack path plays back step by step. A denied action shows the rule that stopped it. |
 
 ### Data
 
