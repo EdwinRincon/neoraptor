@@ -44,6 +44,7 @@ decision, its reasons, and any alternative that would be better in a named situa
 | [ADR-033: Engagement Setup](./ADR-033-engagement-setup.md) | Accepted | M2 discovery / M4 programs and customers | Not implemented. | Imported rules become a policy a person approves; permission and ownership are proven before testing. |
 | [ADR-034: Company Deployment and Data Protection](./ADR-034-company-deployment-and-data-protection.md) | Accepted | M4 pilots | Not implemented; needs legal review. | Self-hosted first, outbound-only runners, no standing staff access, and data kept in the EU. |
 | [ADR-035: Attack Surface Coverage](./ADR-035-attack-surface-coverage.md) | Proposed | Destination kinds before M2; other surfaces after M2 | Not implemented. | One core for web, source code, networks, Active Directory, containers, and cloud; a foothold adds a route, never scope. |
+| [ADR-036: Assessment Engine](./ADR-036-assessment-engine.md) | Proposed | M2 attack graph; M3 scheduler, workbench, and parallel agents | Not implemented. | The AI has the ideas; code keeps the attack graph, chooses the next step, limits the effect, and proves the result. |
 
 Statuses mean: **Accepted** records an agreed decision, not implementation;
 **Accepted — narrower scope** accepts only the scope stated in the ADR;

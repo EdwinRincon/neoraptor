@@ -147,5 +147,6 @@ event.
 
 Review the [broker process](../m1-protocol.md#broker-process) proposal. Its first build step
 is the host setup and the network fence, which needs a Debian 13 virtual machine and
-explicit authorization. [ADR-035](../adr/ADR-035-attack-surface-coverage.md), the proposed
-coverage beyond web/API, also awaits review; it does not block M1.
+explicit authorization. [ADR-035](../adr/ADR-035-attack-surface-coverage.md), coverage
+beyond web/API, and [ADR-036](../adr/ADR-036-assessment-engine.md), the assessment engine,
+also await review; neither blocks M1.

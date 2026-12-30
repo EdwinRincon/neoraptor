@@ -42,8 +42,9 @@ Milestone gates and the design decisions tied to them, in dependency order. Evid
 | 22 | [ADR-029](../adr/ADR-029-finding-validation.md) | Finding validation | Decided; not started | Item 21; part of M2 |
 | 23 | [ADR-018](../adr/ADR-018-principal-model.md#signed-approvals) | Approvals signed by the operator, verified by the broker | Decided; not started | Item 6; before M4 |
 | 24 | [ADR-035](../adr/ADR-035-attack-surface-coverage.md) | Surfaces beyond web/API, in four tracks | Proposed | Destination kinds: with item 9. Tracks: M2 exit |
+| 25 | [ADR-036](../adr/ADR-036-assessment-engine.md) | Assessment engine: attack graph, scheduler, workbench | Proposed | Graph: part of M2. The rest: M3 |
 
-Items 1–8 follow the milestone gates below. Items 9–13 and 18–24 are sequenced by dependency; none of them authorizes skipping a gate.
+Items 1–8 follow the milestone gates below. Items 9–13 and 18–25 are sequenced by dependency; none of them authorizes skipping a gate.
 
 **Read before starting.** These decisions bind the work in each milestone:
 
@@ -160,6 +161,8 @@ D. **Full M1 acceptance**
 ## M3 — Governed AI planning over supported actions
 
 **Purpose:** Use AI to propose plans over an already supported and controlled action catalog.
+
+**Proposed change:** [ADR-036](../adr/ADR-036-assessment-engine.md) adds agent-written code in a sandbox and attack paths. Until it is approved, the exclusions below apply.
 
 **Entry criteria**
 - M2 exits; action schemas, policy enforcement points, and human approval requirements are stable and reviewed.

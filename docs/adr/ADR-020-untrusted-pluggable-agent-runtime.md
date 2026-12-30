@@ -56,7 +56,8 @@ Agents reach a model only through the [model gateway](ADR-032-ai-model-access.md
 **No shell.** An agent picks actions from the reviewed catalog. Running code that an
 agent wrote is a later capability with its own high risk tier; the
 [egress gateway](ADR-030-egress-gateway.md) would then hold the scope, not a review of
-the code.
+the code. [ADR-036](ADR-036-assessment-engine.md#4-workbench-agents-may-write-code)
+proposes it for M3.
 
 ## Consequences
 
