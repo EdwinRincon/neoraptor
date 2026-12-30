@@ -908,6 +908,70 @@ result; different content under the same identity is a conflict.
 Bound all cleanup after failure or termination; detecting excess must not require
 unbounded lookahead, buffering, or draining.
 
+#### Worker output channel
+
+**`Proposed`.** How the output of an untrusted worker reaches ingestion:
+
+```text
+worker stdout -> broker (copies bytes) -> Unix socket -> ingestion -> PostgreSQL
+```
+
+The worker writes the [worker output format](adr/ADR-028-data-formats.md#worker-output) to
+standard output. It gets no socket, credential, or extra network path, so its only
+destination stays the approved endpoint.
+
+**Who trusts whom.** Ingestion runs as its own process and account and owns the socket.
+Only the broker's group can open it, and ingestion also checks the caller's user ID with
+the kernel (`SO_PEERCRED`). The broker names the run and attempt before any worker byte, so
+the worker cannot choose them. The broker does not parse worker output: the format is read
+only by ingestion, which has no Docker access.
+
+**One capture:**
+
+1. After the container is created and before start is requested, the broker connects and
+   sends the run and attempt IDs. Ingestion answers that it is ready only if that attempt's
+   launch is authorized and it has no artifact or observation.
+2. The broker attaches to the container's standard output, commits `start_requested`, and
+   starts the container. Without a ready answer or an attached output it does not start,
+   and records `launch_failed`.
+3. The broker copies through one 16 KiB buffer. Ingestion runs the
+   [capture steps](#capture-steps) as the bytes arrive.
+4. The broker closes the connection when the output ends. Ingestion finalizes.
+
+**How a capture ends:**
+
+| Ingestion sees | Records |
+|---|---|
+| A trailer that says complete | `Complete` |
+| A trailer with `source_error` or `source_unavailable` | `Incomplete`, or `Unavailable` if no response arrived, with that reason |
+| More bytes than the limit | What fits, then `Incomplete(cap_exceeded)` |
+| No trailer | `worker_terminated`, as `Incomplete` or `Unavailable` |
+| A frame that breaks the format | `source_error`, as `Incomplete` or `Unavailable` |
+
+The worker may state only the two reasons in the second row.
+
+**Limits and failure:**
+
+- A slow ingestion slows the worker, because nothing in between stores output. The
+  container uses the `none` log driver, so Docker keeps no unlimited copy on disk.
+  Standard error is not attached.
+- When ingestion stops reading or dies, the broker cancels the attempt. It must stop the
+  container itself: Docker discards the output of a container whose reader is gone and
+  lets it run.
+- When the broker dies, ingestion sees the end of the stream without a trailer. The next
+  broker removes the container.
+- Ingestion drops a connection that outlives the attempt's approved runtime plus the
+  create/start and cancellation budgets.
+- An attempt left without an observation is settled by [recovery](#recovery-and-capture-accounting).
+  Ingestion runs it at startup and every 5 seconds while such a run exists. The execution
+  slot allows at most one.
+
+**Accepted limit.** A compromised broker could forge output. It already controls the
+worker, so this gives it nothing new.
+
+A remote runner ([ADR-013](adr/ADR-013-control-and-execution-plane-separation.md)) can send
+the same bytes over its own connection, because the format does not depend on the socket.
+
 ### Recovery and capture accounting
 
 **Implemented** as `recover_capture` in [`recovery.rs`](../crates/db/src/recovery.rs),
@@ -1068,7 +1132,7 @@ evidence is separate and is recorded in [status](plan/STATUS.md).
 | Choice | Closed when | Needed before |
 |---|---|---|
 | Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
-| Authenticated worker-to-ingestion channel | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed; the worker keeps no database, broker-socket, or host access | Gate B |
+| Authenticated worker-to-ingestion channel ([proposal](#worker-output-channel)) | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed; the worker keeps no database, broker-socket, or host access | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
 | Backup approach and volume capacity | Both are recorded, and the low-space threshold is validated against the volume size | Gate C |
 | Numerical deployment ceilings | Each value under [Initial engineering defaults](#initial-engineering-defaults) is confirmed or replaced by a value measured on the selected host | Gate C |

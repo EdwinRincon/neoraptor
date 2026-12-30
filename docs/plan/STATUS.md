@@ -83,7 +83,7 @@ authorization.
   and a later broker can finish a launch but not continue it. No broker process calls
   them yet.
 
-**Evidence**, 2026-12-26, cargo 1.95.0, Docker 29.10.2, incremental build with
+**Evidence**, 2026-12-30, cargo 1.95.0, Docker 29.10.2, incremental build with
 sqlx 0.9.1:
 
 | Command | Result |
@@ -94,6 +94,7 @@ sqlx 0.9.1:
 | `cargo fmt --all -- --check` | Passed |
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, with `deny.toml` |
 | Storing 10 MiB of evidence through `append_bytes`, 1 MiB at a time, debug build, local container | 0.25 s and 0.26 s; 2.47 s and 2.52 s before, at one transaction for each 16 KiB |
+| Script on a throwaway container (`--log-driver none`, `docker start -a`), Docker Desktop, for the [worker output channel](../m1-protocol.md#worker-output-channel) | 1,000,000 bytes arrived in 8 of 8 fast exits. With the reader paused, the writer stopped at 30 of 1,600 blocks of 64 KiB. With the reader gone, it wrote all 1,600 and kept running. To be repeated on the selected host. |
 
 Before the typed columns, the two lock-wait expiry tests were also run against
 deliberately broken copies: both fail if the clock is read before the locks, and the append-lock test fails if
@@ -135,12 +136,12 @@ event.
 
 | Item | Closed when | Needed before |
 |---|---|---|
-| Worker-to-ingestion channel: path and authentication ([format decided](../adr/ADR-028-data-formats.md#worker-output)) | Criterion in the [M1 protocol](../m1-protocol.md#design-and-verification-boundary) | Gate B |
+| Worker-to-ingestion channel ([proposal](../m1-protocol.md#worker-output-channel) awaiting review) | Criterion in the [M1 protocol](../m1-protocol.md#design-and-verification-boundary) | Gate B |
 | [Claim fencing](../m1-protocol.md#claim-fencing) outside the database | The broker holds the host lock, follows the Docker rules, and finishes old claims at startup, with a crash tested after each launch step | Gate B |
 | Scope-model generalization ([ADR-014](../adr/ADR-014-declarative-versioned-policy.md)) | Reviewed destination sets with deny rules and scope distance are specified in versioned policy | M2 |
 | Authorization attestation ([ADR-022](../adr/ADR-022-authorization-attestation.md)) | The signed format, its derivation from policy and principal facts, and its place in the evidence bundle are specified and reviewed | Evidence export |
 
 ## Next eligible task
 
-Design the worker-to-ingestion channel, the remaining [deferred item](#deferred-items)
-that needs a design before broker work starts.
+Review the [worker output channel](../m1-protocol.md#worker-output-channel) proposal, the
+last design that broker work waits for. Then build the broker's final permission check.

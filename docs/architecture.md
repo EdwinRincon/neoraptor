@@ -4,8 +4,8 @@
 boundaries, and how data flows between them. Exact mechanics are in the
 [M1 protocol](m1-protocol.md).
 
-**Status:** `Proposed`, except the domain types in `crates/domain` and the persistence in
-`crates/db` listed in [status](plan/STATUS.md).
+**Status:** no service runs yet. The [data flow](#data-flow) shows what is built;
+[status](plan/STATUS.md) has the details.
 
 ## Components
 
@@ -17,7 +17,7 @@ dedicated Linux VM.
 | Control service | Authenticates operators, evaluates policy, records events, serves the API and static client | Trusted; non-root; no Docker access |
 | Execution broker | Claims an attempt, makes the final permission check, starts and stops the worker | Trusted and privileged; separate process and account |
 | Worker | Runs the one predefined HTTP observation in a restricted container | Untrusted, including its output |
-| Ingestion | Validates and bounds worker output before anything is recorded | Trusted; own database role. The worker-to-ingestion channel is an [open Gate B item](plan/STATUS.md#deferred-items) |
+| Ingestion | Validates and bounds worker output before anything is recorded | Trusted; own account and database role. Receives output through the [worker output channel](m1-protocol.md#worker-output-channel) |
 | PostgreSQL | Holds events, configuration, coordination state, and artifact chunks | Trusted; one role per service |
 | Operator client | Shows projections, readiness, and evidence | Holds no authority |
 
@@ -35,16 +35,27 @@ untrusted checks and agents are written in Python
 ```mermaid
 flowchart LR
     operator["Operator browser"] -->|SSH tunnel; bearer header| api["Control service"]
-    api -->|"admission: decision + attempt + slot + intent"| pg["PostgreSQL"]
     api -->|live dispatch, after commit| broker["Execution broker"]
-    broker -->|claim + final permission check| pg
     broker -->|start / inspect / stop| worker["Restricted worker"]
     worker -->|approved endpoint only| fixture["Local HTTP fixture"]
-    worker -->|untrusted output| ingest["Bounded ingestion"]
-    ingest -->|chunks + finalization| pg
-    pg -->|accepted events| projection["Rebuildable projections"]
-    projection --> api
+    worker -->|untrusted output| broker
+    broker -->|same bytes, not parsed| ingest["Bounded ingestion"]
+    api --> control_cmd["Control commands: configure, approve, start, stop"]
+    broker --> broker_cmd["Broker commands: claim, launch steps, cleanup"]
+    ingest --> evidence_cmd["Evidence commands: capture, recover"]
+    control_cmd & broker_cmd & evidence_cmd --> domain["Domain rules: no I/O"]
+    control_cmd & broker_cmd & evidence_cmd --> pg[("PostgreSQL: events, roles, triggers")]
+    pg -->|accepted events| replay["Replay"]
+    replay --> api
+
+    classDef built fill:#d5f0e4,stroke:#1d9e75,color:#0b3d2c
+    classDef planned fill:none,stroke:#888,stroke-dasharray:5 4
+    class control_cmd,broker_cmd,evidence_cmd,domain,pg,replay built
+    class operator,api,broker,worker,fixture,ingest planned
 ```
+
+Green is built and tested; dashed is planned. Each group of commands runs under its own
+database role, and PostgreSQL triggers refuse an unsafe write even if a command is wrong.
 
 Three properties shape this flow:
 

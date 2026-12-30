@@ -90,6 +90,9 @@ is not evidence that a test exists.
   its claim but not launch it.
 - A crash after each launch step leaves no container that can start, and the outcome in
   [claim fencing](m1-protocol.md#claim-fencing).
+- Worker output reaches the attempt that the broker named, and no other caller can open
+  the socket. A stream that is cut, malformed, too long, or unread ends as described in
+  the [worker output channel](m1-protocol.md#worker-output-channel), and stops the worker.
 - The final permission check rejects a stale request, approval, policy,
   configuration, or operator, and is ordered against revocation.
 - Expiry or revocation during execution starts bounded cancellation, and the

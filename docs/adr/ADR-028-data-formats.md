@@ -69,6 +69,7 @@ trailer      4-byte big-endian length (at most 1 KiB), then JSON
 
 - The header holds only the HTTP status, content type, and content length. The
   trailer says whether the capture is complete and, if not, why.
+- A header length of zero means that no response arrived. The trailer follows directly.
 - Unknown fields, a wrong version, or a length over its limit end the stream as an
   incomplete capture.
 - A stream without a trailer is incomplete, so a crashed worker cannot look
@@ -76,9 +77,8 @@ trailer      4-byte big-endian length (at most 1 KiB), then JSON
 - Ingestion takes the attempt from the connection, not from the message, and the
   database computes the digest. Nothing the worker says about itself is trusted.
 
-This settles the format only. The path and authentication of the channel remain a
-[Gate B item](../plan/STATUS.md#deferred-items); the format works over any byte
-stream.
+This settles the format only; it works over any byte stream. The path and authentication
+are in the [M1 protocol](../m1-protocol.md#worker-output-channel).
 
 ### Signed evidence
 
