@@ -862,6 +862,114 @@ contradicts:
 | `not_started(launch_failed)` | Start was never requested, or the launch is recorded as failed; and the launch was not denied |
 | `not_started(denied)`, `not_started(cancelled)` | Start was never requested, or the launch is recorded as failed; and a `launch_denied` or `cancellation_requested` event |
 
+#### Broker process
+
+**`Proposed`**, awaiting review. The program that calls the commands above, and the host
+it runs on. No code exists.
+
+**Supported host.** One dedicated virtual machine. The broker checks each value at startup
+and does not enable dispatch if one differs:
+
+| Part | Supported |
+|---|---|
+| System | Debian 13, amd64, its own kernel, cgroup v2, systemd |
+| Docker | Engine 29 from Docker's repository, rootful, `iptables` firewall backend, built-in seccomp profile, `live-restore` off |
+| Firewall tool | `nftables` from Debian |
+
+The exact versions are recorded in [status](plan/STATUS.md) when the tests below first pass
+there. A new Docker major version is supported only after they pass again. Docker Desktop is
+not supported, because the broker cannot install its fence there.
+
+**How work arrives.** The broker reads it from PostgreSQL. It has no socket and accepts no
+command:
+
+- Once a second it reads the execution slot. An attempt there with a `reserved` claim is
+  the next one to launch.
+- While an attempt runs, it looks for a cancellation request every 500 ms. If it cannot
+  read the database for 2 seconds, it cancels the attempt itself.
+- [Launch authorization](#launch-authorization) also denies an attempt admitted more than 30
+  seconds earlier, with the reason `dispatch_expired`. A broker that was down never
+  surprises the operator with an old start.
+
+A request sent over a socket is lost if the control service stops between its commit and
+the send, and the attempt then holds the slot forever. Reading the committed attempt cannot
+lose it, and leaves no broker interface to attack. If accepted, this replaces the broker
+socket in [deployment and trust boundaries](#deployment-and-trust-boundaries) and in
+[ADR-013](adr/ADR-013-control-and-execution-plane-separation.md).
+
+**Network.** Two independent layers, and a launch needs both.
+
+1. *Docker network.* The deployment creates one bridge network with a fixed name and
+   subnet, `--internal`, IPv6 off, and `gateway_mode_ipv4=isolated`. The worker then has no
+   default route, the host has no address on the bridge, and Docker does not resolve
+   outside names. Only the fixture is attached to it permanently.
+2. *Fence.* An `nftables` table of our own, in the `bridge` family, filters every frame on
+   that bridge. It covers what the first layer leaves open: other containers on the same
+   bridge, and other ports of the fixture.
+
+The fence drops everything except ARP and TCP between the worker and the endpoint in the
+set `open`, and lets nothing pass between the bridge and the host. A system service loads
+it at boot, with the set empty. For each attempt the broker adds one entry, the worker's
+address with the fixture's address and port, and gives it a timeout equal to the attempt's
+deadline. **The kernel removes the entry at that time, even if the broker has died.** Every
+packet is checked against the set, so an open connection ends too.
+
+Docker's documentation supports only `iptables` rules beside its own. This table is separate
+from Docker's and can only drop, but Docker does not promise that they work together, so
+the tests below decide. If they fail, the fallback is the same rules through `iptables` with
+`br_netfilter`, without the kernel timeout.
+
+**Before each launch** the broker checks that the network has the settings above, that only
+the fixture is attached to it, at the configured address and with the approved image digest,
+and that the loaded table equals the expected one. If a check fails, it creates nothing and
+stops dispatching.
+
+**One attempt**, with the [Docker rules](#claim-fencing) around each recorded step:
+
+1. Claim, authorize, and compute the deadline: the earlier of the approved runtime and the
+   end of the policy.
+2. Create the container with the [worker restrictions](security.md#destination-and-worker-restrictions),
+   the fixed worker address, and no way for a request to change them.
+3. Open the [worker output channel](#worker-output-channel).
+4. Open the fence, then start. If the start is not confirmed, inspect.
+5. Wait for the exit, the deadline, or a cancellation. Then close the fence first, and stop
+   and remove the container within the cancellation budget.
+6. Record the end, the outcome, and the cleanup.
+
+**Privileges.** Its own account, in the `docker` group, with `CAP_NET_ADMIN` as its only
+capability and its own database role. Access to Docker is close to root on that machine,
+which is why the machine is dedicated and the broker takes no input except the database.
+
+**Stopping and failing.** On `SIGTERM` it stops claiming, cancels the attempt, and exits
+within the [shutdown budget](#initial-engineering-defaults). systemd restarts it 5 seconds
+after a failure, and the startup order in [claim fencing](#claim-fencing) cleans up before
+anything launches.
+
+**Tests on the supported host.** Each blocked path is paired with the approved one, which
+must work at the same moment:
+
+| From the worker | Expected |
+|---|---|
+| Approved address and port | Reached |
+| Another port of the fixture; another container on the bridge | Blocked by the fence |
+| The host, a container on another bridge, a private, public, and metadata address | Blocked |
+| An outside name through Docker's resolver; any IPv6 address | Blocked |
+| The approved endpoint before the entry exists, and after it expires with the broker killed | Blocked, including an open connection |
+| The approved endpoint after Docker restarts | As the fence says, not open |
+
+Each of the two layers is also tested with the other removed. CI repeats the tests on its
+own Linux machine to catch regressions; that is not evidence for the supported host.
+
+**Build order.** Each step is a task of its own:
+
+1. The host setup and the fence, with the tests above. Nothing else is built if they fail.
+2. The broker's start: host lock, checks, registration, and finishing old claims.
+3. One attempt with a test worker, and a crash after every step.
+4. The worker output channel.
+
+New dependencies for the broker: `tokio`, `serde_json`, and `bollard`, an existing Docker
+client. The lock file already contains all three through the tests.
+
 ## Artifact staging and bounded storage
 
 Store M1 artifact chunks in PostgreSQL; do not introduce object storage or
@@ -1147,7 +1255,7 @@ evidence is separate and is recorded in [status](plan/STATUS.md).
 
 | Choice | Closed when | Needed before |
 |---|---|---|
-| Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
+| Supported Linux kernel, Docker, and iptables envelope, and test topology ([proposal](#broker-process)) | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
 | Authenticated worker-to-ingestion channel | Closed: [worker output channel](#worker-output-channel) | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
 | Backup approach and volume capacity | Both are recorded, and the low-space threshold is validated against the volume size | Gate C |

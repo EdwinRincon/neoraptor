@@ -98,6 +98,7 @@ sqlx 0.9.1:
 | `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, with `deny.toml` |
 | Storing 10 MiB of evidence through `append_bytes`, 1 MiB at a time, debug build, local container | 0.25 s and 0.26 s; 2.47 s and 2.52 s before, at one transaction for each 16 KiB |
 | Script on a throwaway container (`--log-driver none`, `docker start -a`), Docker Desktop, for the [worker output channel](../m1-protocol.md#worker-output-channel) | 1,000,000 bytes arrived in 8 of 8 fast exits. With the reader paused, the writer stopped at 30 of 1,600 blocks of 64 KiB. With the reader gone, it wrote all 1,600 and kept running. To be repeated on the selected host. |
+| Script on throwaway networks, Docker Desktop, Engine 29.10.2, for the [broker process](../m1-protocol.md#broker-process) | On an `--internal` network a worker reached the fixture, the host's bridge address, and another container on the bridge. With `gateway_mode_ipv4=isolated` it no longer reached the host, but still reached the other container. In both, a public address, the metadata address, another bridge, and outside names were not reachable. The `nftables` fence is not tested. |
 
 Before the typed columns, the two lock-wait expiry tests were also run against
 deliberately broken copies: both fail if the clock is read before the locks, and the append-lock test fails if
@@ -144,8 +145,6 @@ event.
 
 ## Next eligible task
 
-The broker process, after explicit authorization: host lock, registration, finishing old
-claims at startup, and the
-[Docker calls](../m1-protocol.md#claim-fencing) around the recorded steps. It first needs
-the supported kernel, Docker, and iptables versions
-([criterion](../m1-protocol.md#design-and-verification-boundary)).
+Review the [broker process](../m1-protocol.md#broker-process) proposal. Its first build step
+is the host setup and the network fence, which needs a Debian 13 virtual machine and
+explicit authorization.
