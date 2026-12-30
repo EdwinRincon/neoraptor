@@ -5,8 +5,7 @@
 ## Context
 
 The [M1 protocol](../m1-protocol.md) separates a non-root control service from
-a privileged local broker that launches workers and is reached through a
-Unix-domain socket. Later deployments may need target-facing execution in a
+a privileged local broker that launches workers. Later deployments may need target-facing execution in a
 customer's network while the control plane runs elsewhere.
 
 ## Decision
@@ -21,8 +20,9 @@ A runner:
 - reports results as untrusted input to control-plane ingestion;
 - owns worker isolation and network enforcement for its host.
 
-The control plane never launches workers or contacts targets directly. The
-Unix-domain socket remains the M1 transport.
+The control plane never launches workers or contacts targets directly. In M1 the
+broker [reads admitted work from PostgreSQL](../m1-protocol.md#broker-process) and has
+no socket, so a lost message cannot strand an attempt.
 
 M1 introduces no runner trait, remote-runner protocol, runner enrollment, or
 gRPC transport.

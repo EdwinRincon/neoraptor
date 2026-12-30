@@ -67,7 +67,7 @@ Operator browser/editor
    | SSH tunnel; authenticated same-origin API requests
    v
 Loopback Rust control service (dedicated non-root account)
-   | PostgreSQL; fixed local broker protocol
+   | PostgreSQL only; no direct connection to the broker
    v
 Privileged execution broker (separate service/account; Docker access)
    | create / inspect / cancel / stop only fixed approved worker
@@ -79,13 +79,12 @@ Dedicated HTTP fixture
 ```
 
 The control service cannot access the Docker socket or daemon. The broker
-exposes a permission-restricted Unix-domain socket, verifies the OS caller
-identity, and offers only start an already approved attempt, inspect, cancel,
-and stop, taking identifiers and bounded structured data, never
+accepts no command: it [reads admitted attempts and cancellations](#broker-process)
+from PostgreSQL, which hold identifiers and bounded structured data, never
 caller-selected images, commands, mounts, networks, or Docker options.
 
 Worker and fixture images are trusted configuration pinned by digest. A worker
-cannot access PostgreSQL, the broker socket, the Docker socket, host
+cannot access PostgreSQL, the Docker socket, host
 credentials, or host filesystem paths. The broker's privilege is a material
 risk: separate accounts reduce direct access but do not make a compromised
 broker or control plane harmless.
@@ -603,7 +602,7 @@ release is evidenced only by the slot and claim rows and the prior
 `worker_stopped` event.
 
 The broker performs the authoritative [final permission check](#launch-authorization)
-after receiving live dispatch and acquiring the claim. It checks cancellation again
+after reading the admitted attempt and acquiring the claim. It checks cancellation again
 before creating and before starting the container. A physical race between that check and
 container start cannot be eliminated or presented as a guarantee.
 
@@ -864,8 +863,8 @@ contradicts:
 
 #### Broker process
 
-**`Proposed`**, awaiting review. The program that calls the commands above, and the host
-it runs on. No code exists.
+**`Proposed`**: the design is approved and no code exists. The program that calls the commands above, and the host
+it runs on.
 
 **Supported host.** One dedicated virtual machine. The broker checks each value at startup
 and does not enable dispatch if one differs:
@@ -897,9 +896,7 @@ command:
 
 A request sent over a socket is lost if the control service stops between its commit and
 the send, and the attempt then holds the slot forever. Reading the committed attempt cannot
-lose it, and leaves no broker interface to attack. If accepted, this replaces the broker
-socket in [deployment and trust boundaries](#deployment-and-trust-boundaries) and in
-[ADR-013](adr/ADR-013-control-and-execution-plane-separation.md).
+lose it, and leaves no broker interface to attack.
 
 **Network.** Two independent layers, and a launch needs both.
 
@@ -1278,7 +1275,7 @@ evidence is separate and is recorded in [status](plan/STATUS.md).
 
 | Choice | Closed when | Needed before |
 |---|---|---|
-| Supported Linux kernel, Docker, and iptables envelope, and test topology ([proposal](#broker-process)) | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
+| Supported Linux kernel, Docker, and iptables envelope, and test topology ([design](#broker-process)) | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
 | Authenticated worker-to-ingestion channel | Closed: [worker output channel](#worker-output-channel) | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
 | Backup approach and volume capacity | Both are recorded, and the low-space threshold is validated against the volume size | Gate C |

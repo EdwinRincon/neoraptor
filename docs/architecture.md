@@ -35,7 +35,7 @@ untrusted checks and agents are written in Python
 ```mermaid
 flowchart LR
     operator["Operator browser"] -->|SSH tunnel; bearer header| api["Control service"]
-    api -->|live dispatch, after commit| broker["Execution broker"]
+    pg -->|admitted attempt, cancellation| broker["Execution broker"]
     broker -->|start / inspect / stop| worker["Restricted worker"]
     worker -->|approved endpoint only| fixture["Local HTTP fixture"]
     worker -->|untrusted output| broker
@@ -61,7 +61,7 @@ Three properties shape this flow:
 
 - **Intent is durable before dispatch.** A crash can leave an outcome
   unknown, but the attempt is always on record.
-- **Dispatch is a live command, not an event.** Replaying history therefore
+- **Dispatch comes from the execution slot, not from events.** Replaying history therefore
   cannot start work ([replay rule](m1-protocol.md#postgresql-authorities-and-durability)).
 - **Permission is checked twice.** Admission checks it before creating the
   attempt, and the broker checks it again just before launch, because policy can

@@ -109,7 +109,7 @@ is not evidence that a test exists.
 - The default-deny policy is inspected, and reachability is tested separately for
   worker loopback, host services, private and public addresses, metadata
   endpoints, other workers, and the approved fixture.
-- The worker cannot reach the database, the broker socket, or the host.
+- The worker cannot reach the database, the Docker socket, or the host.
 
 ## Gate C: controlled fixture execution
 
