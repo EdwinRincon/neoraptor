@@ -910,7 +910,7 @@ unbounded lookahead, buffering, or draining.
 
 #### Worker output channel
 
-**`Proposed`.** How the output of an untrusted worker reaches ingestion:
+**`Proposed`**: the design is approved, and no code exists. How the output of an untrusted worker reaches ingestion:
 
 ```text
 worker stdout -> broker (copies bytes) -> Unix socket -> ingestion -> PostgreSQL
@@ -1132,7 +1132,7 @@ evidence is separate and is recorded in [status](plan/STATUS.md).
 | Choice | Closed when | Needed before |
 |---|---|---|
 | Supported Linux kernel, Docker, and iptables envelope, and test topology | A named version set for the selected host is recorded, with the representative negative-reachability test list | Gate B |
-| Authenticated worker-to-ingestion channel ([proposal](#worker-output-channel)) | The path by which untrusted worker output reaches bounded ingestion, its authentication, and its trust boundary are specified and reviewed; the worker keeps no database, broker-socket, or host access | Gate B |
+| Authenticated worker-to-ingestion channel | Closed: [worker output channel](#worker-output-channel) | Gate B |
 | Credential provisioning and rotation | Creation, file permissions, expiry value, and replacement procedure are written down, with tests for missing, invalid, and expired credentials | Gate C |
 | Backup approach and volume capacity | Both are recorded, and the low-space threshold is validated against the volume size | Gate C |
 | Numerical deployment ceilings | Each value under [Initial engineering defaults](#initial-engineering-defaults) is confirmed or replaced by a value measured on the selected host | Gate C |

@@ -136,12 +136,11 @@ event.
 
 | Item | Closed when | Needed before |
 |---|---|---|
-| Worker-to-ingestion channel ([proposal](../m1-protocol.md#worker-output-channel) awaiting review) | Criterion in the [M1 protocol](../m1-protocol.md#design-and-verification-boundary) | Gate B |
+| [Worker output channel](../m1-protocol.md#worker-output-channel), approved but not built | A capture through it is tested for each way that it can end | Gate B |
 | [Claim fencing](../m1-protocol.md#claim-fencing) outside the database | The broker holds the host lock, follows the Docker rules, and finishes old claims at startup, with a crash tested after each launch step | Gate B |
 | Scope-model generalization ([ADR-014](../adr/ADR-014-declarative-versioned-policy.md)) | Reviewed destination sets with deny rules and scope distance are specified in versioned policy | M2 |
 | Authorization attestation ([ADR-022](../adr/ADR-022-authorization-attestation.md)) | The signed format, its derivation from policy and principal facts, and its place in the evidence bundle are specified and reviewed | Evidence export |
 
 ## Next eligible task
 
-Review the [worker output channel](../m1-protocol.md#worker-output-channel) proposal, the
-last design that broker work waits for. Then build the broker's final permission check.
+Build the broker's final permission check.
