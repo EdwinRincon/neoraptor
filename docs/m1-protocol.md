@@ -876,6 +876,10 @@ and does not enable dispatch if one differs:
 | Docker | Engine 29 from Docker's repository, rootful, `iptables` firewall backend, built-in seccomp profile, `live-restore` off |
 | Firewall tool | `nftables` from Debian |
 
+The machine has its own network segment, never bridged into an office or home network. Its
+input firewall accepts only SSH from the operator, and PostgreSQL and the API listen on
+loopback only.
+
 The exact versions are recorded in [status](plan/STATUS.md) when the tests below first pass
 there. A new Docker major version is supported only after they pass again. Docker Desktop is
 not supported, because the broker cannot install its fence there.
@@ -901,18 +905,32 @@ socket in [deployment and trust boundaries](#deployment-and-trust-boundaries) an
 
 1. *Docker network.* The deployment creates one bridge network with a fixed name and
    subnet, `--internal`, IPv6 off, and `gateway_mode_ipv4=isolated`. The worker then has no
-   default route, the host has no address on the bridge, and Docker does not resolve
-   outside names. Only the fixture is attached to it permanently.
+   default route, the host has no address or route on the bridge, and Docker does not
+   resolve outside names. The subnet therefore cannot clash with a customer's addresses
+   on the host. Only the fixture is attached to it permanently.
 2. *Fence.* An `nftables` table of our own, in the `bridge` family, filters every frame on
    that bridge. It covers what the first layer leaves open: other containers on the same
    bridge, and other ports of the fixture.
 
-The fence drops everything except ARP and TCP between the worker and the endpoint in the
-set `open`, and lets nothing pass between the bridge and the host. A system service loads
-it at boot, with the set empty. For each attempt the broker adds one entry, the worker's
+The fence drops every frame on the bridge, and between the bridge and the host, except:
+
+| Frame | Condition |
+|---|---|
+| Worker to fixture, TCP | Source MAC and address, destination address, and port are in the set `open` |
+| Fixture to worker, TCP | The reverse of an entry in `open`, and never the first packet of a connection, so the target cannot connect back |
+| ARP | Only between the two addresses, each with its own fixed MAC address |
+
+VLAN tags, IPv6, fragments, and ICMP match nothing and are dropped. A system service loads
+the table before Docker starts, with the set empty. For each attempt the broker adds one entry, the worker's
 address with the fixture's address and port, and gives it a timeout equal to the attempt's
 deadline. **The kernel removes the entry at that time, even if the broker has died.** Every
-packet is checked against the set, so an open connection ends too.
+packet is checked against the set, so an open connection ends too. The table counts what it
+drops: a dropped frame from the worker is reported with the attempt, because the approved
+request causes none.
+
+The table fails open if someone removes it, and Debian's own `nftables` service starts by
+clearing every table. The setup therefore disables that service, and while an attempt runs
+the broker compares the table every 500 ms and cancels if it differs.
 
 Docker's documentation supports only `iptables` rules beside its own. This table is separate
 from Docker's and can only drop, but Docker does not promise that they work together, so
@@ -932,7 +950,9 @@ stops dispatching.
    the fixed worker address, and no way for a request to change them.
 3. Open the [worker output channel](#worker-output-channel).
 4. Open the fence, then start. If the start is not confirmed, inspect.
-5. Wait for the exit, the deadline, or a cancellation. Then close the fence first, and stop
+5. Wait for the exit, the deadline, or a cancellation. Also compare the wall clock with the
+   end of the policy every 500 ms, because timers stand still while a virtual machine is
+   paused. Then close the fence first, and stop
    and remove the container within the cancellation budget.
 6. Record the end, the outcome, and the cleanup.
 
@@ -954,6 +974,9 @@ must work at the same moment:
 | Another port of the fixture; another container on the bridge | Blocked by the fence |
 | The host, a container on another bridge, a private, public, and metadata address | Blocked |
 | An outside name through Docker's resolver; any IPv6 address | Blocked |
+| A false source address or MAC, a VLAN tag, a fragment, sent by a test container that has `CAP_NET_RAW` | Blocked by the fence |
+| From the fixture: a new connection to the worker | Blocked by the fence |
+| Any other port, after the table is removed during an attempt | The broker cancels the attempt |
 | The approved endpoint before the entry exists, and after it expires with the broker killed | Blocked, including an open connection |
 | The approved endpoint after Docker restarts | As the fence says, not open |
 
