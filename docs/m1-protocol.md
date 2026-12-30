@@ -274,7 +274,7 @@ parent artifact, so they cannot race finalization.
 
 | Table | `neoraptor_control` | `neoraptor_broker` | `neoraptor_ingestion` |
 |---|---|---|---|
-| `operators` | SELECT | — | — |
+| `operators` | SELECT | SELECT³ | — |
 | `fixture_config_revisions` | SELECT, INSERT | SELECT | — |
 | `execution_config_revisions` | SELECT, INSERT | SELECT | — |
 | `resource_limits` | SELECT, INSERT | SELECT | SELECT |
@@ -298,6 +298,7 @@ parent artifact, so they cannot race finalization.
 
 ¹ Constrained per role to its own `actor_kind` values, above.
 ² Only `id`, `run_id`, and `resource_limits_id`, to find the approved capture limits.
+³ Only `id` and `active`, for the [final permission check](#launch-authorization).
 
 **Residual risk: grants are table-wide.** The database does not stop a correctly
 authenticated broker from updating the claim of another run's attempt. Every statement that
@@ -313,7 +314,7 @@ but never return to an earlier one.
 
 | Class | Lock |
 |---|---|
-| 0 | Operator status (advisory; shared for admission, exclusive for deactivation), and the [broker epoch](#claim-fencing) (advisory; shared for broker writes, exclusive for registration) |
+| 0 | Operator status (advisory; shared for admission and launch authorization, exclusive for deactivation), and the [broker epoch](#claim-fencing) (advisory; shared for broker writes, exclusive for registration) |
 | 1 | The execution slot (advisory) |
 | 2 | The scoped `start_idempotency` key, through its unique constraint |
 | 3 | Run authorization: policy revisions and revocations (advisory, by run) |
@@ -496,8 +497,8 @@ that operator to be active, inside its transaction and before the key lookup, so
 a deactivated operator neither starts a run nor replays a result. Admission holds
 a shared advisory lock on the operator (class 0) and a trigger on `operators`
 takes it exclusively, so a deactivation and an admission are strictly ordered. An
-attempt admitted first stays admitted; the broker's final permission check must
-also require an active operator.
+attempt admitted first stays admitted; [launch authorization](#launch-authorization)
+requires that operator to be active again.
 
 **Resolving a key.** Lock the slot, then look up the key. An absent row is not a
 reservation: the unique constraint arbitrates concurrent first use when the final
@@ -601,17 +602,10 @@ deferred until there is an audit requirement); that audit gap is accepted, and
 release is evidenced only by the slot and claim rows and the prior
 `worker_stopped` event.
 
-The broker performs the authoritative final permission check after receiving
-live dispatch and acquiring the claim. It takes the run authorization lock, reads
-the trusted clock after its last lock, and rechecks the current
-approved policy, revocation, exact request, fixture and execution configuration
-revisions, validity, run state, and budgets, reading authoritative events and
-the live claim (never a projection) inside the locked transaction, and
-commits a durable `LaunchAuthorized` fact. That commit is the
-launch-authorization ordering point: a revocation committed before it prevents
-authorization; one committed after it initiates cancellation. The broker checks
-cancellation again before starting the container. A physical race between that
-check and container start cannot be eliminated or presented as a guarantee.
+The broker performs the authoritative [final permission check](#launch-authorization)
+after receiving live dispatch and acquiring the claim. It checks cancellation again
+before creating and before starting the container. A physical race between that check and
+container start cannot be eliminated or presented as a guarantee.
 
 Create and start the container as separate operations. A crash after launch
 authorization never relaunches automatically. Recovery inspects owned workers,
@@ -620,12 +614,36 @@ dispatch only after cleanup is established. Late worker reports are validated
 and appended as new facts, never overwriting accepted history; reconciliation
 requires explicit evidence and actor identity.
 
+#### Launch authorization
+
+**Implemented** as `authorize_launch` in [`broker.rs`](../crates/db/src/broker.rs). No
+broker process calls it yet. In one transaction it:
+
+1. Takes the shared locks on the broker epoch and on the operator who started the
+   attempt, then the run authorization lock, the claim row, and the run append lock.
+2. Requires a claim that this broker owns, with no worker end and no cancellation request.
+3. Reads the clock, after the last lock.
+4. Evaluates the approval as admission does: revocation, [current revisions](#current-revisions),
+   validity, exact request, and limits. The operator must also still be active.
+5. Appends `launch_authorized` and advances the claim, or appends `launch_denied` with
+   the [reason](domain-model.md#launch-decision-payloads), and commits.
+
+Run state and capture budget need no second check. The run cannot be aborted while its
+attempt holds the slot, and it has no other attempt that could use the budget.
+
+The commit orders the launch against a revocation: one committed before it prevents
+authorization, and one committed after it requests cancellation.
+
+An attempt gets one decision, which a unique index enforces. A repeated call returns it
+and evaluates nothing, so a denial stands even if its cause is gone. A denied attempt ends
+as `not_started(denied)`.
+
 #### Current revisions
 
 The current revision is the highest one: of a run's policies, of the fixture
 configurations with the same `fixture_key`, and of all execution configurations.
-Admission denies an approval that names an earlier revision of any of them, and the
-broker's final permission check must do the same (`Proposed`). After a configuration
+Admission and [launch authorization](#launch-authorization) deny an approval that names an
+earlier revision of any of them. After a configuration
 change, an approved run that has not started needs a new policy revision and approval.
 
 [Recording a configuration](#recording-configuration) takes no lock that blocks admission.
@@ -811,7 +829,7 @@ and labels, records what it shows, stops and removes it, and records the outcome
 | Last recorded step | What it proves | Outcome |
 |---|---|---|
 | `reserved` | No broker acted | None yet: it can be claimed, and every check runs again |
-| `claimed` to `container_created` | Start was never called | `not_started(launch_failed)` |
+| `claimed` to `container_created` | Start was never called | `not_started(denied)` if the launch was denied, otherwise `not_started(launch_failed)` |
 | `start_requested` or later | The worker may have run | `unknown`, unless trusted evidence shows more |
 
 A create call that Docker finishes after its broker died leaves a container that nobody
@@ -831,6 +849,7 @@ requested.
 |---|---|
 | `register_broker` | A `BrokerEpoch`, which every other command requires |
 | `unfinished_claims` | Claims with an owner and no confirmed cleanup; at most one for each slot |
+| `authorize_launch` | `Now`, `Already`, or `Denied`; see [launch authorization](#launch-authorization) |
 | `claim_attempt`, `request_create`, `record_created`, `request_start`, `record_started`, `record_launch_failed` | `Now` or `Already`; only `Now` permits a Docker call |
 | `record_worker_end`, `record_outcome`, `confirm_cleanup` | `Now` or `Already`; also for a claim of an earlier epoch |
 
@@ -840,11 +859,8 @@ contradicts:
 | Outcome | Requires |
 |---|---|
 | `completed`, `interrupted`, `unknown` | Start was requested, and the launch is not recorded as failed |
-| `not_started(launch_failed)` | Start was never requested, or the launch is recorded as failed |
-| `not_started(denied)`, `not_started(cancelled)` | The same, and a `launch_denied` or `cancellation_requested` event |
-
-The launch authorization step is not among them: it is the broker's final permission
-check, a task of its own.
+| `not_started(launch_failed)` | Start was never requested, or the launch is recorded as failed; and the launch was not denied |
+| `not_started(denied)`, `not_started(cancelled)` | Start was never requested, or the launch is recorded as failed; and a `launch_denied` or `cancellation_requested` event |
 
 ## Artifact staging and bounded storage
 

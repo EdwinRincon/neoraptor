@@ -82,10 +82,20 @@ an old event lacks a fact, that fact stays unknown when schemas change.
 | `fixture_config_revision_id`, `execution_config_revision_id` | The configuration evaluated |
 | `evaluated_at_unix_us` | The clock value the decision used |
 
+### Launch decision payloads
+
+**Implemented**, schema version 1. `launch_authorized` and `launch_denied` name the
+request, the policy revision, and the attempt.
+
+| Field | Value |
+|---|---|
+| `reason` | Only in `launch_denied`: a [`policy_evaluated`](#policy_evaluated-payload) reason, or `operator_not_active` |
+| `evaluated_at_unix_us` | The clock value the decision used |
+
 ### `attempt_outcome_recorded` payload
 
-**Implemented** as a `run_events` check constraint, schema version 1. Nothing writes it
-yet: the broker and cancellation do not exist. The event must name its attempt.
+**Implemented** as a `run_events` check constraint, schema version 1. The event must
+name its attempt.
 
 | Field | Value |
 |---|---|

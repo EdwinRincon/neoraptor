@@ -5,18 +5,17 @@
 mod common;
 
 use common::{
-    SEEDED_HOST, TestEnv, authorize_launch, confirm_cleanup, next_event, reserve_claim,
-    seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, start_env,
-    until_waiting,
+    SEEDED_HOST, TestEnv, confirm_cleanup, next_event, reserve_claim, seed_attempt_chain,
+    seed_deployment_identity, seed_operator, seed_run, start_env, until_waiting,
 };
 use neoraptor::config::{FirewallProfile, FixtureEndpoint, ImageDigest};
 use neoraptor::domain::{CaptureReasonCode, ExecutionOutcome, FixtureKey, ResourceLimitsInput};
 use neoraptor_db::admission::{StartRequest, start_run};
 use neoraptor_db::approval::{ApproveRequest, ProposeRequest, approve_request, propose_request};
 use neoraptor_db::broker::{
-    RegisterBroker, WorkerEnd, claim_attempt, confirm_cleanup as confirm_removed, record_created,
-    record_outcome, record_started, record_worker_end, register_broker, request_create,
-    request_start, unfinished_claims,
+    RegisterBroker, WorkerEnd, authorize_launch, claim_attempt, confirm_cleanup as confirm_removed,
+    record_created, record_outcome, record_started, record_worker_end, register_broker,
+    request_create, request_start, unfinished_claims,
 };
 use neoraptor_db::configuration::{
     ConfigureExecution, ConfigureFixture, configure_execution, configure_fixture,
@@ -444,7 +443,13 @@ async fn broker_commands_take_their_locks_in_order() {
             unfinished_claims(pool, &epoch)
         })
         .await;
-    authorize_launch(&env, &epoch, run_id, id).await;
+    subject
+        .takes(
+            "authorize_launch",
+            &[OPERATOR, AUTHORIZATION, APPEND],
+            || authorize_launch(pool, &epoch, id, SystemTime::now),
+        )
+        .await;
     subject
         .takes("request_create", &both, || request_create(pool, &epoch, id))
         .await;

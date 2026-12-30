@@ -110,14 +110,20 @@ async fn insert_as(
             .insert(pool_for(env, actor), sequence, actor, actor_operator_id)
             .await;
     }
-    if matches!(kind, "attempt_prepared" | "attempt_outcome_recorded") {
-        // These must name the run's attempt, and an outcome must state itself.
+    if matches!(
+        kind,
+        "attempt_prepared" | "attempt_outcome_recorded" | "launch_denied"
+    ) {
+        // An outcome must state itself, a denial its reason, and the first two must name
+        // the run's attempt.
         return sqlx::query(
             "INSERT INTO neoraptor.run_events \
              (id, run_id, event_sequence, schema_version, kind, actor, actor_operator_id, \
               actor_reference, attempt_id, payload, recorded_at) \
              SELECT $1, $2, $3, 1, $4::neoraptor.event_kind, $5::neoraptor.actor_kind, $6, \
                     'test', id, CASE $4 WHEN 'attempt_prepared' THEN '{}'::jsonb \
+                                        WHEN 'launch_denied' \
+                                          THEN '{\"reason\":\"policy_expired\"}'::jsonb \
                                         ELSE '{\"outcome\":\"unknown\"}'::jsonb END, now() \
              FROM neoraptor.execution_attempts WHERE run_id = $2",
         )
@@ -564,6 +570,11 @@ async fn a_malformed_decision_is_rejected() {
             None,
         ),
         (
+            "a reason only the broker has",
+            valid.replace("policy_expired", "operator_not_active"),
+            None,
+        ),
+        (
             "an unknown field",
             valid.replacen('{', "{\"note\": \"text\", ", 1),
             None,
@@ -591,11 +602,13 @@ async fn a_malformed_decision_is_rejected() {
             .insert(&env.control, 2, "control_service", None)
             .await
             .expect_err(name);
-        assert_eq!(
-            constraint(&err),
-            Some("run_events_policy_evaluated_payload"),
-            "{name}: {err}"
-        );
+        let rule = match name {
+            "a denial without a reason" | "an unknown reason" | "a reason only the broker has" => {
+                "run_events_denial_reason"
+            }
+            _ => "run_events_policy_evaluated_payload",
+        };
+        assert_eq!(constraint(&err), Some(rule), "{name}: {err}");
     }
 
     Decision {

@@ -391,14 +391,23 @@ CREATE TABLE neoraptor.run_events (
       AND jsonb_typeof(payload -> 'evaluated_at_unix_us') = 'number'
       AND (
         (payload ->> 'decision' = 'allowed' AND NOT payload ? 'reason' AND attempt_id IS NOT NULL)
-        OR (payload ->> 'decision' = 'denied' AND attempt_id IS NULL
-            AND payload ->> 'reason' IN (
-              'policy_revoked', 'policy_superseded', 'fixture_config_superseded',
-              'execution_config_superseded', 'policy_not_yet_valid', 'policy_expired',
-              'run_mismatch', 'request_mismatch', 'policy_revision_mismatch',
-              'fixture_config_mismatch', 'execution_config_mismatch', 'fixture_key_mismatch',
-              'resource_limits_exceeded'))
+        OR (payload ->> 'decision' = 'denied' AND attempt_id IS NULL)
       ),
+      false)
+  ),
+  -- Only the broker records that the operator is no longer active: admission refuses
+  -- such a caller without a decision.
+  CONSTRAINT run_events_denial_reason CHECK (
+    (kind <> 'launch_denied'
+      AND (kind <> 'policy_evaluated' OR payload ->> 'decision' IS DISTINCT FROM 'denied'))
+    OR coalesce(
+      payload ->> 'reason' IN (
+        'policy_revoked', 'policy_superseded', 'fixture_config_superseded',
+        'execution_config_superseded', 'policy_not_yet_valid', 'policy_expired',
+        'run_mismatch', 'request_mismatch', 'policy_revision_mismatch',
+        'fixture_config_mismatch', 'execution_config_mismatch', 'fixture_key_mismatch',
+        'resource_limits_exceeded')
+      OR (kind = 'launch_denied' AND payload ->> 'reason' = 'operator_not_active'),
       false)
   )
 );
@@ -416,6 +425,9 @@ CREATE UNIQUE INDEX uniq_run_event_aborted ON neoraptor.run_events (run_id)
   WHERE kind = 'run_aborted';
 CREATE UNIQUE INDEX uniq_run_event_attempt_outcome ON neoraptor.run_events (run_id, attempt_id)
   WHERE kind = 'attempt_outcome_recorded';
+-- The broker decides once whether an attempt may launch.
+CREATE UNIQUE INDEX uniq_run_event_launch_decision ON neoraptor.run_events (run_id, attempt_id)
+  WHERE kind IN ('launch_authorized', 'launch_denied');
 -- A run's capture closes once. Also serves the capture_open triggers.
 CREATE UNIQUE INDEX uniq_run_event_capture_closure ON neoraptor.run_events (run_id)
   WHERE kind = 'capture_closed_unverified';
@@ -1203,6 +1215,8 @@ GRANT USAGE ON SCHEMA neoraptor TO neoraptor_control, neoraptor_broker, neorapto
 REVOKE ALL ON ALL TABLES IN SCHEMA neoraptor FROM PUBLIC;
 
 GRANT SELECT ON neoraptor.operators TO neoraptor_control;
+-- Only what tells whether an operator may still act.
+GRANT SELECT (id, active) ON neoraptor.operators TO neoraptor_broker;
 
 GRANT SELECT, INSERT ON neoraptor.fixture_config_revisions TO neoraptor_control;
 GRANT SELECT ON neoraptor.fixture_config_revisions TO neoraptor_broker;

@@ -92,6 +92,23 @@ async fn ingestion_reads_only_the_limits_of_an_approval() {
     assert_eq!(columns, ["id", "resource_limits_id", "run_id"]);
 }
 
+/// The broker checks that an operator is active. It never learns who the operator is.
+#[tokio::test]
+async fn the_broker_reads_only_whether_an_operator_is_active() {
+    let env = start_env().await;
+    let grants: Vec<(String, String)> = sqlx::query_as(
+        "SELECT column_name::text, privilege_type::text \
+         FROM information_schema.role_column_grants \
+         WHERE table_schema = 'neoraptor' AND table_name = 'operators' \
+           AND grantee = 'neoraptor_broker' ORDER BY 1",
+    )
+    .fetch_all(&env.migrator)
+    .await
+    .expect("query role_column_grants");
+    let expected = ["active", "id"].map(|column| (column.to_owned(), "SELECT".to_owned()));
+    assert_eq!(grants, expected);
+}
+
 /// Catalog check: no role was ever granted CREATE on the neoraptor schema.
 #[tokio::test]
 async fn no_application_role_has_create_on_the_schema() {

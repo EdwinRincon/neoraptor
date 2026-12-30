@@ -29,7 +29,8 @@ commits while holding the deployment-wide slot lock.
    revision, for an authenticated, active operator. An invalid key, key
    conflict, unknown request or approval, inactive operator, unreadable state,
    or database failure is not a policy decision; it belongs in bounded
-   diagnostics.
+   diagnostics. The broker does record an inactive operator, once, because the
+   attempt already exists and its history must say why it never launched.
 5. **Idempotency.** A denial writes no `start_idempotency` row, so the key stays
    unused and a later request is evaluated afresh. The event does not store the
    key.

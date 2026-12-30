@@ -82,13 +82,16 @@ authorization.
   commands: a replaced broker can write nothing, a launch is recorded one step at a time,
   and a later broker can finish a launch but not continue it. No broker process calls
   them yet.
+- [Launch authorization](../m1-protocol.md#launch-authorization), the broker's final
+  permission check: decided once for each attempt, strictly ordered against a revocation
+  and an operator's deactivation, and recorded either way.
 
 **Evidence**, 2026-12-30, cargo 1.95.0, Docker 29.10.2, incremental build with
 sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 343 passed, 0 failed: 57 domain, 284 against `postgres:18-alpine`, 2 container-free. The database test files were split with `--test` into two commands run at once. |
+| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 354 passed, 0 failed: 57 domain, 295 against `postgres:18-alpine`, 2 container-free. The database test files were split with `--test` into two commands run at once. |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |
@@ -123,8 +126,6 @@ API and authentication, broker, worker, network enforcement, and client.
   which costs 60 seconds each time.
 - **Approvals are not signed.** A compromised control service could insert one in an
   operator's name ([ADR-018](../adr/ADR-018-principal-model.md#signed-approvals)).
-- **Broker.** Its final permission check must require an active operator, but its
-  role has no `SELECT` on `operators` yet.
 - **Retention.** Decided in
   [ADR-025](../adr/ADR-025-run-learning-and-data-retention.md#6-retention), but
   nothing deletes data yet.
@@ -143,4 +144,8 @@ event.
 
 ## Next eligible task
 
-Build the broker's final permission check.
+The broker process, after explicit authorization: host lock, registration, finishing old
+claims at startup, and the
+[Docker calls](../m1-protocol.md#claim-fencing) around the recorded steps. It first needs
+the supported kernel, Docker, and iptables versions
+([criterion](../m1-protocol.md#design-and-verification-boundary)).

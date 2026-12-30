@@ -5,20 +5,22 @@
 mod common;
 
 use common::{
-    Phases, SEEDED_HOST, TestEnv, authorize_launch, begin_as, commit_acknowledgement_losing_pool,
-    next_event, reserve_claim, seed_attempt_chain, seed_deployment_identity, seed_operator,
-    seed_run, sqlstate, start_env, until_waiting,
+    Phases, SEEDED_HOST, TestEnv, begin_as, commit_acknowledgement_losing_pool, next_event,
+    reserve_claim, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, sqlstate,
+    start_env, until_waiting,
 };
 use neoraptor::domain::{CaptureReasonCode, ExecutionOutcome, NotStartedReason};
 use neoraptor_db::StorageError;
 use neoraptor_db::broker::{
-    BrokerEpoch, BrokerError, LaunchProgress, Recorded, RegisterBroker, WorkerEnd, claim_attempt,
-    confirm_cleanup, record_created, record_launch_failed, record_outcome, record_started,
-    record_worker_end, register_broker, request_create, request_start, unfinished_claims,
+    BrokerEpoch, BrokerError, LaunchProgress, Recorded, RegisterBroker, WorkerEnd,
+    authorize_launch, claim_attempt, confirm_cleanup, record_created, record_launch_failed,
+    record_outcome, record_started, record_worker_end, register_broker, request_create,
+    request_start, unfinished_claims,
 };
 use neoraptor_db::evidence::{Unavailable, record_unavailable};
 use neoraptor_db::slot::{Released, release_slot};
 use std::pin::pin;
+use std::time::SystemTime;
 use uuid::Uuid;
 
 const REFUSED: &str = "55000";
@@ -86,8 +88,7 @@ impl Ctx {
                 P::Reserved => continue,
                 P::Claimed => claim_attempt(pool, epoch, attempt.id).await,
                 P::LaunchAuthorized => {
-                    authorize_launch(&self.env, epoch, attempt.run_id, attempt.id).await;
-                    continue;
+                    authorize_launch(pool, epoch, attempt.id, SystemTime::now).await
                 }
                 P::CreateRequested => request_create(pool, epoch, attempt.id).await,
                 P::ContainerCreated => {
@@ -163,6 +164,7 @@ async fn all_commands(
     let pool = &ctx.env.broker;
     vec![
         claim_attempt(pool, epoch, id).await,
+        authorize_launch(pool, epoch, id, SystemTime::now).await,
         request_create(pool, epoch, id).await,
         record_created(pool, epoch, id, &container(id)).await,
         request_start(pool, epoch, id).await,
@@ -205,7 +207,7 @@ async fn a_broker_event_needs_the_current_epoch() {
     let insert = "INSERT INTO neoraptor.run_events \
                   (id, run_id, event_sequence, schema_version, kind, actor, actor_reference, \
                    attempt_id, payload, recorded_at) \
-                  VALUES ($1, $2, 2, 1, 'launch_denied', 'broker', 'test', $3, '{}', now())";
+                  VALUES ($1, $2, 2, 1, 'worker_stopped', 'broker', 'test', $3, '{}', now())";
     for stated in [Some(old.number().to_string()), Some(String::new()), None] {
         let mut tx = match &stated {
             Some(_) => ctx.env.broker.begin().await.expect("begin"),
@@ -430,7 +432,7 @@ async fn a_repeated_command_changes_nothing() {
         .expect("cleanup");
     let before = ctx.history(attempt).await;
 
-    let failed_launch = 5;
+    let failed_launch = 6;
     for (i, result) in all_commands(&ctx, &epoch, attempt.id)
         .await
         .into_iter()
@@ -520,6 +522,7 @@ async fn a_command_out_of_order_is_refused() {
             results.push(found);
         }
         if progress == P::Reserved {
+            results.push(authorize_launch(pool, &epoch, id, SystemTime::now).await);
             results.push(record_worker_end(pool, &epoch, id, WorkerEnd::Absent, None).await);
         }
         results.push(request_start(pool, &epoch, id).await);
@@ -563,6 +566,7 @@ async fn the_database_allows_only_the_documented_steps() {
     let epoch = ctx.register().await;
     for from in P::ALL.iter().filter(|p| **p != P::LaunchFailed) {
         let attempt = ctx.at(&epoch, *from).await;
+        let recorded = ctx.history(attempt).await;
         for to in P::ALL.iter().filter(|to| *to != from) {
             let mut tx = begin_as(&ctx.env, &epoch).await;
             for kind in [
@@ -572,6 +576,9 @@ async fn the_database_allows_only_the_documented_steps() {
                 "worker_started",
                 "launch_failed",
             ] {
+                if recorded.iter().any(|r| r == kind) {
+                    continue;
+                }
                 next_event(&mut *tx, attempt.run_id, kind, "broker", attempt.id, "{}").await;
             }
             let changed = sqlx::query(
@@ -810,7 +817,8 @@ async fn an_outcome_must_agree_with_the_launch() {
         if denied {
             let mut tx = begin_as(&ctx.env, &epoch).await;
             let Attempt { run_id, id } = attempt;
-            next_event(&mut *tx, run_id, "launch_denied", "broker", id, "{}").await;
+            let reason = r#"{"reason":"policy_expired"}"#;
+            next_event(&mut *tx, run_id, "launch_denied", "broker", id, reason).await;
             tx.commit().await.expect("commit");
         }
         if failed {
@@ -839,7 +847,7 @@ async fn an_outcome_must_agree_with_the_launch() {
         ),
         (
             ended(P::Claimed, false, true, false).await,
-            vec![O::Unknown, cancelled],
+            vec![O::Unknown, cancelled, failed],
             denied,
         ),
         (

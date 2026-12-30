@@ -4,15 +4,17 @@
 //! The database refuses a broker that was replaced and a step out of order, however it
 //! is written. These commands ask first, so the broker learns why.
 
+use crate::authorization::{Evaluation, EvaluationError, StartIdentity, authorize};
 use crate::events::{EventKind, NewEvent, append_next};
 use crate::labels::labels;
-use crate::locks::{RunAppendLock, lock_run_append};
+use crate::locks::{RunAppendLock, lock_run_append, lock_run_authorization};
 use crate::payload::Payload;
 use crate::replay::{outcome_codes, parse_outcome};
 use crate::storage::{StorageError, storage_source};
-use crate::transaction::{begin_write, commit};
+use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::{ExecutionOutcome, NotStartedReason};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use std::time::SystemTime;
 use uuid::Uuid;
 
 labels! {
@@ -36,6 +38,9 @@ impl LaunchProgress {
         self == step || (self != Self::LaunchFailed && self as u8 > step as u8)
     }
 }
+
+/// The one denial that is not about the approved request, so admission never records it.
+const OPERATOR_NOT_ACTIVE: &str = "operator_not_active";
 
 labels! {
     /// How the broker found that a worker is gone.
@@ -86,6 +91,9 @@ pub struct UnfinishedClaim {
     pub worker_identity: Uuid,
     pub container_id: Option<String>,
     pub worker_end: Option<WorkerEnd>,
+    /// The final permission check refused the launch, so the outcome is
+    /// [`NotStartedReason::Denied`].
+    pub denied: bool,
 }
 
 #[derive(Debug)]
@@ -100,6 +108,8 @@ pub enum BrokerError {
     NotOwner,
     /// The step does not follow the one that is recorded.
     OutOfOrder(LaunchProgress),
+    /// The final permission check refused the launch, for good. The run's history says why.
+    Denied,
     /// Cancellation was requested, so nothing more may be created or started.
     Cancelled,
     /// The worker is recorded as gone, so nothing more may be created or started. After
@@ -126,6 +136,7 @@ impl std::fmt::Display for BrokerError {
             Self::OutOfOrder(progress) => {
                 write!(f, "the launch is at step {}", progress.label())
             }
+            Self::Denied => f.write_str("the launch is no longer permitted"),
             Self::Cancelled => f.write_str("cancellation was requested"),
             Self::WorkerEnded => f.write_str("the worker is recorded as gone"),
             Self::WorkerNotEnded => f.write_str("the worker is not recorded as gone"),
@@ -138,6 +149,16 @@ impl std::fmt::Display for BrokerError {
 }
 
 storage_source!(BrokerError);
+
+impl From<EvaluationError> for BrokerError {
+    fn from(error: EvaluationError) -> Self {
+        match error {
+            EvaluationError::NotFound => Self::Inconsistent("the attempt's approval"),
+            EvaluationError::Inconsistent(what) => Self::Inconsistent(what),
+            EvaluationError::Storage(e) => Self::Storage(e),
+        }
+    }
+}
 
 /// The two codes are raised by the triggers that fence brokers.
 impl From<sqlx::Error> for BrokerError {
@@ -188,10 +209,13 @@ pub async fn unfinished_claims(
     epoch: &BrokerEpoch,
 ) -> Result<Vec<UnfinishedClaim>, BrokerError> {
     let mut tx = begin(pool, epoch).await?;
-    let claims: Vec<StoredClaim> = sqlx::query_as(
+    let claims: Vec<ListedClaim> = sqlx::query_as(
         "SELECT c.attempt_id, a.run_id, a.request_id, c.launch_progress::text, \
                 c.broker_instance_id, c.worker_identity, c.container_id, c.worker_end::text, \
-                false AS cleaned_up \
+                false AS cleaned_up, \
+                EXISTS (SELECT 1 FROM neoraptor.run_events v \
+                        WHERE v.run_id = a.run_id AND v.attempt_id = a.id \
+                          AND v.kind = 'launch_denied') AS denied \
          FROM neoraptor.execution_claims c \
          JOIN neoraptor.execution_attempts a ON a.id = c.attempt_id \
          WHERE c.broker_instance_id IS NOT NULL AND c.cleanup_confirmed_at IS NULL \
@@ -201,7 +225,7 @@ pub async fn unfinished_claims(
     .await?;
     claims
         .into_iter()
-        .map(|claim| {
+        .map(|ListedClaim { claim, denied }| {
             Ok(UnfinishedClaim {
                 attempt_id: claim.attempt_id,
                 run_id: claim.run_id,
@@ -209,6 +233,7 @@ pub async fn unfinished_claims(
                 worker_identity: claim.worker_identity,
                 worker_end: claim.end()?,
                 container_id: claim.container_id,
+                denied,
             })
         })
         .collect()
@@ -221,6 +246,47 @@ pub async fn claim_attempt(
     attempt_id: Uuid,
 ) -> Result<Recorded, BrokerError> {
     advance(pool, epoch, attempt_id, LaunchProgress::Claimed, None).await
+}
+
+/// Decides, once, whether the claimed attempt may still launch, from what is current while
+/// this holds its locks. `clock` is read after the last one, because a policy can expire
+/// during a wait. A refusal is recorded too and returned as [`BrokerError::Denied`].
+pub async fn authorize_launch(
+    pool: &PgPool,
+    epoch: &BrokerEpoch,
+    attempt_id: Uuid,
+    clock: fn() -> SystemTime,
+) -> Result<Recorded, BrokerError> {
+    let step = LaunchProgress::LaunchAuthorized;
+    let mut tx = begin(pool, epoch).await?;
+    let (start, started_by) = find_start(&mut tx, attempt_id).await?;
+    let operator_active = lock_active_operator(&mut tx, started_by).await?;
+    lock_run_authorization(&mut tx, start.run_id).await?;
+    let Some(claim) = load_for_step(&mut tx, epoch, attempt_id, step, None).await? else {
+        return Ok(Recorded::Already);
+    };
+    let append = lock_run_append(&mut tx, start.run_id).await?;
+    if has_event(&mut tx, &append, attempt_id, EventKind::LaunchDenied).await? {
+        return Err(BrokerError::Denied);
+    }
+    refuse_if_cancelled(&mut tx, &append, attempt_id).await?;
+
+    let evaluation = authorize(&mut tx, &start, clock()).await?;
+    let denial = if operator_active {
+        evaluation.verdict.err().map(|denial| denial.reason())
+    } else {
+        Some(OPERATOR_NOT_ACTIVE)
+    };
+    let event = decision_event(&claim, epoch, &evaluation, denial);
+    append_next(&mut tx, &append, &event).await?;
+    if denial.is_none() {
+        store_step(&mut tx, epoch, attempt_id, step, None).await?;
+    }
+    commit(tx).await?;
+    if denial.is_some() {
+        return Err(BrokerError::Denied);
+    }
+    Ok(Recorded::Now)
 }
 
 /// Call before asking Docker to create the container.
@@ -410,7 +476,36 @@ async fn advance(
     container_id: Option<&str>,
 ) -> Result<Recorded, BrokerError> {
     let mut tx = begin(pool, epoch).await?;
-    let claim = load_claim(&mut tx, attempt_id).await?;
+    let Some(claim) = load_for_step(&mut tx, epoch, attempt_id, step, container_id).await? else {
+        return Ok(Recorded::Already);
+    };
+    let append = lock_run_append(&mut tx, claim.run_id).await?;
+    let calls_docker = matches!(
+        step,
+        LaunchProgress::CreateRequested | LaunchProgress::StartRequested
+    );
+    if calls_docker {
+        refuse_if_cancelled(&mut tx, &append, attempt_id).await?;
+    }
+    if let Some(kind) = step.event() {
+        let event = claim.event(epoch, kind, Payload::new());
+        append_next(&mut tx, &append, &event).await?;
+    }
+    store_step(&mut tx, epoch, attempt_id, step, container_id).await?;
+    commit(tx).await?;
+    Ok(Recorded::Now)
+}
+
+/// Locks the claim and checks that this broker may record `step` next. `None` means that
+/// the step is already recorded.
+async fn load_for_step(
+    conn: &mut PgConnection,
+    epoch: &BrokerEpoch,
+    attempt_id: Uuid,
+    step: LaunchProgress,
+    container_id: Option<&str>,
+) -> Result<Option<StoredClaim>, BrokerError> {
+    let claim = load_claim(conn, attempt_id).await?;
     let progress = claim.progress()?;
     if claim
         .broker_instance_id
@@ -422,7 +517,7 @@ async fn advance(
         return if claim.contradicts_container(container_id) {
             Err(BrokerError::Conflict)
         } else {
-            Ok(Recorded::Already)
+            Ok(None)
         };
     }
     if !progress.allows(step) {
@@ -432,27 +527,16 @@ async fn advance(
     if claim.cleaned_up || (ended && step != LaunchProgress::LaunchFailed) {
         return Err(BrokerError::WorkerEnded);
     }
+    Ok(Some(claim))
+}
 
-    let append = lock_run_append(&mut tx, claim.run_id).await?;
-    let calls_docker = matches!(
-        step,
-        LaunchProgress::CreateRequested | LaunchProgress::StartRequested
-    );
-    if calls_docker
-        && has_event(
-            &mut tx,
-            &append,
-            attempt_id,
-            EventKind::CancellationRequested,
-        )
-        .await?
-    {
-        return Err(BrokerError::Cancelled);
-    }
-    if let Some(kind) = step.event() {
-        let event = claim.event(epoch, kind, Payload::new());
-        append_next(&mut tx, &append, &event).await?;
-    }
+async fn store_step(
+    conn: &mut PgConnection,
+    epoch: &BrokerEpoch,
+    attempt_id: Uuid,
+    step: LaunchProgress,
+    container_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE neoraptor.execution_claims \
          SET launch_progress = $2::neoraptor.launch_progress, broker_instance_id = $3, \
@@ -471,10 +555,62 @@ async fn advance(
     .bind(step.label())
     .bind(epoch.instance_id)
     .bind(container_id)
-    .execute(&mut *tx)
+    .execute(conn)
     .await?;
-    commit(tx).await?;
-    Ok(Recorded::Now)
+    Ok(())
+}
+
+async fn refuse_if_cancelled(
+    conn: &mut PgConnection,
+    lock: &RunAppendLock,
+    attempt_id: Uuid,
+) -> Result<(), BrokerError> {
+    if has_event(conn, lock, attempt_id, EventKind::CancellationRequested).await? {
+        return Err(BrokerError::Cancelled);
+    }
+    Ok(())
+}
+
+/// What the attempt was started for, and the operator who started it. An attempt never
+/// changes, so this needs no lock.
+async fn find_start(
+    conn: &mut PgConnection,
+    attempt_id: Uuid,
+) -> Result<(StartIdentity, Uuid), BrokerError> {
+    let (run_id, request_id, approval_id, started_by) = sqlx::query_as(
+        "SELECT run_id, request_id, approval_id, created_by \
+         FROM neoraptor.execution_attempts WHERE id = $1",
+    )
+    .bind(attempt_id)
+    .fetch_optional(conn)
+    .await?
+    .ok_or(BrokerError::NotFound)?;
+    let start = StartIdentity {
+        run_id,
+        request_id,
+        approval_id,
+    };
+    Ok((start, started_by))
+}
+
+/// The final decision on `claim`: denied if there is a reason.
+fn decision_event(
+    claim: &StoredClaim,
+    epoch: &BrokerEpoch,
+    evaluation: &Evaluation,
+    denial: Option<&'static str>,
+) -> NewEvent {
+    let kind = match denial {
+        None => EventKind::LaunchAuthorized,
+        Some(_) => EventKind::LaunchDenied,
+    };
+    let payload = Payload::new()
+        .optional_text("reason", denial)
+        .integer("evaluated_at_unix_us", evaluation.evaluated_at_us);
+    NewEvent {
+        policy_revision_id: Some(evaluation.policy_id),
+        ..claim.event(epoch, kind, payload)
+    }
 }
 
 impl LaunchProgress {
@@ -535,6 +671,13 @@ struct StoredClaim {
     container_id: Option<String>,
     worker_end: Option<String>,
     cleaned_up: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct ListedClaim {
+    #[sqlx(flatten)]
+    claim: StoredClaim,
+    denied: bool,
 }
 
 impl StoredClaim {
@@ -637,7 +780,10 @@ async fn is_supported(
         return Ok(!not_started);
     };
     let needed = match reason {
-        NotStartedReason::LaunchFailed => return Ok(not_started),
+        NotStartedReason::LaunchFailed => {
+            let denied = has_event(conn, lock, claim.attempt_id, EventKind::LaunchDenied).await?;
+            return Ok(not_started && !denied);
+        }
         NotStartedReason::Denied => EventKind::LaunchDenied,
         NotStartedReason::Cancelled => EventKind::CancellationRequested,
     };

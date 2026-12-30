@@ -9,7 +9,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Transaction};
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::Duration;
 use testcontainers_modules::{
     postgres::Postgres,
@@ -328,7 +328,7 @@ pub async fn seed_execution_config(env: &TestEnv, operator_id: Uuid, limits_id: 
                  'default', $3, $4, now())",
     )
     .bind(id)
-    .bind(rand_revision())
+    .bind(next_revision())
     .bind(limits_id)
     .bind(operator_id)
     .execute(&env.control)
@@ -450,7 +450,7 @@ pub async fn seed_approved_request_with(
          VALUES ($1, $2, 'fixture', '10.0.0.5', 8080, $3, now())",
     )
     .bind(fixture_config_id)
-    .bind(rand_revision())
+    .bind(next_revision())
     .bind(operator_id)
     .execute(&env.control)
     .await
@@ -702,34 +702,6 @@ pub async fn begin_as(
     tx
 }
 
-/// Records a permitted launch. Its command belongs to launch authorization.
-pub async fn authorize_launch(
-    env: &TestEnv,
-    epoch: &neoraptor_db::broker::BrokerEpoch,
-    run_id: Uuid,
-    attempt_id: Uuid,
-) {
-    let mut tx = begin_as(env, epoch).await;
-    next_event(
-        &mut *tx,
-        run_id,
-        "launch_authorized",
-        "broker",
-        attempt_id,
-        "{}",
-    )
-    .await;
-    sqlx::query(
-        "UPDATE neoraptor.execution_claims SET launch_progress = 'launch_authorized' \
-         WHERE attempt_id = $1",
-    )
-    .bind(attempt_id)
-    .execute(&mut *tx)
-    .await
-    .expect("authorize the launch");
-    tx.commit().await.expect("commit");
-}
-
 /// The broker claims the attempt, and finds no worker and nothing left to clean up.
 pub async fn confirm_cleanup(env: &TestEnv, attempt_id: Uuid) {
     claim(env, attempt_id).await;
@@ -763,8 +735,10 @@ pub async fn end_unlaunched_attempt(env: &TestEnv, run_id: Uuid, attempt_id: Uui
     );
 }
 
-fn rand_revision() -> i32 {
-    (Uuid::now_v7().as_u128() % 1_000_000_000) as i32
+/// Higher than every earlier one, so the latest seeded configuration is the current one.
+fn next_revision() -> i32 {
+    static LAST: AtomicI32 = AtomicI32::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// A `neoraptor_control` pool whose connections pass through a TCP proxy
