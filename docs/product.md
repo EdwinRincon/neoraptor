@@ -4,7 +4,7 @@
 
 ## Strategy
 
-**Vision:** become a trusted platform for AI-assisted offensive security, starting with a governed web/API pentest workflow and expanding toward enterprise-scale continuous assessment.
+**Vision:** become a trusted platform for AI-assisted offensive security, covering web and API, source code, networks, Active Directory, containers, and cloud, and growing toward enterprise-scale continuous assessment. Web and API come first because the first user needs them and the other surfaces reuse what they build. The proposed order and shared design are in [ADR-035](adr/ADR-035-attack-surface-coverage.md).
 
 **Basis of competition (hypothesis):** NEORAPTOR leads with governance: scope enforced in code outside the model, and verifiable proof of what was authorized and done. Buyers choose it for that trust.
 
@@ -87,8 +87,9 @@ Scope enforcement is always the same. The platform always stops at draft finding
 Long-term directions, each subject to demonstrated value,
 separate authorization, and security/reliability review, include:
 
-- web/API and business-logic assessment;
-- identity and cloud assessment;
+- web/API and business-logic assessment, with source code review;
+- network services, Active Directory, and pivoting;
+- containers, Kubernetes, identity, and cloud assessment;
 - network topology, routing, segmentation, and management-plane validation;
 - evidence-backed cross-layer investigation;
 - [reporting](adr/ADR-026-assessment-report.md), remediation, and retest;

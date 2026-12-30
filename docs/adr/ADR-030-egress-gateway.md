@@ -87,7 +87,8 @@ does not show whether the worker started, so it never sets an outcome alone
 ### Limits
 
 The gateway supports HTTP, HTTPS, and WebSocket. Any other protocol is blocked until
-it has its own checks.
+it has its own checks, proposed in
+[ADR-035](ADR-035-attack-surface-coverage.md#two-levels-of-gateway-check).
 
 ### Acceptance tests
 

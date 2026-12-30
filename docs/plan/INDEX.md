@@ -41,8 +41,9 @@ Milestone gates and the design decisions tied to them, in dependency order. Evid
 | 21 | [ADR-030](../adr/ADR-030-egress-gateway.md) | Egress gateway: scope checked on every request | Decided; not started | Item 9; before any M2 target beyond the fixture |
 | 22 | [ADR-029](../adr/ADR-029-finding-validation.md) | Finding validation | Decided; not started | Item 21; part of M2 |
 | 23 | [ADR-018](../adr/ADR-018-principal-model.md#signed-approvals) | Approvals signed by the operator, verified by the broker | Decided; not started | Item 6; before M4 |
+| 24 | [ADR-035](../adr/ADR-035-attack-surface-coverage.md) | Surfaces beyond web/API, in four tracks | Proposed | Destination kinds: with item 9. Tracks: M2 exit |
 
-Items 1–8 follow the milestone gates below. Items 9–13 and 18–23 are sequenced by dependency; none of them authorizes skipping a gate.
+Items 1–8 follow the milestone gates below. Items 9–13 and 18–24 are sequenced by dependency; none of them authorizes skipping a gate.
 
 **Read before starting.** These decisions bind the work in each milestone:
 
@@ -218,6 +219,8 @@ D. **Full M1 acceptance**
 - No unbounded continuous execution or automatic permission renewal.
 
 ## Later — Additional attack surfaces and advanced coordination
+
+**Proposed change:** [ADR-035](../adr/ADR-035-attack-surface-coverage.md#surfaces-and-order) starts these surfaces after M2, on owned labs, instead of after M5. Until it is approved, the entry criteria below apply.
 
 **Entry criteria**
 - M5 evidence or validated customer demand justifies a specific additional capability.
