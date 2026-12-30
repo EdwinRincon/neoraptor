@@ -7,7 +7,7 @@ use crate::events::{ActorKind, EventKind, NewEvent, append_next};
 use crate::locks::{lock_run_append, lock_run_authorization};
 use crate::payload::Payload;
 use crate::runs::run_eligibility;
-use crate::storage::{StorageError, storage_variant};
+use crate::storage::{StorageError, storage_source, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::{
     AuthorizationDenial, FixtureKey, PROBE_REQUEST_SCHEMA_VERSION, RunEligibility,
@@ -53,14 +53,7 @@ impl std::fmt::Display for ProposeError {
     }
 }
 
-impl std::error::Error for ProposeError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(ProposeError);
 
 storage_variant!(ProposeError);
 
@@ -109,14 +102,7 @@ impl std::fmt::Display for ApproveError {
     }
 }
 
-impl std::error::Error for ApproveError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(ApproveError);
 
 storage_variant!(ApproveError);
 

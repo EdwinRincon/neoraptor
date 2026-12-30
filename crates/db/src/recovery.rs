@@ -11,7 +11,7 @@ use crate::evidence::{
 };
 use crate::locks::{RunCaptureLock, lock_run_append, lock_run_capture};
 use crate::payload::Payload;
-use crate::storage::{StorageError, storage_variant};
+use crate::storage::{StorageError, storage_source, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::{CaptureReasonCode, ObservationAvailability};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -76,14 +76,7 @@ impl std::fmt::Display for RecoverError {
     }
 }
 
-impl std::error::Error for RecoverError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(RecoverError);
 
 storage_variant!(RecoverError);
 
@@ -133,14 +126,7 @@ impl std::fmt::Display for CloseCaptureError {
     }
 }
 
-impl std::error::Error for CloseCaptureError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(CloseCaptureError);
 
 storage_variant!(CloseCaptureError);
 

@@ -3,7 +3,7 @@
 use crate::events::{EventKind, NewEvent, append_next};
 use crate::locks::{RunAppendLock, lock_run_append};
 use crate::payload::Payload;
-use crate::storage::{StorageError, storage_variant};
+use crate::storage::{StorageError, storage_source, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::domain::RunEligibility;
 use sqlx::{PgConnection, PgPool};
@@ -56,14 +56,7 @@ impl std::fmt::Display for CreateRunError {
     }
 }
 
-impl std::error::Error for CreateRunError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(CreateRunError);
 
 storage_variant!(CreateRunError);
 

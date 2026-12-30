@@ -9,7 +9,7 @@ use common::{
 };
 use neoraptor::domain::{AdmissionRejection, ApprovalBindingError, AuthorizationDenial};
 use neoraptor_db::StorageError;
-use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
+use neoraptor_db::admission::{Denial, StartError, StartRequest, StartResult, start_run};
 use sqlx::AssertSqlSafe;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -397,7 +397,10 @@ async fn an_expired_policy_is_denied_and_recorded() {
     ctx.use_fixed_window(p).await;
     let err = ctx.start_at(p, "k", clock).await.unwrap_err();
     assert!(
-        matches!(err, StartError::Denied(AuthorizationDenial::PolicyExpired)),
+        matches!(
+            err,
+            StartError::Refused(Denial::Domain(AuthorizationDenial::PolicyExpired))
+        ),
         "{err}"
     );
     let denial = ctx.assert_only_denial(p, "policy_expired").await;
@@ -414,7 +417,7 @@ async fn a_policy_before_its_validity_is_denied_and_recorded() {
     assert!(
         matches!(
             err,
-            StartError::Denied(AuthorizationDenial::PolicyNotYetValid)
+            StartError::Refused(Denial::Domain(AuthorizationDenial::PolicyNotYetValid))
         ),
         "{err}"
     );
@@ -430,7 +433,10 @@ async fn a_policy_is_expired_exactly_at_valid_until() {
     ctx.use_fixed_window(p).await;
     let err = ctx.start_at(p, "k", clock).await.unwrap_err();
     assert!(
-        matches!(err, StartError::Denied(AuthorizationDenial::PolicyExpired)),
+        matches!(
+            err,
+            StartError::Refused(Denial::Domain(AuthorizationDenial::PolicyExpired))
+        ),
         "{err}"
     );
     NOW.store(CLOSES - 1, Ordering::SeqCst);
@@ -446,9 +452,9 @@ async fn limits_above_the_policy_are_denied_and_recorded() {
     assert!(
         matches!(
             err,
-            StartError::Denied(AuthorizationDenial::Binding(
+            StartError::Refused(Denial::Domain(AuthorizationDenial::Binding(
                 ApprovalBindingError::ResourceLimitsExceeded
-            ))
+            )))
         ),
         "{err}"
     );
@@ -467,7 +473,10 @@ async fn a_repeated_denial_is_recorded_once() {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, StartError::Denied(AuthorizationDenial::PolicyExpired)),
+            matches!(
+                err,
+                StartError::Refused(Denial::Domain(AuthorizationDenial::PolicyExpired))
+            ),
             "{err}"
         );
         NOW.fetch_add(1, Ordering::SeqCst);
@@ -484,7 +493,10 @@ async fn concurrent_identical_denials_record_one_event() {
     let slot = hold_lock(&ctx.env, 1, None).await;
     let (a, b) = overlapping(&ctx.env, slot, ctx.start(p, "k1"), ctx.start(p, "k2")).await;
     for result in [a, b] {
-        assert!(matches!(result, Err(StartError::Revoked)), "{result:?}");
+        assert!(
+            matches!(result, Err(StartError::Refused(Denial::Revoked))),
+            "{result:?}"
+        );
     }
     ctx.assert_only_denial(p, "policy_revoked").await;
 }
@@ -588,7 +600,7 @@ async fn a_lost_commit_on_a_denial_is_indeterminate_and_a_retry_is_denied() {
         "{err:?}"
     );
     let err = ctx.start(p, "k").await.unwrap_err();
-    assert!(matches!(err, StartError::Revoked), "{err}");
+    assert!(matches!(err, StartError::Refused(Denial::Revoked)), "{err}");
     ctx.assert_only_denial(p, "policy_revoked").await;
 }
 
@@ -598,7 +610,7 @@ async fn a_revoked_policy_is_denied_and_recorded() {
     let p = ctx.prepare().await;
     ctx.revoke(p).await;
     let err = ctx.start(p, "k").await.unwrap_err();
-    assert!(matches!(err, StartError::Revoked), "{err}");
+    assert!(matches!(err, StartError::Refused(Denial::Revoked)), "{err}");
     ctx.assert_only_denial(p, "policy_revoked").await;
 }
 
@@ -640,7 +652,10 @@ async fn a_superseded_policy_is_denied_and_recorded() {
         .await
         .expect("insert a later policy revision");
     let err = ctx.start(p, "k").await.unwrap_err();
-    assert!(matches!(err, StartError::PolicySuperseded), "{err}");
+    assert!(
+        matches!(err, StartError::Refused(Denial::PolicySuperseded)),
+        "{err}"
+    );
     ctx.assert_only_denial(p, "policy_superseded").await;
 }
 
@@ -650,7 +665,10 @@ async fn a_superseded_fixture_configuration_is_denied_and_recorded() {
     let p = ctx.prepare().await;
     insert_fixture_config(&ctx.env, ctx.operator_id, 2, "fixture").await;
     let err = ctx.start(p, "k").await.unwrap_err();
-    assert!(matches!(err, StartError::FixtureConfigSuperseded), "{err}");
+    assert!(
+        matches!(err, StartError::Refused(Denial::FixtureConfigSuperseded)),
+        "{err}"
+    );
     ctx.assert_only_denial(p, "fixture_config_superseded").await;
 }
 
@@ -661,7 +679,7 @@ async fn a_superseded_execution_configuration_is_denied_and_recorded() {
     insert_execution_config(&ctx.env, ctx.operator_id, 2, ctx.ceilings).await;
     let err = ctx.start(p, "k").await.unwrap_err();
     assert!(
-        matches!(err, StartError::ExecutionConfigSuperseded),
+        matches!(err, StartError::Refused(Denial::ExecutionConfigSuperseded)),
         "{err}"
     );
     ctx.assert_only_denial(p, "execution_config_superseded")
@@ -1065,7 +1083,7 @@ async fn admission_waits_for_an_in_flight_revocation() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare().await;
     let err = start_during_policy_change(&ctx, p, REVOKE).await;
-    assert!(matches!(err, StartError::Revoked), "{err}");
+    assert!(matches!(err, StartError::Refused(Denial::Revoked)), "{err}");
     ctx.assert_only_denial(p, "policy_revoked").await;
 }
 
@@ -1074,7 +1092,10 @@ async fn admission_waits_for_an_in_flight_policy_revision() {
     let ctx = Ctx::new().await;
     let p = ctx.prepare().await;
     let err = start_during_policy_change(&ctx, p, NEXT_POLICY_REVISION).await;
-    assert!(matches!(err, StartError::PolicySuperseded), "{err}");
+    assert!(
+        matches!(err, StartError::Refused(Denial::PolicySuperseded)),
+        "{err}"
+    );
     ctx.assert_only_denial(p, "policy_superseded").await;
 }
 
@@ -1132,7 +1153,10 @@ async fn assert_expiry_during_lock_wait(class: i32, clock: fn() -> SystemTime, n
 
     let err = start.await.expect("task").expect_err("must be denied");
     assert!(
-        matches!(err, StartError::Denied(AuthorizationDenial::PolicyExpired)),
+        matches!(
+            err,
+            StartError::Refused(Denial::Domain(AuthorizationDenial::PolicyExpired))
+        ),
         "{err}"
     );
     let denial = ctx.assert_only_denial(p, "policy_expired").await;

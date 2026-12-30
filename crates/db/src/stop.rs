@@ -8,7 +8,7 @@ use crate::events::{EventKind, NewEvent, append_next, recorded_by};
 use crate::locks::{RunAppendLock, RunAuthorizationLock, lock_run_append, lock_run_authorization};
 use crate::payload::Payload;
 use crate::replay::{LoadRun, LoadRunError, replay};
-use crate::storage::{StorageError, storage_variant};
+use crate::storage::{StorageError, storage_source, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::replay::{ReplayError, RunFact};
 use sqlx::{PgConnection, PgPool};
@@ -67,14 +67,7 @@ impl std::fmt::Display for RevokeError {
     }
 }
 
-impl std::error::Error for RevokeError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(RevokeError);
 
 storage_variant!(RevokeError);
 

@@ -8,7 +8,7 @@
 use crate::events::{EventKind, NewEvent, append_next};
 use crate::locks::{RunAppendLock, RunCaptureLock, lock_run_append, lock_run_capture};
 use crate::payload::Payload;
-use crate::storage::{StorageError, storage_variant};
+use crate::storage::{StorageError, storage_source, storage_variant};
 use crate::transaction::{begin_write, commit};
 use neoraptor::capture::{
     ApprovedCapture, CaptureAccounting, CaptureAccountingError, CaptureReservation,
@@ -142,14 +142,7 @@ impl std::fmt::Display for CaptureError {
     }
 }
 
-impl std::error::Error for CaptureError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(CaptureError);
 
 storage_variant!(CaptureError);
 

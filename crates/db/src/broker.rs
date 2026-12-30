@@ -9,7 +9,7 @@ use crate::labels::labels;
 use crate::locks::{RunAppendLock, lock_run_append};
 use crate::payload::Payload;
 use crate::replay::{outcome_codes, parse_outcome};
-use crate::storage::StorageError;
+use crate::storage::{StorageError, storage_source};
 use crate::transaction::{begin_write, commit};
 use neoraptor::domain::{ExecutionOutcome, NotStartedReason};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -137,14 +137,7 @@ impl std::fmt::Display for BrokerError {
     }
 }
 
-impl std::error::Error for BrokerError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(BrokerError);
 
 /// The two codes are raised by the triggers that fence brokers.
 impl From<sqlx::Error> for BrokerError {

@@ -1,7 +1,6 @@
 //! Loads an approved request from storage and lets the domain decide whether
 //! it is authorized. No authorization rule lives in SQL.
 
-use crate::admission::StartError;
 use crate::limits::StoredLimits;
 use crate::storage::{StorageError, storage_variant};
 use neoraptor::domain::*;
@@ -28,16 +27,6 @@ pub(crate) enum EvaluationError {
 }
 
 storage_variant!(EvaluationError);
-
-impl From<EvaluationError> for StartError {
-    fn from(error: EvaluationError) -> Self {
-        match error {
-            EvaluationError::NotFound => Self::NotFound,
-            EvaluationError::Inconsistent(what) => Self::Inconsistent(what),
-            EvaluationError::Storage(e) => Self::Storage(e),
-        }
-    }
-}
 
 /// A completed evaluation of one stored policy revision.
 #[derive(Debug)]
@@ -84,18 +73,6 @@ impl Denial {
                 Binding::FixtureKeyMismatch => "fixture_key_mismatch",
                 Binding::ResourceLimitsExceeded => "resource_limits_exceeded",
             },
-        }
-    }
-}
-
-impl From<Denial> for StartError {
-    fn from(denial: Denial) -> Self {
-        match denial {
-            Denial::Revoked => Self::Revoked,
-            Denial::PolicySuperseded => Self::PolicySuperseded,
-            Denial::FixtureConfigSuperseded => Self::FixtureConfigSuperseded,
-            Denial::ExecutionConfigSuperseded => Self::ExecutionConfigSuperseded,
-            Denial::Domain(denial) => Self::Denied(denial),
         }
     }
 }

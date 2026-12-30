@@ -10,7 +10,7 @@ use common::{
 };
 use neoraptor::domain::{AdmissionRejection, RunLifecycle};
 use neoraptor_db::StorageError;
-use neoraptor_db::admission::{StartError, StartRequest, StartResult, start_run};
+use neoraptor_db::admission::{Denial, StartError, StartRequest, StartResult, start_run};
 use neoraptor_db::replay::{LoadRun, LoadRunError, load_run};
 use neoraptor_db::slot::{Released, release_slot};
 use neoraptor_db::stop::{
@@ -232,7 +232,7 @@ async fn a_revocation_is_recorded_and_prevents_a_start() {
             )]
         );
         let err = ctx.start(a).await.unwrap_err();
-        assert!(matches!(err, StartError::Revoked), "{err}");
+        assert!(matches!(err, StartError::Refused(Denial::Revoked)), "{err}");
     }
 }
 

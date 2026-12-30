@@ -4,7 +4,7 @@
 //! it is written. This command asks first, so a caller learns what is still missing.
 
 use crate::locks::lock_slot;
-use crate::storage::{StorageError, storage_variant};
+use crate::storage::{StorageError, storage_source, storage_variant};
 use crate::transaction::{begin_write, commit};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -72,14 +72,7 @@ impl std::fmt::Display for ReleaseError {
     }
 }
 
-impl std::error::Error for ReleaseError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(ReleaseError);
 
 storage_variant!(ReleaseError);
 

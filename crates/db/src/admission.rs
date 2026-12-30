@@ -1,16 +1,16 @@
 //! Admission and start idempotency (docs/m1-protocol.md).
 
-use crate::authorization::{Denial, Evaluation, StartIdentity, authorize};
+pub use crate::authorization::Denial;
+use crate::authorization::{Evaluation, EvaluationError, StartIdentity, authorize};
 use crate::events::{EventKind, NewEvent, append_next};
 use crate::locks::{RunAppendLock, lock_run_append, lock_run_authorization, lock_slot};
 use crate::payload::Payload;
 use crate::runs::run_eligibility;
-use crate::storage::{StorageError, storage_variant};
+use crate::storage::{StorageError, storage_source, storage_variant};
 use crate::transaction::{begin_write, commit, lock_active_operator};
 use neoraptor::capture::CaptureAccounting;
 use neoraptor::domain::{
-    AdmissionOutcome, AdmissionRejection, AuthorizationDenial, CaptureBudget, ExecutionSlotState,
-    decide_admission,
+    AdmissionOutcome, AdmissionRejection, CaptureBudget, ExecutionSlotState, decide_admission,
 };
 use sqlx::{PgConnection, PgPool};
 use std::time::SystemTime;
@@ -46,14 +46,8 @@ pub enum StartError {
     OperatorNotActive,
     /// No such request or approval in this run.
     NotFound,
-    Revoked,
-    /// The approval's policy revision is not the run's highest revision.
-    PolicySuperseded,
-    /// A newer configuration of the approved fixture exists.
-    FixtureConfigSuperseded,
-    /// A newer execution configuration exists.
-    ExecutionConfigSuperseded,
-    Denied(AuthorizationDenial),
+    /// The approved request may not start now.
+    Refused(Denial),
     /// Stored state is missing or unreadable. Names what.
     Inconsistent(&'static str),
     Storage(StorageError),
@@ -66,31 +60,26 @@ impl std::fmt::Display for StartError {
             Self::KeyConflict => f.write_str("idempotency key used for a different request"),
             Self::OperatorNotActive => f.write_str("operator is not active"),
             Self::NotFound => f.write_str("request or approval not found"),
-            Self::Revoked => f.write_str("policy is revoked"),
-            Self::PolicySuperseded => f.write_str("policy revision is superseded"),
-            Self::FixtureConfigSuperseded => {
-                f.write_str("fixture configuration revision is superseded")
-            }
-            Self::ExecutionConfigSuperseded => {
-                f.write_str("execution configuration revision is superseded")
-            }
-            Self::Denied(denial) => write!(f, "authorization denied: {denial:?}"),
+            Self::Refused(denial) => write!(f, "start refused: {}", denial.reason()),
             Self::Inconsistent(what) => write!(f, "stored state is inconsistent: {what}"),
             Self::Storage(e) => write!(f, "{e}"),
         }
     }
 }
 
-impl std::error::Error for StartError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
+storage_source!(StartError);
+
+storage_variant!(StartError);
+
+impl From<EvaluationError> for StartError {
+    fn from(error: EvaluationError) -> Self {
+        match error {
+            EvaluationError::NotFound => Self::NotFound,
+            EvaluationError::Inconsistent(what) => Self::Inconsistent(what),
+            EvaluationError::Storage(e) => Self::Storage(e),
         }
     }
 }
-
-storage_variant!(StartError);
 
 /// Resolves `request` to one durable result in one transaction. The caller has
 /// already authenticated `operator_id`; this checks that it is still active.
@@ -134,7 +123,7 @@ pub async fn start_run(
             .await?;
             commit(tx).await?;
         }
-        return Err(denial.into());
+        return Err(StartError::Refused(denial));
     }
     let policy_id = evaluation.policy_id;
 

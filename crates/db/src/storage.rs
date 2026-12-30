@@ -82,3 +82,18 @@ macro_rules! storage_variant {
     };
 }
 pub(crate) use storage_variant;
+
+/// Implements `Error` for a command's error whose only cause is its `Storage` variant.
+macro_rules! storage_source {
+    ($error:ty) => {
+        impl std::error::Error for $error {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                match self {
+                    Self::Storage(e) => std::error::Error::source(e),
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+pub(crate) use storage_source;

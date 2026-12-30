@@ -3,7 +3,7 @@
 use crate::labels::labels;
 use crate::locks::{RunAppendLock, lock_run_append};
 use crate::payload::Payload;
-use crate::storage::{StorageError, storage_variant};
+use crate::storage::{StorageError, storage_source, storage_variant};
 use crate::transaction::{begin_write, commit};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -133,14 +133,7 @@ impl std::fmt::Display for AppendError {
     }
 }
 
-impl std::error::Error for AppendError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(e) => std::error::Error::source(e),
-            _ => None,
-        }
-    }
-}
+storage_source!(AppendError);
 
 storage_variant!(AppendError);
 

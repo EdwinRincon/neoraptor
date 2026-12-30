@@ -318,7 +318,7 @@ async fn a_new_policy_revision_revokes_the_previous_one() {
         "policy_revoked"
     );
     let err = ctx.start(&first).await.unwrap_err();
-    assert!(matches!(err, StartError::Revoked), "{err}");
+    assert!(matches!(err, StartError::Refused(Denial::Revoked)), "{err}");
 
     // A revision that an operator already revoked keeps its own reason.
     ctx.revoke(&second.policy).await;
@@ -617,7 +617,7 @@ async fn a_policy_can_be_approved_before_it_becomes_valid() {
     assert!(
         matches!(
             err,
-            StartError::Denied(AuthorizationDenial::PolicyNotYetValid)
+            StartError::Refused(Denial::Domain(AuthorizationDenial::PolicyNotYetValid))
         ),
         "{err}"
     );
