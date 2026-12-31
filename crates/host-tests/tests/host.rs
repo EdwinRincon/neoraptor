@@ -54,6 +54,8 @@ const PRIVATE: &str = "10.255.255.1:80";
 const PUBLIC: &str = "192.0.2.1:80";
 const METADATA: &str = "169.254.169.254:80";
 const IPV6: &str = "[2001:db8::1]:80";
+/// Reserved too, but it exists in DNS.
+const OUTSIDE_NAME: &str = "example.org";
 
 // --- Environment -------------------------------------------------------------
 
@@ -508,13 +510,13 @@ fn docker_isolation_holds_without_the_fence() {
     }
     let resolve = |name| probe(WORKER, &["resolve", name]);
     assert_eq!(resolve("neoraptor-test-fixture"), Result::Reached);
-    let outside = run(PROBE, &["resolve", "example.com"]);
+    let outside = run(PROBE, &["resolve", OUTSIDE_NAME]);
     assert_eq!(
         result(&outside),
         Result::Reached,
         "this host resolves names"
     );
-    assert_eq!(resolve("example.com"), Result::NoAnswer);
+    assert_eq!(resolve(OUTSIDE_NAME), Result::NoAnswer);
 }
 
 /// The same rules on an ordinary Docker network, which has a gateway and a way out. The
