@@ -864,9 +864,9 @@ contradicts:
 #### Broker process
 
 The program that calls the commands above, and the host it runs on. **`Proposed`**, except
-the rules of the fence, `deploy/host/fence.nft`, and of the input firewall,
-`deploy/host/input.nft`, which are `Tested` without Docker; see [status](plan/STATUS.md).
-Nothing loads them on a host yet.
+the host setup in `deploy/host`: the fence, the input firewall, and `neoraptor-host`, which
+installs them. Those are `Tested` without a real host or Docker; see
+[status](plan/STATUS.md).
 
 **Supported host.** One dedicated virtual machine. The broker checks each value at startup
 and does not enable dispatch if one differs:
@@ -890,6 +890,15 @@ Docker forwards the published ports of containers, so they skip the rules for tr
 host. That is why the firewall also filters traffic through it. Nothing is routed from the
 execution bridge or to it. The operator's address and the interface come from
 `/etc/neoraptor/settings.nft`, so the rules contain no setting of one machine.
+
+**Installing.** `neoraptor-host` runs as root on the supported host:
+
+| Command | Effect |
+|---|---|
+| `install <operator IPv4> <interface>` | Installs the rules and services, loads the fence, and creates the Docker network. The first install also restarts Docker, so it is refused while a container runs. Does not start the input firewall |
+| `try-input` | Loads the input firewall for a limited time, then removes it unless it was confirmed, so a mistake cannot lock the operator out. Refused without an SSH session from the operator's address |
+| `confirm-input` | Keeps exactly the rules that were tried, also after a restart. Needs a new SSH session, which proves that the firewall lets one in |
+| `uninstall` | Removes all of it |
 
 The exact versions are recorded in [status](plan/STATUS.md) when the tests below first pass
 there. A new Docker major version is supported only after they pass again. Docker Desktop is
@@ -945,10 +954,12 @@ The table counts what it drops:
 
 The broker reads the counters before it opens the entry, and again while the entry still
 exists. After the entry ends, repeated packets of the approved connection also raise
-`worker` and `fixture`, so a later reading proves nothing.
+`worker` and `fixture`, so a later reading proves nothing. With `br_netfilter` loaded, the
+kernel keeps an incomplete set of fragments before the fence, so `fragment` does not count it.
 
 The table fails open if someone removes it, and Debian's own `nftables` service starts by
-clearing every table. The setup therefore disables that service, and while an attempt runs
+clearing every table. The setup therefore refuses to install while that service is enabled
+or active, and while an attempt runs
 the broker compares the table every 500 ms and cancels if it differs. It compares the rules
 and the entries of `open`, not the counter values or the remaining time.
 
@@ -1001,8 +1012,10 @@ must work at the same moment:
 | The approved endpoint after Docker restarts | As the fence says, not open |
 
 Each of the two layers is also tested with the other removed. CI does not run these tests.
-It runs only the tests of the fence rules, in private network namespaces without Docker, to
-catch regressions; that is not evidence for the supported host.
+It runs only the tests of the rules, in private network namespaces, and of `neoraptor-host`,
+with stand-ins for Docker and systemd, to catch regressions; that is not evidence for the
+supported host. `crates/host-tests/tests/host.rs` holds the tests that need the real host,
+and says how to run them. Those that need a broker come with it.
 
 **Build order.** Each step is a task of its own:
 

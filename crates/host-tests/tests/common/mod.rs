@@ -7,6 +7,8 @@
 // Every test program compiles this file and uses only a part of it.
 #![allow(dead_code)]
 
+pub mod frames;
+
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;

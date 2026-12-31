@@ -4,10 +4,11 @@
 //! - `connect ADDRESS:PORT` exits with 0 if an echo returns, and 3 if nothing answers.
 //! - `hold ADDRESS:PORT` prints `open`, then echoes until an answer is missing.
 //! - `send ADDRESS:PORT SIZE [SOURCE_PORT]` sends one UDP datagram.
+//! - `resolve NAME` exits with 0 if the name has an address, and 3 if not.
 //! - `flood ADDRESS:PORT MILLISECONDS` sends small UDP datagrams without a pause.
 
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ fn main() -> ExitCode {
         ["hold", address] => hold(parse(address)),
         ["send", address, size] => send(parse(address), parse(size), 0),
         ["send", address, size, source] => send(parse(address), parse(size), parse(source)),
+        ["resolve", name] => resolve(name),
         ["flood", address, milliseconds] => {
             flood(parse(address), Duration::from_millis(parse(milliseconds)))
         }
@@ -97,6 +99,13 @@ fn hold(address: SocketAddr) -> io::Result<()> {
         thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+fn resolve(name: &str) -> io::Result<()> {
+    match (name, 0).to_socket_addrs() {
+        Ok(_) => Ok(()),
+        Err(error) => Err(io::Error::new(ErrorKind::TimedOut, error)),
+    }
 }
 
 /// With port 0 the kernel chooses the source port.

@@ -91,23 +91,33 @@ authorization.
 - The [fence rules](../m1-protocol.md#broker-process): only the approved TCP connection and
   the ARP that it needs pass between the worker and the fixture, only while the attempt's
   entry exists, and suspicious frames are counted. Tested between simulated containers in
-  private network namespaces, not with Docker. Nothing loads the rules on a host yet.
+  private network namespaces, not with Docker.
 
 **Input firewall (`deploy/host/input.nft`)**
 
 - The [firewall rules](../m1-protocol.md#broker-process): from outside, only SSH from the
   operator reaches the host, published container ports are not reachable, and nothing is
-  routed from or to the execution bridge. Tested in the same way. Nothing loads the rules
-  on a host yet, and the rule for `br_netfilter` is not tested.
+  routed from or to the execution bridge. Tested in the same way. The rule for
+  `br_netfilter` is not tested.
+
+**Host setup (`deploy/host/neoraptor-host` and its services)**
+
+- [Installing and removing](../m1-protocol.md#broker-process) the rules, their services,
+  and the Docker network, and trying the input firewall with a timed rollback. Tested in
+  private namespaces with stand-ins for `docker`, `systemctl`, and `systemd-run`. It has
+  never run on a real host.
+- The tests with real Docker (`crates/host-tests/tests/host.rs`) compile but have never
+  run, so nothing here is evidence for the supported host yet.
 
 **Evidence**, 2026-12-31 unless a row says otherwise, on Debian 13, kernel 6.12.123, cargo
 1.95.0, Docker 29.10.2, nftables 1.1.3, incremental build with sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test --locked --workspace --no-fail-fast` | 379 passed, 0 failed: 57 domain, 295 against `postgres:18-alpine`, 2 container-free, 16 fence, 9 input firewall |
+| `cargo test --locked --workspace --no-fail-fast` | 397 passed, 0 failed, 8 ignored: 57 domain, 295 against `postgres:18-alpine`, 2 container-free, 16 fence, 9 input firewall, 18 host setup. The ignored ones need the installed host setup |
 | `cargo test --locked -p neoraptor-host-tests --test fence_rules`, 14 copies at once on 4 CPUs, 5 times | 70 of 70 runs passed |
 | Each rule of `input.nft` broken in turn, 17 changes, with `cargo test --locked -p neoraptor-host-tests --test input_rules` | 16 noticed by a test. The other is the rule for `br_netfilter`, which is not loaded here |
+| `neoraptor-host` broken in turn, 38 changes, with `cargo test --locked -p neoraptor-host-tests --test setup` | 34 noticed. Of the other 4, two were redundant lines, now deleted, and two were gaps in the tests, now closed; 5 further changes were all noticed |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |
@@ -129,9 +139,8 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-API and authentication, broker, worker, and client. Network enforcement on a host: the
-Docker network, the services that load the rules, and the timed rollback of the input
-firewall.
+API and authentication, broker, worker, and client. The network rules are not installed on
+any host.
 
 ## Open items
 
@@ -163,7 +172,7 @@ event.
 
 ## Next eligible task
 
-Finish the first step of the [broker process](../m1-protocol.md#broker-process): the host
-setup, with the timed rollback of the input firewall, and the tests with real Docker. It
-needs explicit authorization. The steps after it are in the
+Finish the first step of the [broker process](../m1-protocol.md#broker-process): install the
+host setup on the supported host and pass the tests with real Docker. It needs explicit
+authorization. The steps after it are in the
 [build order](INDEX.md#build-order).

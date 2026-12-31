@@ -62,8 +62,11 @@ jobs:
         env:
           SQLX_OFFLINE: "true"
 
-      # The fence tests need `nft`, and private namespaces, which Ubuntu restricts.
-      - name: Prepare the fence tests
+      - name: shellcheck (host setup)
+        run: shellcheck deploy/host/neoraptor-host
+
+      # The host tests need `nft`, and private namespaces, which Ubuntu restricts.
+      - name: Prepare the host tests
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get update
