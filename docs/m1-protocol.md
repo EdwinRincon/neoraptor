@@ -865,8 +865,8 @@ contradicts:
 
 The program that calls the commands above, and the host it runs on. **`Proposed`**, except
 the host setup in `deploy/host`: the fence, the input firewall, and `neoraptor-host`, which
-installs them. Those are `Tested` without a real host or Docker; see
-[status](plan/STATUS.md).
+installs them. Those are `Tested`; [status](plan/STATUS.md) says what was tested on the
+supported host.
 
 **Supported host.** One dedicated virtual machine. The broker checks each value at startup
 and does not enable dispatch if one differs:
