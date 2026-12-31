@@ -1,0 +1,97 @@
+# The network fence (docs/m1-protocol.md#broker-process).
+#
+# It drops every frame on the execution bridge except one approved TCP conversation. It is
+# separate from Docker's own rules and can only drop.
+#
+# Load it with `nft -f`. The first two statements and the new table are one transaction:
+# a reload never leaves the bridge without the table, and a file with an error changes
+# nothing. A reload empties the set `open`, so it closes the fence.
+
+define exec_bridge = "neo-exec0"
+define fixture_mac = 02:6e:65:6f:00:02
+define fixture_ip = 10.213.77.2
+define worker_mac = 02:6e:65:6f:00:03
+define worker_ip = 10.213.77.3
+
+table bridge neoraptor_fence
+delete table bridge neoraptor_fence
+
+table bridge neoraptor_fence {
+	# Worker MAC, worker address, fixture address, fixture port. The broker adds one
+	# entry for an attempt, and the kernel removes it at the timeout.
+	set open {
+		type ether_addr . ipv4_addr . ipv4_addr . inet_service
+		flags timeout
+	}
+
+	# Expected on every normal start.
+	counter from_host {}
+	counter announcement {}
+
+	# Each of these makes an attempt suspicious.
+	counter to_host {}
+	counter fragment {}
+	counter worker {}
+	counter fixture {}
+	counter unknown {}
+
+	# Between two containers. The bridge name is compared for each frame, so the table
+	# can load before the bridge exists. Frames on other bridges pass.
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		meta ibrname $exec_bridge goto between_containers
+	}
+
+	# From a container to the host. A broadcast is also delivered here, so the ARP frames
+	# that every approved connection needs arrive too. They are dropped without a count.
+	chain input {
+		type filter hook input priority filter; policy accept;
+		meta ibrname $exec_bridge jump expected_arp
+		meta ibrname $exec_bridge counter name to_host drop
+	}
+
+	# From the host to a container.
+	chain output {
+		type filter hook output priority filter; policy accept;
+		meta obrname $exec_bridge counter name from_host drop
+	}
+
+	chain between_containers {
+		# The rules below would accept an approved frame with a VLAN tag.
+		ether type { 8021q, 8021ad } goto refuse
+
+		ip frag-off & 0x3fff != 0 counter name fragment drop
+
+		# ARP goes to everyone or to the other side, and carries no data: 28 bytes, padded
+		# to at most 46.
+		ether type arp ether daddr != { ff:ff:ff:ff:ff:ff, $worker_mac, $fixture_mac } goto refuse
+		ether type arp meta length > 46 goto refuse
+
+		ether saddr $worker_mac arp saddr ether $worker_mac arp saddr ip $worker_ip arp daddr ip $fixture_ip accept
+		ether saddr $fixture_mac arp saddr ether $fixture_mac arp saddr ip $fixture_ip arp daddr ip $worker_ip accept
+		ether saddr $worker_mac arp saddr ether $worker_mac arp saddr ip $worker_ip arp daddr ip $worker_ip counter name announcement drop
+		ether saddr $fixture_mac arp saddr ether $fixture_mac arp saddr ip $fixture_ip arp daddr ip $fixture_ip counter name announcement drop
+
+		# Worker to fixture.
+		ether daddr $fixture_mac ether saddr . ip saddr . ip daddr . tcp dport @open accept
+
+		# Fixture to worker: the reverse of an entry, and never the first packet of a
+		# connection, which has neither ACK nor RST.
+		ether saddr $fixture_mac tcp flags & (ack | rst) != 0 ether daddr . ip daddr . ip saddr . tcp sport @open accept
+
+		goto refuse
+	}
+
+	chain expected_arp {
+		ether daddr != ff:ff:ff:ff:ff:ff return
+		meta length > 46 return
+		ether saddr $worker_mac arp saddr ether $worker_mac arp saddr ip $worker_ip arp daddr ip { $worker_ip, $fixture_ip } drop
+		ether saddr $fixture_mac arp saddr ether $fixture_mac arp saddr ip $fixture_ip arp daddr ip { $worker_ip, $fixture_ip } drop
+	}
+
+	chain refuse {
+		ether saddr $worker_mac counter name worker drop
+		ether saddr $fixture_mac counter name fixture drop
+		counter name unknown drop
+	}
+}

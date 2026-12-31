@@ -86,19 +86,27 @@ authorization.
   permission check: decided once for each attempt, strictly ordered against a revocation
   and an operator's deactivation, and recorded either way.
 
-**Evidence**, 2026-12-30, cargo 1.95.0, Docker 29.10.2, incremental build with
-sqlx 0.9.1:
+**Network fence (`deploy/host/fence.nft`)**
+
+- The [fence rules](../m1-protocol.md#broker-process): only the approved TCP connection and
+  the ARP that it needs pass between the worker and the fixture, only while the attempt's
+  entry exists, and suspicious frames are counted. Tested between simulated containers in
+  private network namespaces, not with Docker. Nothing loads the rules on a host yet.
+
+**Evidence**, 2026-12-31 unless a row says otherwise, on Debian 13, kernel 6.12.123, cargo
+1.95.0, Docker 29.10.2, nftables 1.1.3, incremental build with sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 354 passed, 0 failed: 57 domain, 295 against `postgres:18-alpine`, 2 container-free. The database test files were split with `--test` into two commands run at once. |
+| `cargo test --locked --workspace --no-fail-fast` | 370 passed, 0 failed: 57 domain, 295 against `postgres:18-alpine`, 2 container-free, 16 fence |
+| `cargo test --locked -p neoraptor-host-tests --test fence_rules`, 14 copies at once on 4 CPUs, 5 times | 70 of 70 runs passed |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |
-| `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, with `deny.toml` |
-| Storing 10 MiB of evidence through `append_bytes`, 1 MiB at a time, debug build, local container | 0.25 s and 0.26 s; 2.47 s and 2.52 s before, at one transaction for each 16 KiB |
-| Script on a throwaway container (`--log-driver none`, `docker start -a`), Docker Desktop, for the [worker output channel](../m1-protocol.md#worker-output-channel) | 1,000,000 bytes arrived in 8 of 8 fast exits. With the reader paused, the writer stopped at 30 of 1,600 blocks of 64 KiB. With the reader gone, it wrote all 1,600 and kept running. To be repeated on the selected host. |
-| Script on throwaway networks, Docker Desktop, Engine 29.10.2, for the [broker process](../m1-protocol.md#broker-process) | On an `--internal` network a worker reached the fixture, the host's bridge address, and another container on the bridge. With `gateway_mode_ipv4=isolated` it no longer reached the host, but still reached the other container. In both, a public address, the metadata address, another bridge, and outside names were not reachable. With `isolated`, the host had no address or route for the subnet. The fixture could open a connection to the worker. A worker without capabilities could not change its address or MAC, or open a raw socket. The `nftables` fence is not tested. |
+| `cargo deny check advisories bans sources` | 2026-12-30: `advisories ok, bans ok, sources ok`, with `deny.toml` |
+| Storing 10 MiB of evidence through `append_bytes`, 1 MiB at a time, debug build, local container | 2026-12-30: 0.25 s and 0.26 s; 2.47 s and 2.52 s before, at one transaction for each 16 KiB |
+| Script on a throwaway container (`--log-driver none`, `docker start -a`), Docker Desktop, for the [worker output channel](../m1-protocol.md#worker-output-channel) | 2026-12-30: 1,000,000 bytes arrived in 8 of 8 fast exits. With the reader paused, the writer stopped at 30 of 1,600 blocks of 64 KiB. With the reader gone, it wrote all 1,600 and kept running. To be repeated on the selected host. |
+| Script on throwaway networks, Docker Desktop, Engine 29.10.2, for the [broker process](../m1-protocol.md#broker-process) | 2026-12-30: On an `--internal` network a worker reached the fixture, the host's bridge address, and another container on the bridge. With `gateway_mode_ipv4=isolated` it no longer reached the host, but still reached the other container. In both, a public address, the metadata address, another bridge, and outside names were not reachable. With `isolated`, the host had no address or route for the subnet. The fixture could open a connection to the worker. A worker without capabilities could not change its address or MAC, or open a raw socket. The `nftables` fence was not part of this check. |
 
 Before the typed columns, the two lock-wait expiry tests were also run against
 deliberately broken copies: both fail if the clock is read before the locks, and the append-lock test fails if
@@ -113,7 +121,8 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-API and authentication, broker, worker, network enforcement, and client.
+API and authentication, broker, worker, and client. Network enforcement on a host: the
+input firewall, the Docker network, and the services that load the rules.
 
 ## Open items
 
@@ -145,7 +154,7 @@ event.
 
 ## Next eligible task
 
-Build the first step of the [broker process](../m1-protocol.md#broker-process): the host
-setup and the network fence, with their reachability tests. It needs a Debian 13 virtual
-machine and explicit authorization. The steps after it are in the
+Continue the first step of the [broker process](../m1-protocol.md#broker-process): the input
+firewall with its rollback and rule tests, then the host setup and the tests with real
+Docker. Each needs explicit authorization. The steps after it are in the
 [build order](INDEX.md#build-order).

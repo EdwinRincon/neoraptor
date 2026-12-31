@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, "feat/**"]
   # Any base branch, so a pull request stacked on another one is checked too.
   pull_request:
 
@@ -61,6 +61,13 @@ jobs:
         run: cargo check --locked --workspace
         env:
           SQLX_OFFLINE: "true"
+
+      # The fence tests need `nft`, and private namespaces, which Ubuntu restricts.
+      - name: Prepare the fence tests
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends nftables
 
       - name: cargo test --workspace
         run: cargo test --locked --workspace

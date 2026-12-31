@@ -5,15 +5,18 @@ aim is to let teams run authorized assessments where scope is enforced in code
 and every action leaves reviewable evidence. See
 [product direction](docs/product.md).
 
-**It cannot run an assessment yet.** What exists is the domain model (`crates/domain`) and
-the first part of the PostgreSQL persistence layer (`crates/db`). There is no API,
-broker, worker, or client. Verified results are in
+**It cannot run an assessment yet.** What exists is the domain model (`crates/domain`),
+the first part of the PostgreSQL persistence layer (`crates/db`), and the rules of the
+network fence (`deploy/host`), which nothing loads yet. There is no API, broker, worker, or
+client. Verified results are in
 [status](docs/plan/STATUS.md).
 
 ## Build and test
 
 You need Rust 1.95.0, which `rust-toolchain.toml` selects, and a running Docker
-daemon: the database tests start disposable PostgreSQL containers.
+daemon: the database tests start disposable PostgreSQL containers. The fence tests
+(`crates/host-tests`) need Linux with `nftables`, `iproute2`, `ping`, and unprivileged user
+namespaces, but not root.
 
 ```sh
 cargo test --workspace --locked
@@ -27,8 +30,8 @@ cargo test -p neoraptor --locked
 
 With [`just`](https://github.com/casey/just), `just lint` checks formatting,
 Clippy, and dependencies (needs `cargo-deny`), and `just ci` adds the build check
-and tests. [CI](.github/workflows/ci.yml) runs similar checks on pushes and pull
-requests to `master`.
+and tests. [CI](.github/workflows/ci.yml) runs similar checks on pull requests and on
+pushes to `master` and `feat/` branches.
 
 ## Documentation
 
