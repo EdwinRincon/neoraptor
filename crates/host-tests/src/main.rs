@@ -3,7 +3,7 @@
 //! - `echo PORT...` answers on every port, after printing `ready`.
 //! - `connect ADDRESS:PORT` exits with 0 if an echo returns, and 3 if nothing answers.
 //! - `hold ADDRESS:PORT` prints `open`, then echoes until an answer is missing.
-//! - `send ADDRESS:PORT SIZE` sends one UDP datagram.
+//! - `send ADDRESS:PORT SIZE [SOURCE_PORT]` sends one UDP datagram.
 //! - `flood ADDRESS:PORT MILLISECONDS` sends small UDP datagrams without a pause.
 
 use std::io::{self, ErrorKind, Read, Write};
@@ -25,7 +25,8 @@ fn main() -> ExitCode {
         ["echo", ports @ ..] => echo(ports),
         ["connect", address] => connect(parse(address)).map(|_| ()),
         ["hold", address] => hold(parse(address)),
-        ["send", address, size] => send(parse(address), parse(size)),
+        ["send", address, size] => send(parse(address), parse(size), 0),
+        ["send", address, size, source] => send(parse(address), parse(size), parse(source)),
         ["flood", address, milliseconds] => {
             flood(parse(address), Duration::from_millis(parse(milliseconds)))
         }
@@ -98,20 +99,21 @@ fn hold(address: SocketAddr) -> io::Result<()> {
     Ok(())
 }
 
-fn udp_socket(address: SocketAddr) -> io::Result<UdpSocket> {
+/// With port 0 the kernel chooses the source port.
+fn udp_socket(address: SocketAddr, source: u16) -> io::Result<UdpSocket> {
     match address {
-        SocketAddr::V4(_) => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)),
-        SocketAddr::V6(_) => UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)),
+        SocketAddr::V4(_) => UdpSocket::bind((Ipv4Addr::UNSPECIFIED, source)),
+        SocketAddr::V6(_) => UdpSocket::bind((Ipv6Addr::UNSPECIFIED, source)),
     }
 }
 
-fn send(address: SocketAddr, size: usize) -> io::Result<()> {
-    udp_socket(address)?.send_to(&vec![0; size], address)?;
+fn send(address: SocketAddr, size: usize, source: u16) -> io::Result<()> {
+    udp_socket(address, source)?.send_to(&vec![0; size], address)?;
     Ok(())
 }
 
 fn flood(address: SocketAddr, duration: Duration) -> io::Result<()> {
-    let socket = udp_socket(address)?;
+    let socket = udp_socket(address, 0)?;
     let started = Instant::now();
     while started.elapsed() < duration {
         // A full queue is expected here, and the next datagram follows at once.

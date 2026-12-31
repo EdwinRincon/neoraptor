@@ -864,8 +864,9 @@ contradicts:
 #### Broker process
 
 The program that calls the commands above, and the host it runs on. **`Proposed`**, except
-the fence rules, `deploy/host/fence.nft`, which are `Tested` without Docker; see
-[status](plan/STATUS.md). Nothing loads them on a host yet.
+the rules of the fence, `deploy/host/fence.nft`, and of the input firewall,
+`deploy/host/input.nft`, which are `Tested` without Docker; see [status](plan/STATUS.md).
+Nothing loads them on a host yet.
 
 **Supported host.** One dedicated virtual machine. The broker checks each value at startup
 and does not enable dispatch if one differs:
@@ -876,10 +877,19 @@ and does not enable dispatch if one differs:
 | Docker | Engine 29 from Docker's repository, rootful, `iptables` firewall backend, built-in seccomp profile, `live-restore` off |
 | Firewall tool | `nftables` from Debian |
 
-The machine has its own network segment, never bridged into an office or home network. Its
-input firewall accepts only SSH from the operator, and PostgreSQL and the API listen on
-loopback only. Docker forwards the published ports of containers, so they skip the input
-rules. The firewall therefore also blocks forwarded connections from outside.
+The machine has its own network segment, never bridged into an office or home network.
+PostgreSQL and the API listen on loopback only. The input firewall drops everything except:
+
+| Traffic | Condition |
+|---|---|
+| To the host | Loopback, replies to connections that the host opened, new SSH from the operator's IPv4 address on the configured interface, and DHCP replies on that interface |
+| Through the host | Connections that ordinary Docker bridges open, and the replies |
+| Within the execution bridge | Left to the fence. The kernel shows these frames to the firewall only with `br_netfilter` loaded |
+
+Docker forwards the published ports of containers, so they skip the rules for traffic to the
+host. That is why the firewall also filters traffic through it. Nothing is routed from the
+execution bridge or to it. The operator's address and the interface come from
+`/etc/neoraptor/settings.nft`, so the rules contain no setting of one machine.
 
 The exact versions are recorded in [status](plan/STATUS.md) when the tests below first pass
 there. A new Docker major version is supported only after they pass again. Docker Desktop is

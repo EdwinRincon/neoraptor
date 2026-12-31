@@ -7,14 +7,14 @@ and every action leaves reviewable evidence. See
 
 **It cannot run an assessment yet.** What exists is the domain model (`crates/domain`),
 the first part of the PostgreSQL persistence layer (`crates/db`), and the rules of the
-network fence (`deploy/host`), which nothing loads yet. There is no API, broker, worker, or
+network fence and the input firewall (`deploy/host`), which nothing loads yet. There is no API, broker, worker, or
 client. Verified results are in
 [status](docs/plan/STATUS.md).
 
 ## Build and test
 
 You need Rust 1.95.0, which `rust-toolchain.toml` selects, and a running Docker
-daemon: the database tests start disposable PostgreSQL containers. The fence tests
+daemon: the database tests start disposable PostgreSQL containers. The firewall tests
 (`crates/host-tests`) need Linux with `nftables`, `iproute2`, `ping`, `python3`, and
 unprivileged user namespaces, but not root.
 

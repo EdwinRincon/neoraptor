@@ -93,13 +93,21 @@ authorization.
   entry exists, and suspicious frames are counted. Tested between simulated containers in
   private network namespaces, not with Docker. Nothing loads the rules on a host yet.
 
+**Input firewall (`deploy/host/input.nft`)**
+
+- The [firewall rules](../m1-protocol.md#broker-process): from outside, only SSH from the
+  operator reaches the host, published container ports are not reachable, and nothing is
+  routed from or to the execution bridge. Tested in the same way. Nothing loads the rules
+  on a host yet, and the rule for `br_netfilter` is not tested.
+
 **Evidence**, 2026-12-31 unless a row says otherwise, on Debian 13, kernel 6.12.123, cargo
 1.95.0, Docker 29.10.2, nftables 1.1.3, incremental build with sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test --locked --workspace --no-fail-fast` | 370 passed, 0 failed: 57 domain, 295 against `postgres:18-alpine`, 2 container-free, 16 fence |
+| `cargo test --locked --workspace --no-fail-fast` | 379 passed, 0 failed: 57 domain, 295 against `postgres:18-alpine`, 2 container-free, 16 fence, 9 input firewall |
 | `cargo test --locked -p neoraptor-host-tests --test fence_rules`, 14 copies at once on 4 CPUs, 5 times | 70 of 70 runs passed |
+| Each rule of `input.nft` broken in turn, 17 changes, with `cargo test --locked -p neoraptor-host-tests --test input_rules` | 16 noticed by a test. The other is the rule for `br_netfilter`, which is not loaded here |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |
@@ -122,7 +130,8 @@ No API or operational verification has been done.
 ## Not implemented
 
 API and authentication, broker, worker, and client. Network enforcement on a host: the
-input firewall, the Docker network, and the services that load the rules.
+Docker network, the services that load the rules, and the timed rollback of the input
+firewall.
 
 ## Open items
 
@@ -154,7 +163,7 @@ event.
 
 ## Next eligible task
 
-Continue the first step of the [broker process](../m1-protocol.md#broker-process): the input
-firewall with its rollback and rule tests, then the host setup and the tests with real
-Docker. Each needs explicit authorization. The steps after it are in the
+Finish the first step of the [broker process](../m1-protocol.md#broker-process): the host
+setup, with the timed rollback of the input firewall, and the tests with real Docker. It
+needs explicit authorization. The steps after it are in the
 [build order](INDEX.md#build-order).
