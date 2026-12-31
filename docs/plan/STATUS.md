@@ -86,19 +86,51 @@ authorization.
   permission check: decided once for each attempt, strictly ordered against a revocation
   and an operator's deactivation, and recorded either way.
 
-**Evidence**, 2026-12-30, cargo 1.95.0, Docker 29.10.2, incremental build with
-sqlx 0.9.1:
+**Network fence (`deploy/host/fence.nft`)**
+
+- The [fence rules](../m1-protocol.md#broker-process): only the approved TCP connection and
+  the ARP that it needs pass between the worker and the fixture, only while the attempt's
+  entry exists, and suspicious frames are counted. Tested between simulated containers in
+  private network namespaces, and with real Docker on the supported host.
+
+**Input firewall (`deploy/host/input.nft`)**
+
+- The [firewall rules](../m1-protocol.md#broker-process): from outside, only SSH from the
+  operator reaches the host, published container ports are not reachable, and nothing is
+  routed from or to the execution bridge. Tested in private network namespaces. On the
+  supported host, only this was tested: the operator's machine reached SSH, but no other
+  port of the host and no published container port, and the tests with real Docker passed
+  with the firewall on, also with `br_netfilter` loaded. SSH from another address was not
+  tried there.
+
+**Host setup (`deploy/host/neoraptor-host` and its services)**
+
+- [Installing and removing](../m1-protocol.md#broker-process) the rules, their services,
+  and the Docker network, and trying the input firewall with a timed rollback. Tested in
+  private namespaces with stand-ins for `docker`, `systemctl`, and `systemd-run`, and used
+  on the supported host. Both protections return after a reboot.
+
+**Evidence**, 2026-12-31 unless a row says otherwise, on Debian 13, kernel 6.12.123, cargo
+1.95.0, Docker 29.10.2, nftables 1.1.3, incremental build with sqlx 0.9.1:
 
 | Command | Result |
 |---|---|
-| `cargo test -p neoraptor --locked`, and `cargo test -p neoraptor-db --locked --no-fail-fast` | 354 passed, 0 failed: 57 domain, 295 against `postgres:18-alpine`, 2 container-free. The database test files were split with `--test` into two commands run at once. |
+| `cargo test --locked --workspace --no-fail-fast` | 397 passed, 0 failed, 8 ignored: 57 domain, 295 against `postgres:18-alpine`, 2 container-free, 16 fence, 9 input firewall, 18 host setup. The ignored ones need the installed host setup |
+| `cargo test --locked -p neoraptor-host-tests --test fence_rules`, 14 copies at once on 4 CPUs, 5 times | 70 of 70 runs passed |
+| Each rule of `input.nft` broken in turn, 17 changes, with `cargo test --locked -p neoraptor-host-tests --test input_rules` | 16 noticed by a test. The other is the rule for `br_netfilter`, which was not loaded |
+| `neoraptor-host` broken in turn, 38 changes, with `cargo test --locked -p neoraptor-host-tests --test setup` | 34 noticed. Of the other 4, two were redundant lines, now deleted, and two were gaps in the tests, now closed; 5 further changes were all noticed |
+| `crates/host-tests/tests/host.rs`, started as described at its top, on the supported host (a VMware virtual machine) | 8 passed, 0 failed, in each of 6 runs: after the install, after `systemctl restart docker`, with `br_netfilter` loaded, with the input firewall on, with both, and after a reinstall. With `br_netfilter` loaded, the lone fragment is not checked. An earlier run had 1 failure: the host's DNS server does not answer for `example.com`, so the test now uses `example.org` |
+| `neoraptor-host try-input` without a confirmation, with `Test-NetConnection` from the operator's machine | During the trial, port 22 answered and port 18080 did not. After the trial, the table was gone and port 18080 answered |
+| `neoraptor-host confirm-input` | Refused from the SSH session that started the trial, accepted from a new one. The rules were still loaded after the trial's time |
+| `neoraptor-host uninstall`, then `install`, `try-input`, and `confirm-input` | The uninstall left no table, network, service, or file. Both services were active after the reinstall |
+| `sudo reboot` of the supported host, then `docker run -p 18081:5432 postgres:18-alpine`, with `Test-NetConnection` from the operator's machine | Both services, both tables, and the Docker network were there. Port 18081 answered inside the host but not from outside; port 22 did |
 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
 | `cargo check --workspace --locked` | Passed; compiles without test dependencies |
 | `cargo fmt --all -- --check` | Passed |
-| `cargo deny check advisories bans sources` | `advisories ok, bans ok, sources ok`, with `deny.toml` |
-| Storing 10 MiB of evidence through `append_bytes`, 1 MiB at a time, debug build, local container | 0.25 s and 0.26 s; 2.47 s and 2.52 s before, at one transaction for each 16 KiB |
-| Script on a throwaway container (`--log-driver none`, `docker start -a`), Docker Desktop, for the [worker output channel](../m1-protocol.md#worker-output-channel) | 1,000,000 bytes arrived in 8 of 8 fast exits. With the reader paused, the writer stopped at 30 of 1,600 blocks of 64 KiB. With the reader gone, it wrote all 1,600 and kept running. To be repeated on the selected host. |
-| Script on throwaway networks, Docker Desktop, Engine 29.10.2, for the [broker process](../m1-protocol.md#broker-process) | On an `--internal` network a worker reached the fixture, the host's bridge address, and another container on the bridge. With `gateway_mode_ipv4=isolated` it no longer reached the host, but still reached the other container. In both, a public address, the metadata address, another bridge, and outside names were not reachable. With `isolated`, the host had no address or route for the subnet. The fixture could open a connection to the worker. A worker without capabilities could not change its address or MAC, or open a raw socket. The `nftables` fence is not tested. |
+| `cargo deny check advisories bans sources` | 2026-12-30: `advisories ok, bans ok, sources ok`, with `deny.toml` |
+| Storing 10 MiB of evidence through `append_bytes`, 1 MiB at a time, debug build, local container | 2026-12-30: 0.25 s and 0.26 s; 2.47 s and 2.52 s before, at one transaction for each 16 KiB |
+| Script on a throwaway container (`--log-driver none`, `docker start -a`), Docker Desktop, for the [worker output channel](../m1-protocol.md#worker-output-channel) | 2026-12-30: 1,000,000 bytes arrived in 8 of 8 fast exits. With the reader paused, the writer stopped at 30 of 1,600 blocks of 64 KiB. With the reader gone, it wrote all 1,600 and kept running. To be repeated on the selected host. |
+| Script on throwaway networks, Docker Desktop, Engine 29.10.2, for the [broker process](../m1-protocol.md#broker-process) | 2026-12-30: On an `--internal` network a worker reached the fixture, the host's bridge address, and another container on the bridge. With `gateway_mode_ipv4=isolated` it no longer reached the host, but still reached the other container. In both, a public address, the metadata address, another bridge, and outside names were not reachable. With `isolated`, the host had no address or route for the subnet. The fixture could open a connection to the worker. A worker without capabilities could not change its address or MAC, or open a raw socket. The `nftables` fence was not part of this check. |
 
 Before the typed columns, the two lock-wait expiry tests were also run against
 deliberately broken copies: both fail if the clock is read before the locks, and the append-lock test fails if
@@ -113,7 +145,7 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-API and authentication, broker, worker, network enforcement, and client.
+API and authentication, broker, worker, and client.
 
 ## Open items
 
@@ -145,7 +177,5 @@ event.
 
 ## Next eligible task
 
-Build the first step of the [broker process](../m1-protocol.md#broker-process): the host
-setup and the network fence, with their reachability tests. It needs a Debian 13 virtual
-machine and explicit authorization. The steps after it are in the
-[build order](INDEX.md#build-order).
+The second step of the [broker process](../m1-protocol.md#broker-process) in its build order:
+the startup of the broker. It needs explicit authorization.

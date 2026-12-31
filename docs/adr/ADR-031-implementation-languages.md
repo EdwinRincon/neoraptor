@@ -17,6 +17,7 @@ Python. The client runs in a browser.
 | The M1 worker, which makes one fixed HTTP request | Rust |
 | Agents (M3); security checks and validators, including browser proofs (M2) | Python |
 | Web client | TypeScript, with SvelteKit ([frontend contract](../frontend.md)) |
+| `neoraptor-host`, which installs and removes the host's network rules | POSIX shell, short and checked by `shellcheck`. Any other logic is Rust |
 | Existing third-party scanners | Used as they are: a program pinned by digest |
 
 **The line between Rust and Python is the trust boundary.** Python code and

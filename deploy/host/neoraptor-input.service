@@ -1,0 +1,22 @@
+# The input firewall (docs/m1-protocol.md#broker-process). `neoraptor-host confirm-input`
+# writes its rules and enables it.
+#
+# Stopping the service leaves the rules loaded.
+
+[Unit]
+Description=NEORAPTOR input firewall
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardInput=null
+ProtectHome=true
+ExecStart=/usr/sbin/nft -f /etc/neoraptor/input.confirmed.nft
+ExecReload=/usr/sbin/nft -f /etc/neoraptor/input.confirmed.nft
+
+[Install]
+WantedBy=sysinit.target

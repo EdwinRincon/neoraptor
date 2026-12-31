@@ -1,0 +1,270 @@
+#!/bin/sh
+# Installs, removes, and switches the host protections (docs/m1-protocol.md#broker-process).
+#
+# Only that: any other logic belongs in Rust (docs/adr/ADR-031). Run it as root.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+
+etc=/etc/neoraptor
+units=/etc/systemd/system
+drop_in=$units/docker.service.d/neoraptor.conf
+program=/usr/local/sbin/neoraptor-host
+confirmed=$etc/input.confirmed.nft
+
+# Lost at a restart, like the rules on trial.
+run=/run/neoraptor
+trying=$run/input.trying.nft
+sessions=$run/sessions
+timer=neoraptor-input-rollback
+
+network=neoraptor-exec
+
+fail() {
+	echo "neoraptor-host: $*" >&2
+	exit 1
+}
+
+usage() {
+	fail "usage: neoraptor-host install <operator IPv4> <interface> | try-input | confirm-input | uninstall"
+}
+
+is_ipv4() {
+	# First, because grep would accept one good line among several.
+	case $1 in
+	'' | *[!0-9.]*) return 1 ;;
+	esac
+	octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+	echo "$1" | grep -Eqx "($octet\.){3}$octet"
+}
+
+is_interface() {
+	case $1 in
+	'' | *[!A-Za-z0-9._-]*) return 1 ;;
+	esac
+	# `ip` also finds an interface by an alternative name, which rules do not match.
+	name=$(ip -oneline link show dev "$1" 2>/dev/null | sed 's/^[0-9]*: \([^:@]*\).*/\1/')
+	[ "$name" = "$1" ]
+}
+
+# Restarting Docker stops containers, and they may belong to someone else.
+refuse_running_containers() {
+	# Asking would start Docker.
+	systemctl is-active --quiet docker.service || return 0
+	names=$(docker ps --format '{{.Names}}')
+	[ -z "$names" ] || fail "containers are running, stop them first:
+$names"
+}
+
+# put <mode> <source> <target>: the old file stays whole until the new one is.
+put() {
+	if ! install -m "$1" "$2" "$3.new" || ! mv "$3.new" "$3"; then
+		rm -f "$3.new"
+		fail "could not write $3"
+	fi
+}
+
+# Prints the input rules with the settings in place of the `include` line.
+flatten() {
+	sed -e "/^include /{r $1/settings.nft" -e 'd}' "$1/input.nft"
+}
+
+# The other side of each open SSH connection from the operator.
+operator_sessions() {
+	address=$(sed -n 's/^define operator_ip = //p' "$trying")
+	ss -Htn state established "( sport = :22 and dst $address )" |
+		sed 's/[[:space:]]*$//; s/.*[[:space:]]//'
+}
+
+install_host() {
+	[ $# -eq 2 ] || usage
+	is_ipv4 "$1" || fail "'$1' is not an IPv4 address"
+	is_interface "$2" || fail "'$2' is not an interface of this host"
+
+	source=$(dirname "$(readlink -f "$0")")
+	files="fence.nft input.nft neoraptor-fence.service neoraptor-input.service docker-fence.conf"
+	for file in $files; do
+		[ -f "$source/$file" ] || fail "$source/$file is missing; run install from the repository"
+	done
+
+	# It clears every table when it starts or stops, ours and Docker's included. Stopping it
+	# here would do that too, so this is left to the operator.
+	if systemctl is-enabled --quiet nftables.service 2>/dev/null ||
+		systemctl is-active --quiet nftables.service; then
+		fail "nftables.service is enabled or active, and it would clear our rules"
+	fi
+
+	first=
+	[ -e "$drop_in" ] || first=yes
+	[ -z "$first" ] || refuse_running_containers
+
+	# Check and install the same copy: the repository can change in between.
+	staging=$(mktemp -d "$run/install.XXXXXX")
+	trap 'rm -rf "$staging"' EXIT
+	for file in $files neoraptor-host; do
+		cp "$source/$file" "$staging/$file"
+	done
+	printf 'define operator_ip = %s\ndefine operator_interface = "%s"\n' "$1" "$2" \
+		>"$staging/settings.nft"
+	flatten "$staging" >"$staging/input.flat.nft"
+	nft -c -f "$staging/fence.nft"
+	nft -c -f "$staging/input.flat.nft"
+
+	install -d -m 755 "$etc" "$units"
+	for file in fence.nft input.nft settings.nft; do
+		put 644 "$staging/$file" "$etc/$file"
+	done
+	for file in neoraptor-fence.service neoraptor-input.service; do
+		put 644 "$staging/$file" "$units/$file"
+	done
+	put 755 "$staging/neoraptor-host" "$program"
+
+	if [ -n "$first" ]; then
+		systemctl daemon-reload
+		systemctl enable --quiet neoraptor-fence.service
+		systemctl restart neoraptor-fence.service
+		# Only now, so a fence that does not load leaves Docker as it was.
+		install -d -m 755 "${drop_in%/*}"
+		put 644 "$staging/docker-fence.conf" "$drop_in"
+		systemctl daemon-reload
+		systemctl restart docker.service
+	else
+		put 644 "$staging/docker-fence.conf" "$drop_in"
+		systemctl daemon-reload
+		systemctl reload-or-restart neoraptor-fence.service
+	fi
+
+	if ! docker network inspect "$network" >/dev/null 2>&1; then
+		docker network create --internal --ipv6=false --subnet=10.213.77.0/29 \
+			--opt com.docker.network.bridge.name=neo-exec0 \
+			--opt com.docker.network.bridge.gateway_mode_ipv4=isolated \
+			"$network" >/dev/null
+	fi
+	echo "Installed. The input firewall changes only with: neoraptor-host try-input"
+}
+
+try_input() {
+	[ -f "$etc/settings.nft" ] || fail "run install first"
+	! systemctl is-active --quiet $timer.timer || fail "the input firewall is already being tried"
+
+	flatten "$etc" >"$trying"
+	if [ -z "$(operator_sessions)" ]; then
+		rm "$trying"
+		fail "no SSH connection from the operator's address is open, so these rules could lock you out"
+	fi
+	if ! nft -c -f "$trying"; then
+		rm "$trying"
+		fail "the input rules have an error"
+	fi
+
+	# Before the rules, so nothing that goes wrong from here on can lock the operator out.
+	systemd-run --quiet --collect --unit=$timer --on-active=2min \
+		--timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no \
+		"$program" rollback-input
+	if ! nft -f "$trying"; then
+		systemctl stop $timer.timer
+		rm "$trying"
+		fail "the input rules did not load; nothing changed"
+	fi
+	# After the rules, so every connection that they did not have to accept is listed.
+	operator_sessions >"$sessions"
+	echo "The input firewall is on for 2 minutes. To keep it, open a NEW SSH connection and run:
+sudo neoraptor-host confirm-input"
+}
+
+confirm_input() {
+	if ! systemctl is-active --quiet $timer.timer || [ ! -f "$trying" ] || [ ! -f "$sessions" ] ||
+		! nft list table inet neoraptor_host >/dev/null 2>&1; then
+		fail "nothing to confirm; run try-input first"
+	fi
+	operator_sessions | grep -qvxFf "$sessions" ||
+		fail "open a new SSH connection first: the ones from before the trial prove nothing"
+
+	# Exactly the rules that were tried, also if an install changed the files since.
+	put 644 "$trying" "$confirmed"
+	systemctl enable --now --quiet neoraptor-input.service
+	rm "$trying" "$sessions"
+	systemctl stop $timer.timer
+	echo "The input firewall stays, also after a restart."
+}
+
+# Run by the timer. After a confirmation it changes nothing: it loads the same rules again.
+rollback_input() {
+	if [ ! -f "$confirmed" ] || ! nft -f "$confirmed"; then
+		nft destroy table inet neoraptor_host
+	fi
+	rm -f "$trying" "$sessions"
+}
+
+remove_unit() {
+	[ ! -e "$units/$1" ] || systemctl disable --now --quiet "$1"
+	rm -f "$units/$1"
+}
+
+remove_network() {
+	if docker network inspect "$network" >/dev/null 2>&1; then
+		docker network rm "$network" >/dev/null
+	fi
+}
+
+uninstall_host() {
+	refuse_running_containers
+
+	# The timer last: until the rules are gone, it is what lets the operator in again.
+	remove_unit neoraptor-input.service
+	rm -f "$confirmed"
+	nft destroy table inet neoraptor_host
+	! systemctl is-active --quiet $timer.timer || systemctl stop $timer.timer
+
+	# While the fence is loaded: a restart of Docker can start containers on this network.
+	! systemctl is-active --quiet docker.service || remove_network
+
+	# Docker first: it would stop together with a fence that it still needs.
+	rm -f "$drop_in"
+	[ ! -d "${drop_in%/*}" ] || rmdir --ignore-fail-on-non-empty "${drop_in%/*}"
+	systemctl daemon-reload
+	remove_unit neoraptor-fence.service
+	systemctl daemon-reload
+	nft destroy table bridge neoraptor_fence
+
+	systemctl restart docker.service
+	# Only if Docker was down before.
+	remove_network
+	rm -rf "$etc" "$run"
+	rm -f "$program"
+	echo "Uninstalled."
+}
+
+main() {
+	[ $# -ge 1 ] || usage
+	command=$1
+	shift
+	case $command in
+	install) ;;
+	try-input | confirm-input | rollback-input | uninstall) [ $# -eq 0 ] || usage ;;
+	*) usage ;;
+	esac
+	[ "$(id -u)" -eq 0 ] || fail "run this as root"
+
+	install -d -m 700 "$run"
+	exec 9>"$run/lock"
+	if [ "$command" = rollback-input ]; then
+		# A command that hangs must not keep the operator out.
+		flock -w 5 9 || true
+	else
+		flock -n 9 || fail "another neoraptor-host command is running"
+	fi
+
+	case $command in
+	install) install_host "$@" ;;
+	try-input) try_input ;;
+	confirm-input) confirm_input ;;
+	rollback-input) rollback_input ;;
+	uninstall) uninstall_host ;;
+	esac
+}
+
+# Last, so the shell has read the whole file before a command replaces or removes it.
+main "$@"
+exit

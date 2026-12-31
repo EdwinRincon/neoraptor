@@ -863,8 +863,10 @@ contradicts:
 
 #### Broker process
 
-**`Proposed`**: the design is approved and no code exists. The program that calls the commands above, and the host
-it runs on.
+The program that calls the commands above, and the host it runs on. **`Proposed`**, except
+the host setup in `deploy/host`: the fence, the input firewall, and `neoraptor-host`, which
+installs them. Those are `Tested`; [status](plan/STATUS.md) says what was tested on the
+supported host.
 
 **Supported host.** One dedicated virtual machine. The broker checks each value at startup
 and does not enable dispatch if one differs:
@@ -875,9 +877,28 @@ and does not enable dispatch if one differs:
 | Docker | Engine 29 from Docker's repository, rootful, `iptables` firewall backend, built-in seccomp profile, `live-restore` off |
 | Firewall tool | `nftables` from Debian |
 
-The machine has its own network segment, never bridged into an office or home network. Its
-input firewall accepts only SSH from the operator, and PostgreSQL and the API listen on
-loopback only.
+The machine has its own network segment, never bridged into an office or home network.
+PostgreSQL and the API listen on loopback only. The input firewall drops everything except:
+
+| Traffic | Condition |
+|---|---|
+| To the host | Loopback, replies to connections that the host opened, new SSH from the operator's IPv4 address on the configured interface, and DHCP replies on that interface |
+| Through the host | Connections that ordinary Docker bridges open, and the replies |
+| Within the execution bridge | Left to the fence. The kernel shows these frames to the firewall only with `br_netfilter` loaded |
+
+Docker forwards the published ports of containers, so they skip the rules for traffic to the
+host. That is why the firewall also filters traffic through it. Nothing is routed from the
+execution bridge or to it. The operator's address and the interface come from
+`/etc/neoraptor/settings.nft`, so the rules contain no setting of one machine.
+
+**Installing.** `neoraptor-host` runs as root on the supported host:
+
+| Command | Effect |
+|---|---|
+| `install <operator IPv4> <interface>` | Installs the rules and services, loads the fence, and creates the Docker network. The first install also restarts Docker, so it is refused while a container runs. Does not start the input firewall |
+| `try-input` | Loads the input firewall for a limited time, then removes it unless it was confirmed, so a mistake cannot lock the operator out. Refused without an SSH session from the operator's address |
+| `confirm-input` | Keeps exactly the rules that were tried, also after a restart. Needs a new SSH session, which proves that the firewall lets one in |
+| `uninstall` | Removes all of it |
 
 The exact versions are recorded in [status](plan/STATUS.md) when the tests below first pass
 there. A new Docker major version is supported only after they pass again. Docker Desktop is
@@ -915,19 +936,32 @@ The fence drops every frame on the bridge, and between the bridge and the host, 
 |---|---|
 | Worker to fixture, TCP | Source MAC and address, destination address, and port are in the set `open` |
 | Fixture to worker, TCP | The reverse of an entry in `open`, and never the first packet of a connection, so the target cannot connect back |
-| ARP | Only between the two addresses, each with its own fixed MAC address |
+| ARP | Only between the two addresses, each with its own fixed MAC address, sent to the other side or to everyone, and without extra data |
 
-VLAN tags, IPv6, fragments, and ICMP match nothing and are dropped. A system service loads
+VLAN tags and fragments are refused first, because one could otherwise match a row above.
+IPv6 and ICMP match nothing and are dropped. A system service loads
 the table before Docker starts, with the set empty. For each attempt the broker adds one entry, the worker's
-address with the fixture's address and port, and gives it a timeout equal to the attempt's
+MAC and address with the fixture's address and port, and gives it a timeout equal to the attempt's
 deadline. **The kernel removes the entry at that time, even if the broker has died.** Every
-packet is checked against the set, so an open connection ends too. The table counts what it
-drops: a dropped frame from the worker is reported with the attempt, because the approved
-request causes none.
+packet is checked against the set, so an open connection ends too.
+
+The table counts what it drops:
+
+| Counter | Meaning |
+|---|---|
+| `from_host`, `announcement` | Expected on every normal start: the host's own frames, and a container announcing its own correct address |
+| `to_host`, `fragment`, `worker`, `fixture`, `unknown` | Suspicious: a rise during the attempt is reported with it |
+
+The broker reads the counters before it opens the entry, and again while the entry still
+exists. After the entry ends, repeated packets of the approved connection also raise
+`worker` and `fixture`, so a later reading proves nothing. With `br_netfilter` loaded, the
+kernel keeps an incomplete set of fragments before the fence, so `fragment` does not count it.
 
 The table fails open if someone removes it, and Debian's own `nftables` service starts by
-clearing every table. The setup therefore disables that service, and while an attempt runs
-the broker compares the table every 500 ms and cancels if it differs.
+clearing every table. The setup therefore refuses to install while that service is enabled
+or active, and while an attempt runs
+the broker compares the table every 500 ms and cancels if it differs. It compares the rules
+and the entries of `open`, not the counter values or the remaining time.
 
 Docker's documentation supports only `iptables` rules beside its own. This table is separate
 from Docker's and can only drop, but Docker does not promise that they work together, so
@@ -935,7 +969,7 @@ the tests below decide. If they fail, the fallback is the same rules through `ip
 `br_netfilter`, without the kernel timeout.
 
 **Before each launch** the broker checks that the network has the settings above, that only
-the fixture is attached to it, at the configured address and with the approved image digest,
+the fixture is attached to it, at the configured address and MAC address and with the approved image digest,
 and that the loaded table equals the expected one. If a check fails, it creates nothing and
 stops dispatching.
 
@@ -944,13 +978,13 @@ stops dispatching.
 1. Claim, authorize, and compute the deadline: the earlier of the approved runtime and the
    end of the policy.
 2. Create the container with the [worker restrictions](security.md#destination-and-worker-restrictions),
-   the fixed worker address, and no way for a request to change them.
+   the fixed worker address and MAC address, and no way for a request to change them.
 3. Open the [worker output channel](#worker-output-channel).
 4. Open the fence, then start. If the start is not confirmed, inspect.
 5. Wait for the exit, the deadline, or a cancellation. Also compare the wall clock with the
    end of the policy every 500 ms, because timers stand still while a virtual machine is
-   paused. Then close the fence first, and stop
-   and remove the container within the cancellation budget.
+   paused. Then read the fence counters and close the fence, also if the reading fails.
+   Only then stop and remove the container, within the cancellation budget.
 6. Record the end, the outcome, and the cleanup.
 
 **Privileges.** Its own account, in the `docker` group, with `CAP_NET_ADMIN` as its only
@@ -977,8 +1011,11 @@ must work at the same moment:
 | The approved endpoint before the entry exists, and after it expires with the broker killed | Blocked, including an open connection |
 | The approved endpoint after Docker restarts | As the fence says, not open |
 
-Each of the two layers is also tested with the other removed. CI repeats the tests on its
-own Linux machine to catch regressions; that is not evidence for the supported host.
+Each of the two layers is also tested with the other removed. CI does not run these tests.
+It runs only the tests of the rules, in private network namespaces, and of `neoraptor-host`,
+with stand-ins for Docker and systemd, to catch regressions; that is not evidence for the
+supported host. `crates/host-tests/tests/host.rs` holds the tests that need the real host,
+and says how to run them. Those that need a broker come with it.
 
 **Build order.** Each step is a task of its own:
 

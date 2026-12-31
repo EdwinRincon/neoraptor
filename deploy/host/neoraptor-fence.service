@@ -1,0 +1,24 @@
+# The network fence (docs/m1-protocol.md#broker-process). Docker does not start without it.
+#
+# Use `systemctl reload` after a rule change. A restart also restarts Docker. Stopping the
+# service leaves the rules loaded.
+
+[Unit]
+Description=NEORAPTOR network fence
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardInput=null
+ProtectHome=true
+ExecStart=/usr/sbin/nft -f /etc/neoraptor/fence.nft
+# An empty file loads without an error.
+ExecStart=/usr/sbin/nft list table bridge neoraptor_fence
+ExecReload=/usr/sbin/nft -f /etc/neoraptor/fence.nft
+
+[Install]
+WantedBy=sysinit.target

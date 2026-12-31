@@ -1,0 +1,45 @@
+# The input firewall (docs/m1-protocol.md#broker-process).
+#
+# From outside, the host accepts only SSH from the operator. It is separate from Docker's own
+# rules and can only drop: what it accepts, Docker's rules can still refuse.
+#
+# Load it with `nft -f`. The first two statements and the new table are one transaction, so a
+# file with an error changes nothing.
+
+# Defines `operator_ip`, an IPv4 address, and `operator_interface`, a network interface.
+include "/etc/neoraptor/settings.nft"
+
+define exec_bridge = "neo-exec0"
+
+table inet neoraptor_host
+delete table inet neoraptor_host
+
+table inet neoraptor_host {
+	# To the host itself.
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+		iifname $operator_interface ip saddr $operator_ip tcp dport 22 accept
+
+		# DHCP replies. Without them the host loses its address.
+		iifname $operator_interface meta nfproto ipv4 udp sport 67 udp dport 68 accept
+	}
+
+	# Through the host. Docker forwards the published ports of containers, so those
+	# connections never pass the chain above.
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+
+		# With `br_netfilter` loaded, frames that stay on the execution bridge pass here too.
+		# The fence decides about them.
+		iifname $exec_bridge oifname $exec_bridge accept
+
+		# Before the rules below, which would let another Docker network reach it.
+		iifname $exec_bridge drop
+		oifname $exec_bridge drop
+
+		ct state established,related accept
+		iifname { "docker0", "br-*" } accept
+	}
+}
