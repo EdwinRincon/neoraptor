@@ -15,8 +15,8 @@ client. Verified results are in
 
 You need Rust 1.95.0, which `rust-toolchain.toml` selects, and a running Docker
 daemon: the database tests start disposable PostgreSQL containers. The fence tests
-(`crates/host-tests`) need Linux with `nftables`, `iproute2`, `ping`, and unprivileged user
-namespaces, but not root.
+(`crates/host-tests`) need Linux with `nftables`, `iproute2`, `ping`, `python3`, and
+unprivileged user namespaces, but not root.
 
 ```sh
 cargo test --workspace --locked
