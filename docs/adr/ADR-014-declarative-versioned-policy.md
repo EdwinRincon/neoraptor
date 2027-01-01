@@ -31,6 +31,7 @@ The rules are a short, fixed list, so data is enough:
 | Allowed destinations | `*.example.com`, `203.0.113.0/24` |
 | Excluded destinations | `payments.example.com` |
 | Forbidden test types | denial of service |
+| Protected operations | on an allowed host: delete the test account, change its password or login method, pay, send mail to real people |
 | Highest risk tier allowed | tier 3; anything above never runs |
 | Highest risk tier that runs without asking | tier 1; set by the [level](ADR-021-approval-modes.md) |
 | Rate, time, and cost budgets | 5 requests per second to one host |
@@ -43,6 +44,15 @@ Every destination has a [kind](ADR-035-attack-surface-coverage.md#destinations),
 domain name or a cloud account. An exclusion always beats an allowance. A destination or rule that nothing matches is
 denied. An unknown rule makes the whole policy invalid.
 
+`example.com` matches only that name. `*.example.com` matches every name below it, but not
+`example.com` itself.
+
+**Protected operations** exist because scope alone does not prevent harm: an
+agent on an allowed host could delete its own test account or change the login method, and
+then nobody can log in and the run cannot continue.
+The person who sets up the engagement confirms the host, method, and path of each one. What
+the gateway cannot classify [counts as a change](ADR-036-assessment-engine.md#4-workbench-agents-may-write-code).
+
 ### Policy layers
 
 A company sets rules that no project can loosen. Policy has three layers: **company**,
@@ -51,7 +61,7 @@ A company sets rules that no project can loosen. Policy has three layers: **comp
 | Rule | How layers combine |
 |---|---|
 | Allowed destinations, AI models, validity, testing hours | Only what every layer allows |
-| Exclusions and forbidden test types | Everything any layer lists |
+| Exclusions, forbidden test types, and protected operations | Everything any layer lists |
 | Budgets and both risk tiers | The lowest value |
 | Approvers needed | The highest value |
 

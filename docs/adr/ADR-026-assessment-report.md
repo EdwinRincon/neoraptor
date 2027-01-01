@@ -39,13 +39,25 @@ It follows the
 | Findings | One entry each, as below |
 | Fix plan | Actions ordered by risk removed; one action can close several findings |
 | Coverage | What was tested, what was not, and why |
-| Retest | Result per finding: fixed, not fixed, or not retested |
+| Retest | Result per finding: [fixed](#when-a-finding-is-fixed), not fixed, inconclusive with the reason, or not retested |
 | Appendix | Method, severity scale, tool versions, evidence index, and anything [left on the target](ADR-029-finding-validation.md#cleaning-up) |
 
 Each finding has an ID, title, severity, affected asset, description, impact, steps
 to reproduce, attack path, evidence, fix, reviewer and verdict, and retest result.
 Severity is a CVSS 4.0 vector with a written reason. When a program uses its own
 scale, that value is shown beside it.
+
+#### When a finding is fixed
+
+A failed attack alone proves nothing: a firewall, a broken login, or a removed page also stops
+it. "Fixed" needs all three:
+
+1. The target and the login work.
+2. A normal request to the same place still succeeds. If the feature was removed on purpose, a
+   person confirms it.
+3. The original proof now fails.
+
+If a variant of the attack still works, the finding is not fixed.
 
 **Formats for programs.** Each bug-bounty platform has a small Markdown template with its
 field names, order, and severity scale, such as another CVSS version or a category list.

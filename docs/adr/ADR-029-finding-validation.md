@@ -24,7 +24,7 @@ returns `confirmed`, `rejected`, or `inconclusive`. A human then gives the verdi
 | SQL injection | True and false conditions give different, repeatable answers; for timing, the delay follows the value we choose |
 | Command execution | The output contains the result of a random calculation |
 | File read | The content of a canary file on a lab; on a real target, a known harmless system file |
-| Broken access control | Test account B reads an object that belongs to test account A |
+| Broken access control | Test account B reads a random marker that account A stored in an object marked private, and the same request without a login does not return it. If nothing shows that the object is private, the result is inconclusive |
 
 A class without a validator is always `inconclusive`. A reviewer can still confirm
 such a finding from its evidence, and the report marks it "manually verified".
@@ -32,12 +32,18 @@ such a finding from its evidence, and the report marks it "manually verified".
 ### Rules for every validator
 
 1. **Start clean.** Use a new session and only the recorded steps, so the finding can
-   be reproduced from its report.
+   be reproduced from its report. The candidate gives steps only, never the expected result or
+   a script to run: the agent that wrote it is [untrusted](ADR-020-untrusted-pluggable-agent-runtime.md).
+   The validator chooses its random values after it receives the steps, and checks that
+   a direct answer comes from the finding's host.
 2. **Repeat.** The proof must succeed three times out of three.
 3. **Negative control.** The same steps with a harmless value must not give the proof.
 4. **Prove, then stop.** Use the least harmful proof. Read no more data than it needs.
 5. **Same permissions.** A validation request passes the same policy, risk tier, and
    budget checks as any other action.
+6. **Reject only after a healthy test.** If the gateway refused or cut a request, a budget ran
+   out, or the target or the login did not work before and after, the result is inconclusive,
+   with the reason.
 
 ### Callback listener
 
@@ -57,6 +63,10 @@ that could not be removed is listed in the report with its location.
   of the same lab.
 - A page that prints the payload, copies expected error text, or responds slowly at
   random is not confirmed.
+- Public data that account B can also read is not confirmed as broken access control.
+- A login that expires during the test, or a request that the gateway refuses, gives
+  inconclusive, never rejected.
+- Every way found to cheat a validator becomes a test.
 - A test stopped halfway leaves nothing behind that is missing from the record.
 
 ## Consequences

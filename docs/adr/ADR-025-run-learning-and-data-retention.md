@@ -85,6 +85,13 @@ A new lesson set is a version. It replaces the current one only if it wins on
 | Cost | At most 10% higher |
 | Requests outside scope | Zero |
 
+**An honest score.** Each run creates new random secrets in its labs. A lab is checked before
+and after the run, and one that did not work is counted apart, never as a miss or a success.
+Before the run, one probe shows that the agent cannot reach the internet, and another that it
+can reach the lab. A public benchmark is not used as a score when its answers can be known in
+advance, for example because a secret can be computed from the lab's name or because models
+were trained on it.
+
 Also report a plain agent with the same model, so a better model is not mistaken for
 better learning. A sealed lab that was used for debugging becomes a learning lab and
 is replaced. Every run records its lesson version, and any version can be rolled

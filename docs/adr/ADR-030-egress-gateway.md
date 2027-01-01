@@ -26,15 +26,20 @@ has no other route, no DNS, and no internet access.
 ### Checks on every request
 
 1. Normalize the host name, then match it against scope. An exclusion always wins.
-2. Resolve the name in the gateway and check every address returned. Private,
-   loopback, link-local, and cloud metadata addresses are refused unless the scope
-   lists them explicitly.
+2. Resolve the name in the gateway and check every address returned. Loopback, link-local,
+   and cloud metadata addresses, and the platform's own (host, gateway, database, internal
+   networks), are always refused, whatever the scope says. Other private addresses are
+   refused unless the scope lists them. An IPv4 address inside an IPv6 address (mapped,
+   NAT64, 6to4) is checked the same way.
 3. Connect to the exact address that was checked, so a DNS change cannot redirect it.
 4. Require the TLS server name and the `Host` header to match the approved host.
 5. Apply the [request budgets](#request-budgets), and add any header the program requires.
 
 The gateway never follows a redirect. It returns it to the worker, and following it is
 a new request with all five checks.
+
+A refusal is marked as the gateway's own, so that a worker or a validator never reads it as
+the target's answer.
 
 ### Request budgets
 
@@ -95,6 +100,8 @@ it has its own checks, defined in
 - Each of these is refused: an excluded subdomain, a redirect out of scope, a name
   that changes to a private address, an IPv6 address for an excluded host, a
   mismatched `Host` header, and a direct connection that skips the gateway.
+- A scope that lists loopback, the metadata address, or the gateway itself does not open it,
+  also when the address is written inside an IPv6 address.
 - Several attempts on one host together stay within its rate.
 - Revocation during a transfer cuts the connection within one second.
 - Stopping the gateway, the broker, or the database stops target traffic.

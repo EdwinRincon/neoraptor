@@ -11,12 +11,9 @@ agents, and a shared asset graph. Three things are still missing:
 - nothing combines small weaknesses into an attack path;
 - a fixed catalog cannot express an attack nobody has written yet.
 
-Research points at the first two. Agents with good tools still fail because they lose
-long plans, spend effort on weak leads, and run out of context
-([2602.17622](https://arxiv.org/abs/2602.17622)). Adding a structured planner to a strong
-agent raised its success rate by over 20% and cut time and cost by more than half
-([2512.11143](https://arxiv.org/abs/2512.11143)). Both are the authors' own results on
-labs.
+The first two matter most. An agent with good tools still fails when it loses a long plan,
+spends effort on weak leads, or runs out of context. Code that keeps the plan and chooses the
+next step does not have these limits.
 
 ## Decision
 
@@ -54,6 +51,8 @@ It extends the asset graph and keeps its
   every step.
 - A disproven idea stays, so no agent repeats it. It reopens only when a new fact
   changes one of its conditions.
+- Only a validator's `rejected` disproves an idea. An attempt that found nothing or ran out of
+  steps leaves it open with a lower score, because giving up is not proof of safety.
 - An agent receives only the part around its objective, with a fixed size limit.
 - It is stored as ordinary PostgreSQL tables. Searches have a depth limit, so a graph
   database would add an operational cost without a need.
@@ -133,7 +132,7 @@ by a person or by another model, can be fooled. The gateway sees what is really 
 |---|---|
 | Attack paths | How small weaknesses combine, with the proof of each step |
 | Best fixes first | The fewest fixes that break the most proven paths |
-| Honest coverage | What was proven, disproven, blocked, and never tested |
+| Honest coverage | What was proven, disproven, blocked, tried without a result, and never tested |
 | Fast retest | After a fix, only the affected paths run again |
 
 The [build order](../plan/INDEX.md#build-order) says when each part is built.
