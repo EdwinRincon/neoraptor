@@ -908,3 +908,40 @@ async fn labels_match_the_database() {
         assert_eq!(stored, labels, "{name}");
     }
 }
+
+/// A broker that crashed before it confirmed the cleanup may already have recorded the
+/// outcome. The next one must leave it alone.
+#[tokio::test]
+async fn an_unfinished_claim_says_whether_its_outcome_is_recorded() {
+    let ctx = Ctx::new().await;
+    let epoch = ctx.register().await;
+    let attempt = ctx.at(&epoch, LaunchProgress::WorkerStarted).await;
+    let pool = &ctx.env.broker;
+    let id = container(attempt.id);
+    record_worker_end(pool, &epoch, attempt.id, WorkerEnd::Stopped, Some(&id))
+        .await
+        .expect("worker end");
+
+    let claims = unfinished_claims(pool, &epoch).await.expect("list");
+    assert!(!claims[0].outcome_recorded);
+
+    record_outcome(pool, &epoch, attempt.id, ExecutionOutcome::Completed)
+        .await
+        .expect("outcome");
+    let claims = unfinished_claims(pool, &epoch).await.expect("list");
+    assert!(claims[0].outcome_recorded);
+}
+
+/// The owner's epoch is on the container's label, so a later broker can compare it.
+#[tokio::test]
+async fn an_unfinished_claim_says_which_epoch_owns_it() {
+    let ctx = Ctx::new().await;
+    let owner = ctx.register().await;
+    ctx.at(&owner, LaunchProgress::Claimed).await;
+    let later = ctx.register().await;
+
+    let claims = unfinished_claims(&ctx.env.broker, &later)
+        .await
+        .expect("list");
+    assert_eq!(claims[0].owner_epoch, owner.number());
+}

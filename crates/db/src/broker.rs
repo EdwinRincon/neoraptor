@@ -86,6 +86,8 @@ pub enum Recorded {
 pub struct UnfinishedClaim {
     pub attempt_id: Uuid,
     pub run_id: Uuid,
+    /// The broker that claimed the attempt, and labelled the container.
+    pub owner_epoch: i64,
     pub progress: LaunchProgress,
     /// Names the container.
     pub worker_identity: Uuid,
@@ -94,6 +96,8 @@ pub struct UnfinishedClaim {
     /// The final permission check refused the launch, so the outcome is
     /// [`NotStartedReason::Denied`].
     pub denied: bool,
+    /// Whether an outcome is recorded. It stands: a later broker knows less.
+    pub outcome_recorded: bool,
 }
 
 #[derive(Debug)]
@@ -215,8 +219,13 @@ pub async fn unfinished_claims(
                 false AS cleaned_up, \
                 EXISTS (SELECT 1 FROM neoraptor.run_events v \
                         WHERE v.run_id = a.run_id AND v.attempt_id = a.id \
-                          AND v.kind = 'launch_denied') AS denied \
+                          AND v.kind = 'launch_denied') AS denied, \
+                EXISTS (SELECT 1 FROM neoraptor.run_events v \
+                        WHERE v.run_id = a.run_id AND v.attempt_id = a.id \
+                          AND v.kind = 'attempt_outcome_recorded') AS outcome_recorded, \
+                b.epoch AS owner_epoch \
          FROM neoraptor.execution_claims c \
+         JOIN neoraptor.broker_instances b ON b.id = c.broker_instance_id \
          JOIN neoraptor.execution_attempts a ON a.id = c.attempt_id \
          WHERE c.broker_instance_id IS NOT NULL AND c.cleanup_confirmed_at IS NULL \
          ORDER BY c.attempt_id",
@@ -225,7 +234,8 @@ pub async fn unfinished_claims(
     .await?;
     claims
         .into_iter()
-        .map(|ListedClaim { claim, denied }| {
+        .map(|listed| {
+            let claim = listed.claim;
             Ok(UnfinishedClaim {
                 attempt_id: claim.attempt_id,
                 run_id: claim.run_id,
@@ -233,7 +243,9 @@ pub async fn unfinished_claims(
                 worker_identity: claim.worker_identity,
                 worker_end: claim.end()?,
                 container_id: claim.container_id,
-                denied,
+                denied: listed.denied,
+                outcome_recorded: listed.outcome_recorded,
+                owner_epoch: listed.owner_epoch,
             })
         })
         .collect()
@@ -678,6 +690,8 @@ struct ListedClaim {
     #[sqlx(flatten)]
     claim: StoredClaim,
     denied: bool,
+    outcome_recorded: bool,
+    owner_epoch: i64,
 }
 
 impl StoredClaim {
