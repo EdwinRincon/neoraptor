@@ -113,7 +113,8 @@ async fn start_env_with_isolation(default_isolation: &str) -> TestEnv {
         .await
         .expect("connect as migrator (container superuser)");
 
-    sqlx::migrate!("./migrations")
+    // Relative to the crate that is compiled: the broker's tests use this file too.
+    sqlx::migrate!("../db/migrations")
         .run(&migrator)
         .await
         .expect("run neoraptor migrations");

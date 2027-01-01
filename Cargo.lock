@@ -1544,6 +1544,20 @@ name = "neoraptor"
 version = "0.1.0"
 
 [[package]]
+name = "neoraptor-broker"
+version = "0.1.0"
+dependencies = [
+ "bollard",
+ "neoraptor",
+ "neoraptor-db",
+ "sqlx",
+ "testcontainers",
+ "testcontainers-modules",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "neoraptor-db"
 version = "0.1.0"
 dependencies = [
