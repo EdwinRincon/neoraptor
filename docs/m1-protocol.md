@@ -615,8 +615,8 @@ requires explicit evidence and actor identity.
 
 #### Launch authorization
 
-**Implemented** as `authorize_launch` in [`broker.rs`](../crates/db/src/broker.rs). No
-broker process calls it yet. In one transaction it:
+**Implemented** as `authorize_launch` in [`broker.rs`](../crates/db/src/broker.rs). Nothing
+calls it yet. In one transaction it:
 
 1. Takes the shared locks on the broker epoch and on the operator who started the
    attempt, then the run authorization lock, the claim row, and the run append lock.
@@ -755,8 +755,9 @@ belongs to claim fencing.
 #### Claim fencing
 
 **Implemented** for the database: the triggers in the migration and the commands in
-`crates/db/src/broker.rs`. The host lock, the Docker calls, and startup are `Proposed`,
-because no broker process exists.
+`crates/db/src/broker.rs`. The host lock and the startup below are `Implemented` as `start`
+in [`crates/broker`](../crates/broker/src/lib.rs). The Docker calls that launch a worker are
+`Proposed`, and no program calls `start` yet.
 
 A broker that was replaced must not be able to change a claim, add to a history, or
 launch a worker, even if it wakes up later and does not know that it was replaced.
@@ -766,7 +767,8 @@ call harmless instead.
 **One broker for each host.** The broker holds an exclusive lock on a local file
 (`File::try_lock`) for its whole life and exits if it cannot get it. The kernel releases
 the lock when the process ends, never after a timeout, so a paused broker is not
-replaced. The lock file is not inherited by child processes.
+replaced. The lock file is not inherited by child processes. Never delete it while a broker
+may run: a new file with the same name would be a second lock.
 
 **Epochs.** After it gets the host lock, a broker registers once and receives an epoch:
 the next integer, stored in `broker_instances.epoch`. Only the highest epoch may write.
@@ -812,29 +814,55 @@ old attempt but never launch it.
 
 1. Commit the step, then call Docker, and only if this call recorded the step. If the step
    was already recorded, or its commit is `Indeterminate`, inspect instead.
-2. Name the container after the claim's unique worker identity. Docker refuses a second
-   container with the same name. Label it with the deployment, attempt, and epoch, and use
-   restart policy `no` without automatic removal.
+2. Name the container `neoraptor-worker-<worker identity>`. Docker refuses a second
+   container with the same name. Label it with `neoraptor.deployment`, `neoraptor.attempt`,
+   and `neoraptor.epoch`, the epoch that owns the claim, and use restart policy `no` without
+   automatic removal.
 3. Start by the recorded container ID, never by name.
 4. Cleanup means removed, not stopped: Docker starts a stopped container again, but not a
    removed one. Set `cleanup_confirmed_at` only after the container is removed or inspection
    finds none.
 5. The worker also ends itself at its runtime limit, so it stops even while no broker runs.
 
-**Startup.** In this order: host lock, registration, unfinished claims, stray containers,
-then dispatch. For each unfinished claim the broker finds the container by its exact name
-and labels, records what it shows, stops and removes it, and records the outcome:
+**Startup.** In this order: host lock, connection to Docker, closing the fence,
+[host checks](#broker-process), registration, unfinished claims, stray containers, then
+dispatch. The fence is closed first because an entry that a crashed broker left would keep
+a connection open. The containers with the deployment's label are listed before any claim is
+finished, because a finished claim no longer protects a container that refers to it.
+
+A claim has no container only if Docker finds neither its name, nor its recorded ID, nor a
+container that had its name in that list.
+
+For each unfinished claim the broker finds the container by its exact name and labels,
+stops it, records the worker's end, removes it, records the outcome, and confirms the
+cleanup. Each step is recorded only after Docker confirms it, so after a crash the next
+start continues:
 
 | Last recorded step | What it proves | Outcome |
 |---|---|---|
 | `reserved` | No broker acted | None yet: it can be claimed, and every check runs again |
-| `claimed` to `container_created` | Start was never called | `not_started(denied)` if the launch was denied, otherwise `not_started(launch_failed)` |
-| `start_requested` or later | The worker may have run | `unknown`, unless trusted evidence shows more |
+| `claimed` to `container_created`, or `launch_failed` | The worker did not run | `not_started(denied)` if the launch was denied, otherwise `not_started(launch_failed)` |
+| `start_requested`, `worker_started` | The worker may have run | `unknown` |
 
 A create call that Docker finishes after its broker died leaves a container that nobody
 can start. Before dispatch is enabled and again before each create, the broker removes
 containers that carry this deployment's label and belong to no unfinished claim. A
 container without the exact name and labels is never touched; it is reported.
+
+Dispatch stays disabled while the startup reports any of these:
+
+| Found | What the broker does |
+|---|---|
+| A failed host check | Still cleans up, because removing a leftover worker makes the host safer |
+| A container that is not exactly the claim's | Does not touch it; the claim stays unfinished |
+| A second container that names the claim's attempt | Does not touch it; stops the claim's own worker and keeps it; the claim stays unfinished |
+| A container that ran although its claim says that it did not | Stops it and keeps it as evidence; the claim stays unfinished |
+| A Docker call that fails or takes more than 5 seconds | Does not record that step |
+| More than 32 containers with the deployment's label, or Docker cannot list them | Touches no container; every claim stays unfinished |
+| A cleanup that takes more than 60 seconds | Leaves the rest to the next start |
+
+The startup fails instead if the lock is taken, Docker does not answer before the
+registration, or the database refuses or takes more than 15 seconds to register.
 
 **Accepted limits.** A virtual machine copied while it runs has the same host identity,
 so the database refuses the older broker, but its worker continues until its own runtime
@@ -863,19 +891,24 @@ contradicts:
 
 #### Broker process
 
-The program that calls the commands above, and the host it runs on. **`Proposed`**, except
-the host setup in `deploy/host`: the fence, the input firewall, and `neoraptor-host`, which
-installs them. Those are `Tested`; [status](plan/STATUS.md) says what was tested on the
-supported host.
+The program that calls the commands above, and the host it runs on. **`Proposed`**, except:
 
-**Supported host.** One dedicated virtual machine. The broker checks each value at startup
-and does not enable dispatch if one differs:
+- The host setup in `deploy/host`: the fence, the input firewall, and `neoraptor-host`, which
+  installs them. Those are `Tested`; [status](plan/STATUS.md) says what was tested on the
+  supported host.
+- The [startup](#claim-fencing), with the checks of the supported host, which is
+  `Implemented` as a library.
+
+**Supported host.** One dedicated virtual machine. The broker checks each value in this
+table at startup, and does not enable dispatch if one differs or cannot be read:
 
 | Part | Supported |
 |---|---|
 | System | Debian 13, amd64, its own kernel, cgroup v2, systemd |
 | Docker | Engine 29 from Docker's repository, rootful, `iptables` firewall backend, built-in seccomp profile, `live-restore` off |
-| Firewall tool | `nftables` from Debian |
+| Firewall tool | `nftables` from Debian, with its own `nftables` service off |
+| Fence | Loaded, exactly as in `deploy/host/fence.expected`, with no open entry |
+| Input firewall | Loaded, exactly as in `deploy/host/input.expected` with the confirmed operator address and interface. The confirmed file equals `input.nft` with those settings, so rules on trial are refused. Its service is enabled |
 
 The machine has its own network segment, never bridged into an office or home network.
 PostgreSQL and the API listen on loopback only. The input firewall drops everything except:
@@ -1024,8 +1057,8 @@ and says how to run them. Those that need a broker come with it.
 3. One attempt with a test worker, and a crash after every step.
 4. The worker output channel.
 
-New dependencies for the broker: `tokio`, `serde_json`, and `bollard`, an existing Docker
-client. The lock file already contains all three through the tests.
+The broker depends on `tokio` and on `bollard`, an existing Docker client. The output
+channel also needs `serde_json`.
 
 ## Artifact staging and bounded storage
 

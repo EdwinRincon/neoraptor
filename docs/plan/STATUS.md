@@ -73,18 +73,26 @@ authorization.
 - Loading a run by [replay](../m1-protocol.md#replay), in a read-only transaction, only
   for its own tenant and engagement.
 - [Stopping work](../m1-protocol.md#stopping-work): revoking a policy, which also requests
-  cancellation of a launch under it, and aborting a run. No broker exists to act on a
-  cancellation.
+  cancellation of a launch under it, and aborting a run. Nothing acts on a cancellation yet.
 - The [slot release guard](../m1-protocol.md#slot-release-guard): the database refuses to
   hand the slot over before the worker is confirmed gone, its outcome recorded, and its
   capture settled.
 - [Claim fencing](../m1-protocol.md#claim-fencing) in the database, and the broker's
   commands: a replaced broker can write nothing, a launch is recorded one step at a time,
-  and a later broker can finish a launch but not continue it. No broker process calls
-  them yet.
+  and a later broker can finish a launch but not continue it. The broker's startup calls
+  those that finish a launch; nothing calls those that launch yet.
 - [Launch authorization](../m1-protocol.md#launch-authorization), the broker's final
   permission check: decided once for each attempt, strictly ordered against a revocation
   and an operator's deactivation, and recorded either way.
+
+**Broker startup (`crates/broker`)**
+
+- [Startup](../m1-protocol.md#claim-fencing): the host lock, closing the fence, the host
+  checks, registration, finishing old claims, and removing stray containers. Tested with
+  real PostgreSQL and Docker. It is a library: no program calls it yet.
+- The judgement of the host checks is tested with made-up values. On the supported host,
+  every check passes and a leftover fence entry is closed: `crates/broker/tests/host.rs`
+  holds those two tests, which CI does not run.
 
 **Network fence (`deploy/host/fence.nft`)**
 
@@ -115,7 +123,9 @@ authorization.
 
 | Command | Result |
 |---|---|
-| `cargo test --locked --workspace --no-fail-fast` | 397 passed, 0 failed, 8 ignored: 57 domain, 295 against `postgres:18-alpine`, 2 container-free, 16 fence, 9 input firewall, 18 host setup. The ignored ones need the installed host setup |
+| `cargo test --offline --locked -p neoraptor-db` and `cargo test --offline --locked --workspace --exclude neoraptor-db`, at the same time, 2027-01-01 | 445 passed, 0 failed, 10 ignored: 57 domain, 299 database, 44 broker, 17 fence, 10 input firewall, 18 host setup. The ignored ones need the installed host setup; 2 of them are the broker's |
+| The 2 ignored tests of `crates/broker/tests/host.rs`, started with `systemd-run` and `CAP_NET_ADMIN` on the supported host, 2027-01-01 | 2 passed, 0 failed |
+| `cargo fmt --all -- --check`, `cargo clippy --offline --locked --workspace --all-targets --all-features -- -D warnings`, and `cargo check --offline --locked --workspace`, 2027-01-01 | No problems |
 | `cargo test --locked -p neoraptor-host-tests --test fence_rules`, 14 copies at once on 4 CPUs, 5 times | 70 of 70 runs passed |
 | Each rule of `input.nft` broken in turn, 17 changes, with `cargo test --locked -p neoraptor-host-tests --test input_rules` | 16 noticed by a test. The other is the rule for `br_netfilter`, which was not loaded |
 | `neoraptor-host` broken in turn, 38 changes, with `cargo test --locked -p neoraptor-host-tests --test setup` | 34 noticed. Of the other 4, two were redundant lines, now deleted, and two were gaps in the tests, now closed; 5 further changes were all noticed |
@@ -145,7 +155,7 @@ No API or operational verification has been done.
 
 ## Not implemented
 
-API and authentication, broker, worker, and client.
+API and authentication, the broker program and its launches, worker, and client.
 
 ## Open items
 
@@ -171,11 +181,11 @@ event.
 | Item | Closed when | Needed before |
 |---|---|---|
 | [Worker output channel](../m1-protocol.md#worker-output-channel), approved but not built | A capture through it is tested for each way that it can end | Gate B |
-| [Claim fencing](../m1-protocol.md#claim-fencing) outside the database | The broker holds the host lock, follows the Docker rules, and finishes old claims at startup, with a crash tested after each launch step | Gate B |
+| [Claim fencing](../m1-protocol.md#claim-fencing) outside the database | The broker follows the Docker rules when it launches, with a crash tested after each launch step. The host lock and the startup are built | Gate B |
 | Scope-model generalization ([ADR-014](../adr/ADR-014-declarative-versioned-policy.md)) | Reviewed destination sets with deny rules and scope distance are specified in versioned policy | M2 |
 | Authorization attestation ([ADR-022](../adr/ADR-022-authorization-attestation.md)) | The signed format, its derivation from policy and principal facts, and its place in the evidence bundle are specified and reviewed | Evidence export |
 
 ## Next eligible task
 
-The second step of the [broker process](../m1-protocol.md#broker-process) in its build order:
-the startup of the broker. It needs explicit authorization.
+The third step of the [broker process](../m1-protocol.md#broker-process) in its build order:
+one attempt with a test worker. It needs explicit authorization.

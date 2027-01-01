@@ -6,9 +6,10 @@ and every action leaves reviewable evidence. See
 [product direction](docs/product.md).
 
 **It cannot run an assessment yet.** What exists is the domain model (`crates/domain`),
-the first part of the PostgreSQL persistence layer (`crates/db`), and the setup of the
-host's network fence and input firewall (`deploy/host`). There is no API, broker, worker, or client. Verified results are in
-[status](docs/plan/STATUS.md).
+the first part of the PostgreSQL persistence layer (`crates/db`), the setup of the
+host's network fence and input firewall (`deploy/host`), and the broker's startup as a
+library (`crates/broker`). There is no API, broker program, worker, or client. Verified
+results are in [status](docs/plan/STATUS.md).
 
 ## Build and test
 
