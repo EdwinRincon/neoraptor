@@ -722,3 +722,16 @@ fn other_bridges_are_not_filtered() {
         assert!(!lab.worker.reaches(APPROVED), "the fence itself is closed");
     });
 }
+
+/// The broker compares the loaded table with this listing at startup.
+#[test]
+fn the_expected_listing_matches_the_rules() {
+    in_namespace("the_expected_listing_matches_the_rules", || {
+        load_fence();
+        let listing = sh("nft --stateless list table bridge neoraptor_fence");
+        assert!(
+            listing == include_str!("../../../deploy/host/fence.expected"),
+            "nft printed:\n{listing}"
+        );
+    });
+}

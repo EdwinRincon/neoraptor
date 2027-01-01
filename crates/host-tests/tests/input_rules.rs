@@ -345,3 +345,16 @@ fn loading_the_rules_keeps_the_operators_open_connection() {
         },
     );
 }
+
+/// The broker compares the loaded table with this listing at startup.
+#[test]
+fn the_expected_listing_matches_the_rules() {
+    in_namespace("the_expected_listing_matches_the_rules", || {
+        load_default();
+        let expected = include_str!("../../../deploy/host/input.expected")
+            .replace("OPERATOR_IP", OPERATOR_IP)
+            .replace("OPERATOR_INTERFACE", "wan0");
+        let listing = sh("nft --stateless list table inet neoraptor_host");
+        assert!(listing == expected, "nft printed:\n{listing}");
+    });
+}

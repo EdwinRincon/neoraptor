@@ -1,0 +1,70 @@
+table bridge neoraptor_fence {
+	counter from_host {
+	}
+
+	counter announcement {
+	}
+
+	counter to_host {
+	}
+
+	counter fragment {
+	}
+
+	counter worker {
+	}
+
+	counter fixture {
+	}
+
+	counter unknown {
+	}
+
+	set open {
+		type ether_addr . ipv4_addr . ipv4_addr . inet_service
+		flags timeout
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		meta ibrname "neo-exec0" goto between_containers
+	}
+
+	chain input {
+		type filter hook input priority filter; policy accept;
+		meta ibrname "neo-exec0" jump expected_arp
+		meta ibrname "neo-exec0" counter name "to_host" drop
+	}
+
+	chain output {
+		type filter hook output priority filter; policy accept;
+		meta obrname "neo-exec0" counter name "from_host" drop
+	}
+
+	chain between_containers {
+		ether type { 8021q, 8021ad } goto refuse
+		ip frag-off & 0x3fff != 0x0 counter name "fragment" drop
+		ether type arp ether daddr != { 02:6e:65:6f:00:02, 02:6e:65:6f:00:03, ff:ff:ff:ff:ff:ff } goto refuse
+		ether type arp meta length > 46 goto refuse
+		ether saddr 02:6e:65:6f:00:03 arp saddr ether 02:6e:65:6f:00:03 arp saddr ip 10.213.77.3 arp daddr ip 10.213.77.2 accept
+		ether saddr 02:6e:65:6f:00:02 arp saddr ether 02:6e:65:6f:00:02 arp saddr ip 10.213.77.2 arp daddr ip 10.213.77.3 accept
+		ether saddr 02:6e:65:6f:00:03 arp saddr ether 02:6e:65:6f:00:03 arp saddr ip 10.213.77.3 arp daddr ip 10.213.77.3 counter name "announcement" drop
+		ether saddr 02:6e:65:6f:00:02 arp saddr ether 02:6e:65:6f:00:02 arp saddr ip 10.213.77.2 arp daddr ip 10.213.77.2 counter name "announcement" drop
+		ether daddr 02:6e:65:6f:00:02 ether saddr . ip saddr . ip daddr . tcp dport @open accept
+		ether saddr 02:6e:65:6f:00:02 tcp flags rst,ack ether daddr . ip daddr . ip saddr . tcp sport @open accept
+		goto refuse
+	}
+
+	chain expected_arp {
+		ether daddr != ff:ff:ff:ff:ff:ff return
+		meta length > 46 return
+		ether saddr 02:6e:65:6f:00:03 arp saddr ether 02:6e:65:6f:00:03 arp saddr ip 10.213.77.3 arp daddr ip { 10.213.77.2, 10.213.77.3 } drop
+		ether saddr 02:6e:65:6f:00:02 arp saddr ether 02:6e:65:6f:00:02 arp saddr ip 10.213.77.2 arp daddr ip { 10.213.77.2, 10.213.77.3 } drop
+	}
+
+	chain refuse {
+		ether saddr 02:6e:65:6f:00:03 counter name "worker" drop
+		ether saddr 02:6e:65:6f:00:02 counter name "fixture" drop
+		counter name "unknown" drop
+	}
+}

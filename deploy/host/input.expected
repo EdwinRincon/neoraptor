@@ -1,0 +1,18 @@
+table inet neoraptor_host {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		ct state established,related accept
+		iifname "OPERATOR_INTERFACE" ip saddr OPERATOR_IP tcp dport 22 accept
+		iifname "OPERATOR_INTERFACE" meta nfproto ipv4 udp sport 67 udp dport 68 accept
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		iifname "neo-exec0" oifname "neo-exec0" accept
+		iifname "neo-exec0" drop
+		oifname "neo-exec0" drop
+		ct state established,related accept
+		iifname { "br-*", "docker0" } accept
+	}
+}
