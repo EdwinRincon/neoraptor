@@ -12,8 +12,8 @@ use neoraptor::domain::{ExecutionOutcome, NotStartedReason};
 use neoraptor_db::StorageError;
 use neoraptor_db::broker::{
     BrokerEpoch, BrokerError, LaunchProgress, Recorded, RegisterBroker, WorkerEnd,
-    authorize_launch, claim_attempt, record_outcome, record_worker_end, register_broker,
-    request_create, unfinished_claims,
+    authorize_launch, cancellation_requested, claim_attempt, record_outcome, record_worker_end,
+    register_broker, request_create, unfinished_claims,
 };
 use neoraptor_db::stop::{RevocationReason, RevokePolicy, Stopped, revoke_policy};
 use std::pin::pin;
@@ -130,6 +130,21 @@ impl Ctx {
         assert_eq!(*policy_id, Some(attempt.policy_id));
         assert_eq!(stored.as_deref(), Some(reason));
         assert!(evaluated_at.is_some());
+    }
+}
+
+impl Ctx {
+    /// When the attempt was admitted, in microseconds since 1970.
+    async fn admitted_us(&self, attempt: Attempt) -> u64 {
+        let micros: i64 = sqlx::query_scalar(
+            "SELECT (extract(epoch FROM created_at) * 1000000)::bigint \
+             FROM neoraptor.execution_attempts WHERE id = $1",
+        )
+        .bind(attempt.id)
+        .fetch_one(&self.env.broker)
+        .await
+        .expect("admission time");
+        u64::try_from(micros).expect("a time after 1970")
     }
 }
 
@@ -520,4 +535,76 @@ async fn the_database_keeps_one_decision_for_each_attempt() {
             assert_eq!(sqlstate(&err), UNIQUE_VIOLATION, "{kind}: {err}");
         }
     }
+}
+
+const OLDEST_US: u64 = 30_000_000;
+
+#[tokio::test]
+async fn an_attempt_of_exactly_30_seconds_may_launch() {
+    static NOW_US: AtomicU64 = AtomicU64::new(0);
+    fn clock() -> SystemTime {
+        UNIX_EPOCH + Duration::from_micros(NOW_US.load(Ordering::SeqCst))
+    }
+    let ctx = Ctx::new().await;
+    let attempt = ctx.claimed().await;
+    NOW_US.store(ctx.admitted_us(attempt).await + OLDEST_US, Ordering::SeqCst);
+    let result = authorize_launch(&ctx.env.broker, &ctx.epoch, attempt.id, clock).await;
+    assert_eq!(result.expect("authorize"), Recorded::Now);
+}
+
+#[tokio::test]
+async fn an_older_attempt_is_denied_as_expired() {
+    static NOW_US: AtomicU64 = AtomicU64::new(0);
+    fn clock() -> SystemTime {
+        UNIX_EPOCH + Duration::from_micros(NOW_US.load(Ordering::SeqCst))
+    }
+    let ctx = Ctx::new().await;
+    let attempt = ctx.claimed().await;
+    NOW_US.store(
+        ctx.admitted_us(attempt).await + OLDEST_US + 1,
+        Ordering::SeqCst,
+    );
+    let result = authorize_launch(&ctx.env.broker, &ctx.epoch, attempt.id, clock).await;
+    assert!(matches!(result, Err(BrokerError::Denied)), "{result:?}");
+    ctx.assert_denied(attempt, "dispatch_expired").await;
+}
+
+/// The more specific reason is recorded.
+#[tokio::test]
+async fn a_revoked_old_attempt_is_denied_as_revoked() {
+    fn clock() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(60)
+    }
+    let ctx = Ctx::new().await;
+    let attempt = ctx.claimed().await;
+    // Without a cancellation, which would be refused before the check.
+    ctx.change(
+        "INSERT INTO neoraptor.policy_revocations \
+         (id, run_id, policy_revision_id, operator_id, reason_code, revoked_at) \
+         SELECT id, run_id, id, created_by, 'operator_requested', now() \
+         FROM neoraptor.scope_policies WHERE id = $1",
+        attempt.policy_id,
+    )
+    .await;
+    let result = authorize_launch(&ctx.env.broker, &ctx.epoch, attempt.id, clock).await;
+    assert!(matches!(result, Err(BrokerError::Denied)), "{result:?}");
+    ctx.assert_denied(attempt, "policy_revoked").await;
+}
+
+#[tokio::test]
+async fn a_cancellation_is_seen_after_a_revocation() {
+    let ctx = Ctx::new().await;
+    let attempt = ctx.claimed().await;
+    ctx.authorize(attempt).await.expect("authorize");
+    // Seeded second: its newer fixture revision would supersede the first approval.
+    let other = ctx.claimed().await;
+    let requested = async |attempt: Attempt| {
+        cancellation_requested(&ctx.env.broker, attempt.id)
+            .await
+            .expect("read")
+    };
+    assert!(!requested(attempt).await);
+    ctx.revoke(attempt).await;
+    assert!(requested(attempt).await);
+    assert!(!requested(other).await);
 }

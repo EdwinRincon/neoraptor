@@ -395,8 +395,8 @@ CREATE TABLE neoraptor.run_events (
       ),
       false)
   ),
-  -- Only the broker records that the operator is no longer active: admission refuses
-  -- such a caller without a decision.
+  -- Only the broker records that the operator is no longer active, or that the attempt
+  -- waited too long: admission refuses such a caller without a decision, and does not wait.
   CONSTRAINT run_events_denial_reason CHECK (
     (kind <> 'launch_denied'
       AND (kind <> 'policy_evaluated' OR payload ->> 'decision' IS DISTINCT FROM 'denied'))
@@ -407,7 +407,8 @@ CREATE TABLE neoraptor.run_events (
         'run_mismatch', 'request_mismatch', 'policy_revision_mismatch',
         'fixture_config_mismatch', 'execution_config_mismatch', 'fixture_key_mismatch',
         'resource_limits_exceeded')
-      OR (kind = 'launch_denied' AND payload ->> 'reason' = 'operator_not_active'),
+      OR (kind = 'launch_denied'
+        AND payload ->> 'reason' IN ('operator_not_active', 'dispatch_expired')),
       false)
   )
 );
@@ -428,6 +429,9 @@ CREATE UNIQUE INDEX uniq_run_event_attempt_outcome ON neoraptor.run_events (run_
 -- The broker decides once whether an attempt may launch.
 CREATE UNIQUE INDEX uniq_run_event_launch_decision ON neoraptor.run_events (run_id, attempt_id)
   WHERE kind IN ('launch_authorized', 'launch_denied');
+-- The broker looks for a cancellation twice a second while a worker runs.
+CREATE INDEX idx_run_event_cancellation ON neoraptor.run_events (attempt_id)
+  WHERE kind = 'cancellation_requested';
 -- A run's capture closes once. Also serves the capture_open triggers.
 CREATE UNIQUE INDEX uniq_run_event_capture_closure ON neoraptor.run_events (run_id)
   WHERE kind = 'capture_closed_unverified';

@@ -621,6 +621,23 @@ async fn a_malformed_decision_is_rejected() {
     .expect("a well-formed allow must succeed");
 }
 
+/// Admission happens at once, so only the broker can find an attempt too old.
+#[tokio::test]
+async fn admission_cannot_record_dispatch_expired() {
+    let (env, operator_id, run_id) = seeded().await;
+    seed_attempt_chain(&env, run_id, operator_id).await;
+    let denied = Decision::denied(&env, run_id).await;
+    let decision = Decision {
+        payload: denied.payload.replace("policy_expired", "dispatch_expired"),
+        ..denied
+    };
+    let err = decision
+        .insert(&env.control, 2, "control_service", None)
+        .await
+        .expect_err("a reason of the broker");
+    assert_eq!(constraint(&err), Some("run_events_denial_reason"), "{err}");
+}
+
 /// Negative: the database bounds denials even if the application does not.
 #[tokio::test]
 async fn a_duplicate_denial_is_rejected() {

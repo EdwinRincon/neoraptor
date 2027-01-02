@@ -4,7 +4,9 @@
 //! The database refuses a broker that was replaced and a step out of order, however it
 //! is written. These commands ask first, so the broker learns why.
 
-use crate::authorization::{Evaluation, EvaluationError, StartIdentity, authorize};
+use crate::authorization::{
+    Evaluation, EvaluationError, StartIdentity, authorize, load_limits, timestamp,
+};
 use crate::events::{EventKind, NewEvent, append_next};
 use crate::labels::labels;
 use crate::locks::{RunAppendLock, lock_run_append, lock_run_authorization};
@@ -12,8 +14,10 @@ use crate::payload::Payload;
 use crate::replay::{outcome_codes, parse_outcome};
 use crate::storage::{StorageError, storage_source};
 use crate::transaction::{begin_write, commit, lock_active_operator};
-use neoraptor::domain::{ExecutionOutcome, NotStartedReason};
+use neoraptor::config::{FixtureEndpoint, ImageDigest};
+use neoraptor::domain::{ExecutionOutcome, NotStartedReason, ResourceLimits};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use std::net::Ipv4Addr;
 use std::time::SystemTime;
 use uuid::Uuid;
 
@@ -39,8 +43,12 @@ impl LaunchProgress {
     }
 }
 
-/// The one denial that is not about the approved request, so admission never records it.
+/// The denials that are not about the approved request, so admission never records them.
 const OPERATOR_NOT_ACTIVE: &str = "operator_not_active";
+const DISPATCH_EXPIRED: &str = "dispatch_expired";
+
+/// How long after its admission an attempt may still launch.
+const DISPATCH_WINDOW_US: i64 = 30_000_000;
 
 labels! {
     /// How the broker found that a worker is gone.
@@ -98,6 +106,20 @@ pub struct UnfinishedClaim {
     pub denied: bool,
     /// Whether an outcome is recorded. It stands: a later broker knows less.
     pub outcome_recorded: bool,
+}
+
+/// What the broker needs to launch an admitted attempt. All of it is immutable.
+#[derive(Debug, Clone)]
+pub struct PendingAttempt {
+    pub attempt_id: Uuid,
+    /// Names the container.
+    pub worker_identity: Uuid,
+    pub worker_image: ImageDigest,
+    pub fixture_image: ImageDigest,
+    pub endpoint: FixtureEndpoint,
+    /// The approved ones.
+    pub limits: ResourceLimits,
+    pub policy_ends: SystemTime,
 }
 
 #[derive(Debug)]
@@ -251,6 +273,45 @@ pub async fn unfinished_claims(
         .collect()
 }
 
+/// The attempt in the execution slot whose claim is still `reserved`. Whether it may
+/// launch is decided later, by [`authorize_launch`].
+pub async fn next_attempt(pool: &PgPool) -> Result<Option<PendingAttempt>, BrokerError> {
+    let mut conn = pool.acquire().await?;
+    let stored: Option<StoredPending> = sqlx::query_as(
+        "SELECT c.attempt_id, c.worker_identity, e.worker_image_digest, e.fixture_image_digest, \
+                host(f.endpoint_ipv4) AS endpoint_ipv4, f.endpoint_port, v.resource_limits_id, \
+                (extract(epoch FROM p.valid_until) * 1000000)::bigint AS policy_ends_us \
+         FROM neoraptor.deployment_execution_slot s \
+         JOIN neoraptor.execution_claims c ON c.attempt_id = s.active_attempt_id \
+         JOIN neoraptor.execution_attempts a ON a.id = c.attempt_id \
+         JOIN neoraptor.approvals v ON v.id = a.approval_id \
+         JOIN neoraptor.scope_policies p ON p.id = v.policy_revision_id \
+         JOIN neoraptor.fixture_config_revisions f ON f.id = v.fixture_config_revision_id \
+         JOIN neoraptor.execution_config_revisions e ON e.id = v.execution_config_revision_id \
+         WHERE s.slot_id = 1 AND c.launch_progress = 'reserved'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    let limits = load_limits(&mut conn, stored.resource_limits_id).await?;
+    stored.validate(limits).map(Some)
+}
+
+/// Whether somebody asked to stop the attempt. Takes no lock, so a busy run does not
+/// delay the answer.
+pub async fn cancellation_requested(pool: &PgPool, attempt_id: Uuid) -> Result<bool, BrokerError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM neoraptor.run_events \
+                        WHERE attempt_id = $1 AND kind = 'cancellation_requested')",
+    )
+    .bind(attempt_id)
+    .fetch_one(pool)
+    .await
+    .map_err(BrokerError::from)
+}
+
 /// Makes this broker the only one that can launch the attempt.
 pub async fn claim_attempt(
     pool: &PgPool,
@@ -271,8 +332,9 @@ pub async fn authorize_launch(
 ) -> Result<Recorded, BrokerError> {
     let step = LaunchProgress::LaunchAuthorized;
     let mut tx = begin(pool, epoch).await?;
-    let (start, started_by) = find_start(&mut tx, attempt_id).await?;
-    let operator_active = lock_active_operator(&mut tx, started_by).await?;
+    let admitted = find_admitted(&mut tx, attempt_id).await?;
+    let start = admitted.start;
+    let operator_active = lock_active_operator(&mut tx, admitted.started_by).await?;
     lock_run_authorization(&mut tx, start.run_id).await?;
     let Some(claim) = load_for_step(&mut tx, epoch, attempt_id, step, None).await? else {
         return Ok(Recorded::Already);
@@ -285,7 +347,11 @@ pub async fn authorize_launch(
 
     let evaluation = authorize(&mut tx, &start, clock()).await?;
     let denial = if operator_active {
-        evaluation.verdict.err().map(|denial| denial.reason())
+        let expired = evaluation.evaluated_at_us - admitted.at_us > DISPATCH_WINDOW_US;
+        match evaluation.verdict {
+            Err(denial) => Some(denial.reason()),
+            Ok(()) => expired.then_some(DISPATCH_EXPIRED),
+        }
     } else {
         Some(OPERATOR_NOT_ACTIVE)
     };
@@ -583,26 +649,35 @@ async fn refuse_if_cancelled(
     Ok(())
 }
 
-/// What the attempt was started for, and the operator who started it. An attempt never
-/// changes, so this needs no lock.
-async fn find_start(
-    conn: &mut PgConnection,
-    attempt_id: Uuid,
-) -> Result<(StartIdentity, Uuid), BrokerError> {
-    let (run_id, request_id, approval_id, started_by) = sqlx::query_as(
-        "SELECT run_id, request_id, approval_id, created_by \
+struct Admitted {
+    /// What the attempt was started for.
+    start: StartIdentity,
+    /// The operator.
+    started_by: Uuid,
+    /// Microseconds since 1970.
+    at_us: i64,
+}
+
+/// An attempt never changes, so this needs no lock.
+async fn find_admitted(conn: &mut PgConnection, attempt_id: Uuid) -> Result<Admitted, BrokerError> {
+    let (run_id, request_id, approval_id, started_by, at_us) = sqlx::query_as(
+        "SELECT run_id, request_id, approval_id, created_by, \
+                (extract(epoch FROM created_at) * 1000000)::bigint \
          FROM neoraptor.execution_attempts WHERE id = $1",
     )
     .bind(attempt_id)
     .fetch_optional(conn)
     .await?
     .ok_or(BrokerError::NotFound)?;
-    let start = StartIdentity {
-        run_id,
-        request_id,
-        approval_id,
-    };
-    Ok((start, started_by))
+    Ok(Admitted {
+        start: StartIdentity {
+            run_id,
+            request_id,
+            approval_id,
+        },
+        started_by,
+        at_us,
+    })
 }
 
 /// The final decision on `claim`: denied if there is a reason.
@@ -692,6 +767,40 @@ struct ListedClaim {
     denied: bool,
     outcome_recorded: bool,
     owner_epoch: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredPending {
+    attempt_id: Uuid,
+    worker_identity: Uuid,
+    worker_image_digest: String,
+    fixture_image_digest: String,
+    endpoint_ipv4: String,
+    endpoint_port: i32,
+    resource_limits_id: Uuid,
+    policy_ends_us: i64,
+}
+
+impl StoredPending {
+    fn validate(self, limits: ResourceLimits) -> Result<PendingAttempt, BrokerError> {
+        let image = |digest| {
+            ImageDigest::try_new(digest).map_err(|_| BrokerError::Inconsistent("an image digest"))
+        };
+        let address: Option<Ipv4Addr> = self.endpoint_ipv4.parse().ok();
+        let endpoint = address
+            .zip(u16::try_from(self.endpoint_port).ok())
+            .and_then(|(address, port)| FixtureEndpoint::try_new(address, port).ok())
+            .ok_or(BrokerError::Inconsistent("the fixture's endpoint"))?;
+        Ok(PendingAttempt {
+            attempt_id: self.attempt_id,
+            worker_identity: self.worker_identity,
+            worker_image: image(self.worker_image_digest)?,
+            fixture_image: image(self.fixture_image_digest)?,
+            endpoint,
+            limits,
+            policy_ends: timestamp(self.policy_ends_us)?,
+        })
+    }
 }
 
 impl StoredClaim {

@@ -815,3 +815,21 @@ fn ineligibility_takes_precedence_over_an_exhausted_budget() {
         AdmissionOutcome::Rejected(AdmissionRejection::RunNotEligible)
     );
 }
+
+#[test]
+fn limits_are_read_back_as_they_were_given() {
+    let limits = TestLimits {
+        execution_runtime: Duration::from_secs(11),
+        worker_memory_bytes: 12,
+        worker_cpu_cores: 13,
+        worker_processes: 14,
+        writable_temp_bytes: 15,
+        ..TestLimits::baseline()
+    }
+    .into_resource_limits();
+    assert_eq!(limits.execution_runtime(), Duration::from_secs(11));
+    assert_eq!(limits.worker_memory_bytes(), 12);
+    assert_eq!(limits.worker_cpu_cores(), 13);
+    assert_eq!(limits.worker_processes(), 14);
+    assert_eq!(limits.writable_temp_bytes(), 15);
+}

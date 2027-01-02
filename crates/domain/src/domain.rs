@@ -322,6 +322,26 @@ impl ResourceLimits {
         })
     }
 
+    pub const fn execution_runtime(&self) -> Duration {
+        self.execution_runtime
+    }
+
+    pub const fn worker_memory_bytes(&self) -> u64 {
+        self.worker_memory_bytes
+    }
+
+    pub const fn worker_cpu_cores(&self) -> u32 {
+        self.worker_cpu_cores
+    }
+
+    pub const fn worker_processes(&self) -> u32 {
+        self.worker_processes
+    }
+
+    pub const fn writable_temp_bytes(&self) -> u64 {
+        self.writable_temp_bytes
+    }
+
     pub const fn is_within(&self, ceiling: &Self) -> bool {
         self.execution_runtime.as_nanos() <= ceiling.execution_runtime.as_nanos()
             && self.connect_timeout.as_nanos() <= ceiling.connect_timeout.as_nanos()

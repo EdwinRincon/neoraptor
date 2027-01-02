@@ -279,7 +279,10 @@ async fn load_policy(
     .map_err(|_| EvaluationError::Inconsistent("the policy's validity window"))
 }
 
-async fn load_limits(conn: &mut PgConnection, id: Uuid) -> Result<ResourceLimits, EvaluationError> {
+pub(crate) async fn load_limits(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<ResourceLimits, EvaluationError> {
     StoredLimits::load(conn, id)
         .await?
         .validate()
@@ -293,7 +296,8 @@ pub(crate) fn unix_micros(time: SystemTime) -> Option<i64> {
     i64::try_from(elapsed.as_micros()).ok()
 }
 
-fn timestamp(micros: i64) -> Result<SystemTime, EvaluationError> {
+/// The time that [`unix_micros`] gave.
+pub(crate) fn timestamp(micros: i64) -> Result<SystemTime, EvaluationError> {
     let micros =
         u64::try_from(micros).map_err(|_| EvaluationError::Inconsistent("a time before 1970"))?;
     Ok(UNIX_EPOCH + Duration::from_micros(micros))

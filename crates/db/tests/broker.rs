@@ -6,21 +6,23 @@ mod common;
 
 use common::{
     Phases, SEEDED_HOST, TestEnv, begin_as, commit_acknowledgement_losing_pool, next_event,
-    reserve_claim, seed_attempt_chain, seed_deployment_identity, seed_operator, seed_run, sqlstate,
-    start_env, until_waiting,
+    reserve_claim, seed_attempt_chain, seed_attempt_chain_with, seed_deployment_identity,
+    seed_operator, seed_run, sqlstate, start_env, until_waiting,
 };
+use neoraptor::config::{FixtureEndpoint, ImageDigest};
 use neoraptor::domain::{CaptureReasonCode, ExecutionOutcome, NotStartedReason};
 use neoraptor_db::StorageError;
 use neoraptor_db::broker::{
-    BrokerEpoch, BrokerError, LaunchProgress, Recorded, RegisterBroker, WorkerEnd,
-    authorize_launch, claim_attempt, confirm_cleanup, record_created, record_launch_failed,
-    record_outcome, record_started, record_worker_end, register_broker, request_create,
-    request_start, unfinished_claims,
+    BrokerEpoch, BrokerError, LaunchProgress, PendingAttempt, Recorded, RegisterBroker, WorkerEnd,
+    authorize_launch, claim_attempt, confirm_cleanup, next_attempt, record_created,
+    record_launch_failed, record_outcome, record_started, record_worker_end, register_broker,
+    request_create, request_start, unfinished_claims,
 };
 use neoraptor_db::evidence::{Unavailable, record_unavailable};
 use neoraptor_db::slot::{Released, release_slot};
+use std::net::Ipv4Addr;
 use std::pin::pin;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 const REFUSED: &str = "55000";
@@ -58,6 +60,14 @@ impl Ctx {
             .attempt_id;
         reserve_claim(&self.env, id).await;
         Attempt { run_id, id }
+    }
+
+    async fn occupy_slot(&self, attempt: Attempt) {
+        sqlx::query("UPDATE neoraptor.deployment_execution_slot SET active_attempt_id = $1")
+            .bind(attempt.id)
+            .execute(&self.env.control)
+            .await
+            .expect("occupy the slot");
     }
 
     async fn register(&self) -> BrokerEpoch {
@@ -345,11 +355,7 @@ async fn a_launch_is_recorded_from_claim_to_free_slot() {
     let ctx = Ctx::new().await;
     let epoch = ctx.register().await;
     let attempt = ctx.reserved().await;
-    sqlx::query("UPDATE neoraptor.deployment_execution_slot SET active_attempt_id = $1")
-        .bind(attempt.id)
-        .execute(&ctx.env.control)
-        .await
-        .expect("occupy the slot");
+    ctx.occupy_slot(attempt).await;
     ctx.launch(&epoch, attempt, LaunchProgress::WorkerStarted)
         .await;
     let pool = &ctx.env.broker;
@@ -944,4 +950,77 @@ async fn an_unfinished_claim_says_which_epoch_owns_it() {
         .await
         .expect("list");
     assert_eq!(claims[0].owner_epoch, owner.number());
+}
+
+/// The limits are the approval's, not the policy's or the configuration's.
+#[tokio::test]
+async fn a_reserved_attempt_is_next() {
+    let ctx = Ctx::new().await;
+    let run_id = seed_run(&ctx.env, ctx.operator_id, ctx.tenant.0, ctx.tenant.1).await;
+    let approved = [
+        ("execution_runtime_ms", Some(7_000)),
+        ("worker_memory_bytes", Some(1_000_001)),
+        ("worker_processes", Some(3)),
+        ("writable_temp_bytes", Some(0)),
+    ];
+    let id = seed_attempt_chain_with(&ctx.env, run_id, ctx.operator_id, &approved)
+        .await
+        .attempt_id;
+    reserve_claim(&ctx.env, id).await;
+    ctx.occupy_slot(Attempt { run_id, id }).await;
+    sqlx::query(
+        "UPDATE neoraptor.execution_config_revisions \
+         SET worker_image_digest = 'sha256:' || repeat('a', 64), \
+             fixture_image_digest = 'sha256:' || repeat('b', 64)",
+    )
+    .execute(&ctx.env.migrator)
+    .await
+    .expect("name two images");
+    let (worker_identity, ends_us): (Uuid, i64) = sqlx::query_as(
+        "SELECT c.worker_identity, (extract(epoch FROM p.valid_until) * 1000000)::bigint \
+         FROM neoraptor.execution_claims c, neoraptor.scope_policies p",
+    )
+    .fetch_one(&ctx.env.broker)
+    .await
+    .expect("stored values");
+
+    let next: PendingAttempt = next_attempt(&ctx.env.broker)
+        .await
+        .expect("read")
+        .expect("an attempt");
+    let digest = |digit: &str| ImageDigest::try_new(format!("sha256:{}", digit.repeat(64)));
+    assert_eq!(next.attempt_id, id);
+    assert_eq!(next.worker_identity, worker_identity);
+    assert_eq!(Ok(next.worker_image), digest("a"));
+    assert_eq!(Ok(next.fixture_image), digest("b"));
+    assert_eq!(
+        Ok(next.endpoint),
+        FixtureEndpoint::try_new(Ipv4Addr::new(10, 0, 0, 5), 8080)
+    );
+    assert_eq!(next.limits.execution_runtime(), Duration::from_secs(7));
+    assert_eq!(next.limits.worker_memory_bytes(), 1_000_001);
+    assert_eq!(next.limits.worker_cpu_cores(), 1);
+    assert_eq!(next.limits.worker_processes(), 3);
+    assert_eq!(next.limits.writable_temp_bytes(), 0);
+    let ends = Duration::from_micros(u64::try_from(ends_us).expect("after 1970"));
+    assert_eq!(next.policy_ends, UNIX_EPOCH + ends);
+}
+
+#[tokio::test]
+async fn an_empty_slot_has_no_next_attempt() {
+    let ctx = Ctx::new().await;
+    ctx.reserved().await;
+    let next = next_attempt(&ctx.env.broker).await.expect("read");
+    assert!(next.is_none(), "{next:?}");
+}
+
+#[tokio::test]
+async fn a_claimed_attempt_is_not_next() {
+    let ctx = Ctx::new().await;
+    let epoch = ctx.register().await;
+    let attempt = ctx.reserved().await;
+    ctx.occupy_slot(attempt).await;
+    ctx.launch(&epoch, attempt, LaunchProgress::Claimed).await;
+    let next = next_attempt(&ctx.env.broker).await.expect("read");
+    assert!(next.is_none(), "{next:?}");
 }

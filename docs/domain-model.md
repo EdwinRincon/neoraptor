@@ -89,7 +89,7 @@ request, the policy revision, and the attempt.
 
 | Field | Value |
 |---|---|
-| `reason` | Only in `launch_denied`: a [`policy_evaluated`](#policy_evaluated-payload) reason, or `operator_not_active` |
+| `reason` | Only in `launch_denied`: a [`policy_evaluated`](#policy_evaluated-payload) reason, `operator_not_active`, or `dispatch_expired` |
 | `evaluated_at_unix_us` | The clock value the decision used |
 
 ### `attempt_outcome_recorded` payload
