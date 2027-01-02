@@ -896,8 +896,9 @@ The program that calls the commands above, and the host it runs on. **`Proposed`
 - The host setup in `deploy/host`: the fence, the input firewall, and `neoraptor-host`, which
   installs them. Those are `Tested`; [status](plan/STATUS.md) says what was tested on the
   supported host.
-- The [startup](#claim-fencing), with the checks of the supported host, which is
-  `Implemented` as a library.
+- The [startup](#claim-fencing), with the checks of the supported host, and one attempt
+  without the [worker output channel](#worker-output-channel). Both are `Implemented` as a
+  library; [status](plan/STATUS.md) says what was tested.
 
 **Supported host.** One dedicated virtual machine. The broker checks each value in this
 table at startup, and does not enable dispatch if one differs or cannot be read:
@@ -974,8 +975,8 @@ The fence drops every frame on the bridge, and between the bridge and the host, 
 VLAN tags and fragments are refused first, because one could otherwise match a row above.
 IPv6 and ICMP match nothing and are dropped. A system service loads
 the table before Docker starts, with the set empty. For each attempt the broker adds one entry, the worker's
-MAC and address with the fixture's address and port, and gives it a timeout equal to the attempt's
-deadline. **The kernel removes the entry at that time, even if the broker has died.** Every
+MAC and address with the fixture's address and port, and gives it a timeout that ends 500 ms
+before the attempt's deadline, also if adding it is slow. **The kernel removes the entry at that time, even if the broker has died.** Every
 packet is checked against the set, so an open connection ends too.
 
 The table counts what it drops:
@@ -1019,6 +1020,40 @@ stops dispatching.
    paused. Then read the fence counters and close the fence, also if the reading fails.
    Only then stop and remove the container, within the cancellation budget.
 6. Record the end, the outcome, and the cleanup.
+
+The broker stops a worker 1 second before its deadline, so it can read the counters and close
+the fence while the entry still exists. Any stop has the same order: fence first, then the
+worker. If the database, Docker, or the fence cannot be read for 2 seconds, that is a reason to
+stop too. No check waits for another.
+
+| What the broker saw | Outcome |
+|---|---|
+| The worker ended by itself with exit code 0 | `completed` |
+| It ended by itself with another code, or ran out of memory | `interrupted` |
+| The broker stopped it | `interrupted` |
+| No broker watched it to its end | `unknown` |
+
+"By itself" means that Docker showed the end before the broker closed the fence. A worker whose
+connection was just cut may also exit with 0, so every later end is `interrupted`. For the same
+reason the broker then lists the fence once more: if the entry vanished before the stop time,
+this is a changed fence, and the outcome is `interrupted`. The exit code
+says only that the program finished, and nothing about the target.
+
+If a launch does not go as planned:
+
+| Case | Docker shows | Result |
+|---|---|---|
+| No time left, or the fence did not open | Never ran | `not_started(launch_failed)` |
+| Create refused | No container | `not_started(launch_failed)` |
+| Create answered with a warning, because Docker may drop a limit and only warn about it | Never ran | `not_started(launch_failed)` |
+| Created with a volume, because an image can declare one, and it has no size limit | Never ran | `not_started(launch_failed)` |
+| Create not answered, or refused while the name is taken | Anything | A container that is exactly ours is removed. The claim stays unfinished, because Docker may still create one |
+| Start refused | Never ran | `not_started(launch_failed)` |
+| Start not answered | Never ran | `unknown`, because it may have run in between |
+| Start refused or not answered | Ran | As in the table above |
+
+Any error of the broker during an attempt, unlike a worker that failed, stops dispatching until
+the broker starts again and cleans up.
 
 **Privileges.** Its own account, in the `docker` group, with `CAP_NET_ADMIN` as its only
 capability and its own database role. Access to Docker is close to root on that machine,
