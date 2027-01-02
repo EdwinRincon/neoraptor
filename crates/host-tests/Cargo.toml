@@ -12,3 +12,15 @@ workspace = true
 [[bin]]
 name = "net-probe"
 path = "src/main.rs"
+
+# For the attempt tests, which need the probe that is built here.
+[dev-dependencies]
+neoraptor = { path = "../domain" }
+neoraptor-broker = { path = "../broker" }
+neoraptor-db = { path = "../db" }
+bollard = { version = "0.22", default-features = false, features = ["pipe"] }
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "migrate", "macros"] }
+testcontainers = "0.29"
+testcontainers-modules = { version = "0.16", features = ["postgres"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+uuid = { version = "1", features = ["v7"] }

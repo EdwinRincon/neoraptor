@@ -1,108 +1,88 @@
-//! Finishes the claims that earlier brokers left, and removes their stray containers.
+//! Finishes claims, and removes containers that no claim accounts for: at the start, what
+//! earlier brokers left, and after an attempt, its own.
 //!
 //! Only a container that is exactly ours is touched. Every step is recorded after Docker
 //! confirmed it, so a crash here leaves work that the next start finishes.
 
 use crate::docker::{
-    ATTEMPT_LABEL, Container, DEPLOYMENT_LABEL, EPOCH_LABEL, Engine, EngineError, Inspected,
-    MAX_CONTAINERS, is_worker_name, worker_name,
+    ATTEMPT_LABEL, Container, DEPLOYMENT_LABEL, EPOCH_LABEL, Engine, Inspected, MAX_CONTAINERS,
+    is_worker_name, worker_name,
 };
-use crate::report::{Blocker, CleanupProblem};
+use crate::report::{Blocker, CleanupProblem, DATABASE_LIMIT, DatabaseFailure, Failure, in_time};
 use neoraptor::domain::{ExecutionOutcome, NotStartedReason};
 use neoraptor_db::broker::{
-    BrokerEpoch, BrokerError, LaunchProgress, UnfinishedClaim, WorkerEnd, confirm_cleanup,
-    record_outcome, record_worker_end, unfinished_claims,
+    BrokerEpoch, LaunchProgress, UnfinishedClaim, WorkerEnd, confirm_cleanup, record_outcome,
+    record_worker_end, unfinished_claims,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Adds what could not be cleaned up to `blockers`. An error ends the start.
 pub(crate) async fn run(
-    pool: &PgPool,
-    engine: &Engine,
-    epoch: &BrokerEpoch,
-    deployment: Uuid,
+    cleanup: &Cleanup<'_>,
     blockers: &mut Vec<Blocker>,
-) -> Result<(), BrokerError> {
-    let cleanup = Cleanup {
-        pool,
-        engine,
-        epoch,
-        deployment,
-    };
-    let claims = unfinished_claims(pool, epoch).await?;
+) -> Result<(), DatabaseFailure> {
+    let claims = cleanup.claims().await?;
     // Before any claim is finished, because one that is finished no longer protects the
     // containers that refer to it.
-    let containers = match engine.labelled(deployment).await {
+    let containers = match cleanup.containers().await {
         Ok(containers) => containers,
-        Err(error) => {
-            let detail = CleanupProblem::from(error).to_string();
-            blockers.push(Blocker::ContainersUnknown(detail));
+        Err(blocker) => {
+            blockers.push(blocker);
             return Ok(());
         }
     };
-    if containers.len() > MAX_CONTAINERS {
-        blockers.push(Blocker::TooManyContainers);
-        return Ok(());
-    }
     // The containers that the claims account for, so they are not reported twice.
     let mut seen = Vec::new();
     for claim in &claims {
-        match cleanup.finish(claim, &containers, &mut seen).await {
+        let outcome = unwatched_outcome(claim);
+        match cleanup.finish(claim, &containers, &mut seen, outcome).await {
             Ok(()) => {}
-            Err(Failure::Broker(error)) => return Err(error),
+            Err(Failure::Database(failure)) => return Err(failure),
             Err(Failure::Problem(problem)) => blockers.push(Blocker::Claim {
                 attempt_id: claim.attempt_id,
                 problem,
             }),
         }
     }
-    for container in containers {
-        if seen.contains(&container.id) {
-            continue;
-        }
-        if let Err(problem) = cleanup.remove_stray(&container, &claims).await {
-            blockers.push(Blocker::Container {
-                id: container.id,
-                problem,
-            });
-        }
-    }
+    let strays = containers
+        .into_iter()
+        .filter(|container| !seen.contains(&container.id));
+    blockers.extend(cleanup.remove_strays(strays, &claims).await);
     Ok(())
 }
 
-enum Failure {
-    /// The database refused. This broker may be replaced, so it must stop.
-    Broker(BrokerError),
-    /// Only this claim stays unfinished.
-    Problem(CleanupProblem),
-}
-
-impl From<BrokerError> for Failure {
-    fn from(error: BrokerError) -> Self {
-        Self::Broker(error)
-    }
-}
-
-impl From<EngineError> for Failure {
-    fn from(error: EngineError) -> Self {
-        Self::Problem(error.into())
-    }
-}
-
-struct Cleanup<'a> {
-    pool: &'a PgPool,
-    engine: &'a Engine,
-    epoch: &'a BrokerEpoch,
-    deployment: Uuid,
+/// What every step needs: the broker's connections, and what makes a container its own.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cleanup<'a> {
+    pub(crate) pool: &'a PgPool,
+    pub(crate) engine: &'a Engine,
+    pub(crate) epoch: &'a BrokerEpoch,
+    pub(crate) deployment: Uuid,
 }
 
 impl Cleanup<'_> {
-    async fn finish(
+    pub(crate) async fn claims(&self) -> Result<Vec<UnfinishedClaim>, DatabaseFailure> {
+        in_time(DATABASE_LIMIT, unfinished_claims(self.pool, self.epoch)).await
+    }
+
+    /// All containers of the deployment, or why none of them may be touched.
+    pub(crate) async fn containers(&self) -> Result<Vec<Container>, Blocker> {
+        match self.engine.labelled(self.deployment).await {
+            Ok(containers) if containers.len() > MAX_CONTAINERS => Err(Blocker::TooManyContainers),
+            Ok(containers) => Ok(containers),
+            Err(error) => Err(Blocker::ContainersUnknown(error.to_string())),
+        }
+    }
+
+    /// Ends and removes the claim's container, and records the end, `outcome`, and the
+    /// cleanup. Adds the containers that the claim accounts for to `seen`.
+    pub(crate) async fn finish(
         &self,
         claim: &UnfinishedClaim,
         containers: &[Container],
         seen: &mut Vec<String>,
+        outcome: ExecutionOutcome,
     ) -> Result<(), Failure> {
         let found = self.find(claim, containers, seen).await?;
         let id = found.as_ref().map(|found| found.container.id.as_str());
@@ -124,15 +104,26 @@ impl Cleanup<'_> {
                 Some(_) => WorkerEnd::Stopped,
                 None => WorkerEnd::Absent,
             };
-            record_worker_end(pool, epoch, attempt, end, id).await?;
+            let record = record_worker_end(pool, epoch, attempt, end, id);
+            in_time(DATABASE_LIMIT, record).await?;
         }
         if let Some(id) = id {
             self.engine.remove(id).await?;
         }
         if !claim.outcome_recorded {
-            record_outcome(pool, epoch, attempt, outcome(claim)).await?;
+            let record = record_outcome(pool, epoch, attempt, outcome);
+            in_time(DATABASE_LIMIT, record).await?;
         }
-        confirm_cleanup(pool, epoch, attempt).await?;
+        in_time(DATABASE_LIMIT, confirm_cleanup(pool, epoch, attempt)).await?;
+        Ok(())
+    }
+
+    /// Removes the claim's container, if it has one, and records nothing.
+    pub(crate) async fn discard(&self, claim: &UnfinishedClaim) -> Result<(), Failure> {
+        if let Some(found) = self.find(claim, &[], &mut Vec::new()).await? {
+            self.engine.stop(&found.container.id).await?;
+            self.engine.remove(&found.container.id).await?;
+        }
         Ok(())
     }
 
@@ -176,6 +167,24 @@ impl Cleanup<'_> {
         label(container, DEPLOYMENT_LABEL) == Some(self.deployment.to_string().as_str())
             && label(container, ATTEMPT_LABEL) == Some(claim.attempt_id.to_string().as_str())
             && label(container, EPOCH_LABEL) == Some(claim.owner_epoch.to_string().as_str())
+    }
+
+    /// Returns what could not be removed.
+    pub(crate) async fn remove_strays(
+        &self,
+        strays: impl Iterator<Item = Container>,
+        claims: &[UnfinishedClaim],
+    ) -> Vec<Blocker> {
+        let mut blockers = Vec::new();
+        for stray in strays {
+            if let Err(problem) = self.remove_stray(&stray, claims).await {
+                blockers.push(Blocker::Container {
+                    id: stray.id,
+                    problem,
+                });
+            }
+        }
+        blockers
     }
 
     /// Removes a container of the deployment that no unfinished claim accounts for.
@@ -252,7 +261,7 @@ const fn may_have_run(progress: LaunchProgress) -> bool {
 }
 
 /// What is known about a worker that no broker watched to its end.
-const fn outcome(claim: &UnfinishedClaim) -> ExecutionOutcome {
+const fn unwatched_outcome(claim: &UnfinishedClaim) -> ExecutionOutcome {
     if may_have_run(claim.progress) {
         ExecutionOutcome::Unknown
     } else if claim.denied {

@@ -1,10 +1,18 @@
-//! Why a start failed, or why no new work may start.
+//! How an attempt ended, why a start or an attempt failed, and why no new work may start.
 
 use crate::docker::{EngineError, MAX_CONTAINERS};
+use crate::fence::CounterRise;
 use crate::host::HostProblem;
+use crate::network::NetworkProblem;
+use neoraptor::domain::ExecutionOutcome;
 use neoraptor_db::broker::BrokerError;
 use std::fmt;
+use std::time::Duration;
+use tokio::time::timeout;
 use uuid::Uuid;
+
+/// For a database call. Longer than the 10 seconds that a transaction waits for a lock.
+pub(crate) const DATABASE_LIMIT: Duration = Duration::from_secs(15);
 
 /// The start stopped. Nothing may run.
 #[derive(Debug)]
@@ -20,10 +28,61 @@ pub enum StartError {
     Broker(BrokerError),
 }
 
+/// A finished attempt: its worker is removed, and its outcome and cleanup are recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptReport {
+    pub attempt_id: Uuid,
+    pub outcome: ExecutionOutcome,
+    /// Why the broker stopped the worker. `None` if it ended by itself or never started.
+    pub stopped: Option<StopReason>,
+    /// Fence counters that must not rise and did. `None` if they could not be read while
+    /// the fence entry still existed: a later reading proves nothing.
+    pub suspicious: Option<Vec<CounterRise>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Deadline,
+    PolicyEnded,
+    CancellationRequested,
+    /// The database could not be read for 2 seconds.
+    DatabaseLost,
+    /// Docker could not be asked about the worker for 2 seconds.
+    DockerLost,
+    /// The fence differs from the expected one, or could not be read for 2 seconds.
+    FenceChanged,
+    /// Docker did not confirm the start, but the worker may run.
+    StartUnconfirmed,
+}
+
+#[derive(Debug)]
+pub enum AttemptError {
+    /// See [`StartedBroker::blockers`](crate::StartedBroker::blockers). Nothing was done.
+    DispatchDisabled,
+    /// The attempt's end is not fully recorded. Its claim stays unfinished.
+    Unfinished {
+        attempt_id: Uuid,
+        problem: CleanupProblem,
+    },
+    /// A database call did not answer in time, so it may or may not have been recorded.
+    DatabaseTimedOut,
+    /// After [`BrokerError::Superseded`], exit: another broker is registered.
+    Broker(BrokerError),
+}
+
 /// A reason why no new work may start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Blocker {
     Host(HostProblem),
+    /// The network, the fixture, or its configured address is not as required.
+    Network(NetworkProblem),
+    /// The fence changed during an attempt, or could not be read, opened, or closed.
+    FenceChanged,
+    /// Set before the attempt is claimed, and removed when its cleanup is confirmed. If it
+    /// stays, restart the broker to clean up.
+    Attempt {
+        attempt_id: Uuid,
+    },
     /// The claim stays unfinished, and its slot stays taken.
     Claim {
         attempt_id: Uuid,
@@ -82,9 +141,96 @@ impl std::error::Error for StartError {
     }
 }
 
-impl From<BrokerError> for StartError {
-    fn from(error: BrokerError) -> Self {
-        Self::Broker(error)
+impl From<DatabaseFailure> for StartError {
+    fn from(failure: DatabaseFailure) -> Self {
+        match failure {
+            DatabaseFailure::TimedOut => Self::DatabaseTimedOut,
+            DatabaseFailure::Broker(error) => Self::Broker(error),
+        }
+    }
+}
+
+impl fmt::Display for AttemptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DispatchDisabled => f.write_str("no new work may start"),
+            Self::Unfinished {
+                attempt_id,
+                problem,
+            } => write!(f, "attempt {attempt_id} is unfinished: {problem}"),
+            Self::DatabaseTimedOut => f.write_str("the database did not answer in time"),
+            Self::Broker(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for AttemptError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Broker(error) => Some(error),
+            Self::DispatchDisabled | Self::Unfinished { .. } | Self::DatabaseTimedOut => None,
+        }
+    }
+}
+
+impl From<DatabaseFailure> for AttemptError {
+    fn from(failure: DatabaseFailure) -> Self {
+        match failure {
+            DatabaseFailure::TimedOut => Self::DatabaseTimedOut,
+            DatabaseFailure::Broker(error) => Self::Broker(error),
+        }
+    }
+}
+
+impl AttemptError {
+    pub(crate) fn new(attempt_id: Uuid, failure: Failure) -> Self {
+        match failure {
+            Failure::Database(failure) => failure.into(),
+            Failure::Problem(problem) => Self::Unfinished {
+                attempt_id,
+                problem,
+            },
+        }
+    }
+}
+
+/// A database call that failed.
+#[derive(Debug)]
+pub(crate) enum DatabaseFailure {
+    /// It may or may not have been recorded.
+    TimedOut,
+    Broker(BrokerError),
+}
+
+/// Why a claim could not be finished.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    /// This broker may be replaced, so it must stop.
+    Database(DatabaseFailure),
+    /// Only this claim stays unfinished.
+    Problem(CleanupProblem),
+}
+
+impl From<DatabaseFailure> for Failure {
+    fn from(failure: DatabaseFailure) -> Self {
+        Self::Database(failure)
+    }
+}
+
+impl From<EngineError> for Failure {
+    fn from(error: EngineError) -> Self {
+        Self::Problem(error.into())
+    }
+}
+
+/// One database call, with our deadline.
+pub(crate) async fn in_time<T>(
+    limit: Duration,
+    call: impl Future<Output = Result<T, BrokerError>>,
+) -> Result<T, DatabaseFailure> {
+    match timeout(limit, call).await {
+        Ok(answer) => answer.map_err(DatabaseFailure::Broker),
+        Err(_) => Err(DatabaseFailure::TimedOut),
     }
 }
 
@@ -92,17 +238,14 @@ impl From<EngineError> for StartError {
     fn from(error: EngineError) -> Self {
         match error {
             EngineError::TimedOut => Self::DockerTimedOut,
-            EngineError::Failed(detail) => Self::Docker(detail),
+            EngineError::Refused(detail) | EngineError::Failed(detail) => Self::Docker(detail),
         }
     }
 }
 
 impl From<EngineError> for CleanupProblem {
     fn from(error: EngineError) -> Self {
-        Self::Unconfirmed(match error {
-            EngineError::TimedOut => "Docker did not answer in time".to_owned(),
-            EngineError::Failed(detail) => detail,
-        })
+        Self::Unconfirmed(error.to_string())
     }
 }
 
@@ -110,6 +253,13 @@ impl fmt::Display for Blocker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Host(problem) => problem.fmt(f),
+            Self::Network(problem) => problem.fmt(f),
+            Self::FenceChanged => {
+                f.write_str("the fence changed during an attempt, or could not be used")
+            }
+            Self::Attempt { attempt_id } => {
+                write!(f, "attempt {attempt_id} has no confirmed cleanup")
+            }
             Self::Claim {
                 attempt_id,
                 problem,

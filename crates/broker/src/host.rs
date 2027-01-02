@@ -3,6 +3,8 @@
 //! Reading the machine and judging what was read are separate, so the judgement is tested
 //! without a machine.
 
+use crate::command::{LONGEST_TEXT, NFT, Reading, complete_text, output_of};
+use crate::fence::{self, difference};
 use crate::report::brief;
 use bollard::models::{SystemInfo, SystemInfoCgroupVersionEnum as Cgroup};
 use std::fmt;
@@ -10,13 +12,7 @@ use std::fs::File;
 use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::process::Stdio;
-use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::{Child, Command};
-use tokio::time::timeout;
 
-const FENCE: &str = include_str!("../../../deploy/host/fence.expected");
 const INPUT_FIREWALL: &str = include_str!("../../../deploy/host/input.expected");
 /// What the operator confirms, with the settings in place of [`INCLUDE`].
 const INPUT_RULES: &str = include_str!("../../../deploy/host/input.nft");
@@ -24,13 +20,9 @@ const INCLUDE: &str = "include \"/etc/neoraptor/settings.nft\"\n";
 /// The settings that the operator confirmed, and that the service loads.
 const CONFIRMED: &str = "/etc/neoraptor/input.confirmed.nft";
 
-const NFT: &str = "/usr/sbin/nft";
+const LIST_INPUT_FIREWALL: [&str; 5] = ["--stateless", "list", "table", "inet", "neoraptor_host"];
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const DPKG_QUERY: &str = "/usr/bin/dpkg-query";
-
-const COMMAND_LIMIT: Duration = Duration::from_secs(5);
-/// For a file, and for each output of a command.
-const LONGEST_TEXT: u64 = 64 * 1024;
 
 /// One thing that the host must have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,9 +128,6 @@ pub fn read_host_identity(path: &Path) -> Result<String, HostIdentityError> {
     }
 }
 
-/// What was read, or why it could not be.
-type Reading = Result<String, String>;
-
 /// What the judgement needs to know about the machine.
 struct Facts {
     docker: SystemInfo,
@@ -168,22 +157,11 @@ impl Facts {
             nftables_maintainer: maintainer("nftables").await,
             nftables_service: unit_state("nftables.service").await,
             input_service: unit_state("neoraptor-input.service").await,
-            fence: closed_fence().await,
-            input_firewall: table("inet", "neoraptor_host").await,
+            fence: fence::closed().await,
+            input_firewall: output_of(NFT, &LIST_INPUT_FIREWALL).await,
             confirmed: read_text(CONFIRMED),
         }
     }
-}
-
-/// An entry that a crashed broker left would keep a connection open until its timeout. No
-/// other broker can own it, because this one holds the host lock.
-async fn closed_fence() -> Reading {
-    output_of(NFT, &["flush", "set", "bridge", "neoraptor_fence", "open"]).await?;
-    table("bridge", "neoraptor_fence").await
-}
-
-async fn table(family: &str, name: &str) -> Reading {
-    output_of(NFT, &["--stateless", "list", "table", family, name]).await
 }
 
 async fn maintainer(package: &str) -> Reading {
@@ -205,60 +183,6 @@ fn read_text(path: &str) -> Reading {
         .and_then(|file| file.take(LONGEST_TEXT + 1).read_to_end(&mut bytes))
         .map_err(|error| brief(&format!("{path}: {error}")))?;
     complete_text(bytes).map_err(|problem| format!("{path}: {problem}"))
-}
-
-/// What a successful command prints. The command never outlives this call, so a late one
-/// cannot change the host.
-async fn output_of(program: &str, args: &[&str]) -> Reading {
-    let mut child = Command::new(program)
-        .args(args)
-        .env_clear()
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| brief(&format!("{program}: {error}")))?;
-    let output = match timeout(COMMAND_LIMIT, finish(&mut child)).await {
-        Ok(output) => output,
-        Err(_) => Err("did not end in time".to_owned()),
-    };
-    if output.is_err() {
-        // Does nothing if the command ended. Bounded, because the kernel can delay the end.
-        let _ = timeout(COMMAND_LIMIT, child.kill()).await;
-    }
-    output.map_err(|problem| brief(&format!("{program}: {problem}")))
-}
-
-async fn finish(child: &mut Child) -> Reading {
-    let output = bounded(child.stdout.take()).await?;
-    let errors = bounded(child.stderr.take()).await?;
-    let status = child.wait().await.map_err(|error| error.to_string())?;
-    if status.success() {
-        Ok(output)
-    } else {
-        Err(format!("{status}: {errors}"))
-    }
-}
-
-async fn bounded(stream: Option<impl AsyncRead + Unpin>) -> Reading {
-    let mut bytes = Vec::new();
-    if let Some(stream) = stream {
-        stream
-            .take(LONGEST_TEXT + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    complete_text(bytes)
-}
-
-fn complete_text(bytes: Vec<u8>) -> Reading {
-    if bytes.len() as u64 > LONGEST_TEXT {
-        return Err("the text is too long".to_owned());
-    }
-    String::from_utf8(bytes).map_err(|_| "not valid text".to_owned())
 }
 
 /// Closes the fence, then returns everything that is wrong with this host.
@@ -323,7 +247,7 @@ fn problems(facts: &Facts) -> Vec<HostProblem> {
                 && (has_line(text, "UnitFileState=disabled")
                     || has_line(text, "UnitFileState=masked"))
         }),
-        table_problem(P::Fence, &facts.fence, FENCE),
+        table_problem(P::Fence, &facts.fence, fence::CLOSED),
         input_firewall_problem(facts),
         judge(P::InputFirewallService, &facts.input_service, |text| {
             has_line(text, "UnitFileState=enabled")
@@ -375,19 +299,6 @@ fn table_problem(part: HostPart, reading: &Reading, expected: &str) -> Option<Ho
     }
 }
 
-/// The first line that differs.
-fn difference(found: &str, expected: &str) -> Option<String> {
-    let mut expected = expected.trim_end().lines();
-    for line in found.trim_end().lines() {
-        if expected.next() != Some(line) {
-            return Some(format!("unexpected: {}", brief(line)));
-        }
-    }
-    expected
-        .next()
-        .map(|line| format!("missing: {}", brief(line)))
-}
-
 fn input_firewall_problem(facts: &Facts) -> Option<HostProblem> {
     let part = HostPart::InputFirewall;
     let confirmed = match &facts.confirmed {
@@ -436,7 +347,7 @@ fn only_value<'a>(text: &'a str, start: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
     use bollard::models::FirewallInfo;
-    use std::time::Instant;
+    use fence::CLOSED as FENCE;
 
     const OPERATOR: &str =
         "define operator_ip = 192.0.2.7\ndefine operator_interface = \"ens33\"\n";
@@ -692,25 +603,5 @@ mod tests {
         // Which of the two is loaded is not known here.
         let found = after(|facts| facts.confirmed = Ok(OPERATOR.repeat(2)));
         assert_eq!(found, [(HostPart::InputFirewall, false)]);
-    }
-
-    #[tokio::test]
-    async fn a_command_that_does_not_end_is_stopped() {
-        let started = Instant::now();
-        let reading = output_of("/usr/bin/sleep", &["60"]).await;
-        assert!(reading.is_err_and(|detail| detail.contains("in time")));
-        assert!(started.elapsed() < COMMAND_LIMIT * 2);
-    }
-
-    #[tokio::test]
-    async fn a_command_with_too_much_output_is_refused() {
-        let reading = output_of("/usr/bin/yes", &[]).await;
-        assert!(reading.is_err_and(|detail| detail.contains("too long")));
-    }
-
-    #[tokio::test]
-    async fn a_failed_command_gives_its_own_message() {
-        let reading = output_of("/usr/bin/cat", &["/neoraptor-does-not-exist"]).await;
-        assert!(reading.is_err_and(|detail| detail.contains("neoraptor-does-not-exist")));
     }
 }

@@ -7,6 +7,8 @@
 
 #[path = "../../db/tests/common/mod.rs"]
 mod common;
+#[path = "common/docker_proxy.rs"]
+mod docker_proxy;
 
 use bollard::Docker;
 use bollard::models::{ContainerCreateBody, ContainerInspectResponse};
@@ -17,10 +19,11 @@ use common::{
     SEEDED_HOST, TestEnv, reserve_claim, seed_attempt_chain, seed_deployment_identity,
     seed_operator, seed_run, start_env,
 };
+use docker_proxy::{Action, DockerProxy};
 use neoraptor::domain::ExecutionOutcome;
 use neoraptor_broker::{
-    ATTEMPT_LABEL, Blocker, CleanupProblem, DEPLOYMENT_LABEL, EPOCH_LABEL, MAX_CONTAINERS,
-    StartConfig, StartError, StartedBroker, start, worker_name,
+    ATTEMPT_LABEL, AttemptError, Blocker, CleanupProblem, DEPLOYMENT_LABEL, EPOCH_LABEL,
+    MAX_CONTAINERS, StartConfig, StartError, StartedBroker, start, worker_name,
 };
 use neoraptor_db::broker::{
     BrokerEpoch, BrokerError, LaunchProgress, Recorded, RegisterBroker, WorkerEnd,
@@ -32,8 +35,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
 use uuid::Uuid;
 
 const DOCKER: &str = "/var/run/docker.sock";
@@ -152,14 +153,11 @@ impl Ctx {
 
     /// The real Docker, except that it answers `status` to a request for one of `paths`.
     fn docker_answering(&self, status: u16, paths: Vec<String>) -> String {
-        let socket = self.directory.join("proxy.sock");
-        let listener = UnixListener::bind(&socket).expect("a socket");
-        tokio::spawn(async move {
-            while let Ok((client, _)) = listener.accept().await {
-                tokio::spawn(forward(client, status, paths.clone()));
-            }
-        });
-        socket.to_str().expect("a path").to_owned()
+        let proxy = DockerProxy::start(&self.directory.join("proxy.sock"));
+        for path in &paths {
+            proxy.on(path, Action::Answer(status));
+        }
+        proxy.socket().to_owned()
     }
 
     async fn registrations(&self) -> i64 {
@@ -360,41 +358,6 @@ impl Ctx {
         let (end, _, cleaned_up) = self.claim(left.attempt).await;
         assert_eq!((end, cleaned_up), (None, false));
         assert_eq!(self.outcome(left.attempt).await, None);
-    }
-}
-
-async fn forward(mut client: UnixStream, status: u16, paths: Vec<String>) -> std::io::Result<()> {
-    let mut docker = UnixStream::connect(DOCKER).await?;
-    let (mut request, mut answer) = (vec![0; 16 * 1024], vec![0; 16 * 1024]);
-    loop {
-        tokio::select! {
-            read = client.read(&mut request) => {
-                let request = &request[..read?];
-                if request.is_empty() {
-                    return Ok(());
-                }
-                let text = String::from_utf8_lossy(request);
-                let line = text.lines().next().unwrap_or_default();
-                if paths.iter().any(|path| line.contains(path)) {
-                    let body = r#"{"message":"from the test"}"#;
-                    let answer = format!(
-                        "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n\
-                         Content-Length: {}\r\n\r\n{body}",
-                        body.len()
-                    );
-                    client.write_all(answer.as_bytes()).await?;
-                } else {
-                    docker.write_all(request).await?;
-                }
-            }
-            read = docker.read(&mut answer) => {
-                let answer = &answer[..read?];
-                if answer.is_empty() {
-                    return Ok(());
-                }
-                client.write_all(answer).await?;
-            }
-        }
     }
 }
 
@@ -951,4 +914,34 @@ async fn too_many_containers_are_not_touched() {
     };
     let remaining = ctx.docker.list_containers(Some(options)).await;
     assert_eq!(remaining.expect("list").len(), MAX_CONTAINERS + 1);
+}
+
+// --- Attempt -----------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broker_with_blockers_does_not_claim() {
+    let ctx = Ctx::new().await;
+    // Docker cannot list the containers, so there is a blocker on every machine.
+    let socket = ctx.docker_answering(500, vec!["/containers/json".to_owned()]);
+    let mut broker = ctx.start_with(&socket).await.expect("start");
+    let attempt = ctx.reserved().await;
+    sqlx::query("UPDATE neoraptor.deployment_execution_slot SET active_attempt_id = $1")
+        .bind(attempt.id)
+        .execute(&ctx.env.control)
+        .await
+        .expect("occupy the slot");
+
+    let refused = broker.run_next(&ctx.env.broker).await;
+    assert!(
+        matches!(refused, Err(AttemptError::DispatchDisabled)),
+        "{refused:?}"
+    );
+    let progress: String = sqlx::query_scalar(
+        "SELECT launch_progress::text FROM neoraptor.execution_claims WHERE attempt_id = $1",
+    )
+    .bind(attempt.id)
+    .fetch_one(&ctx.env.migrator)
+    .await
+    .expect("the progress");
+    assert_eq!(progress, "reserved");
 }

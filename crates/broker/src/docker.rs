@@ -2,12 +2,15 @@
 
 use crate::report::brief;
 use bollard::errors::Error;
-use bollard::models::{ContainerStateStatusEnum as Status, SystemInfo};
+use bollard::models::{
+    ContainerCreateBody, ContainerStateStatusEnum as Status, MountPoint, NetworkInspect, SystemInfo,
+};
 use bollard::query_parameters::{
-    ListContainersOptions, RemoveContainerOptions, StopContainerOptions,
+    CreateContainerOptions, ListContainersOptions, RemoveContainerOptions, StopContainerOptions,
 };
 use bollard::{API_DEFAULT_VERSION, Docker};
 use std::collections::HashMap;
+use std::fmt;
 use std::time::Duration;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -20,7 +23,8 @@ pub const EPOCH_LABEL: &str = "neoraptor.epoch";
 pub const MAX_CONTAINERS: usize = 32;
 
 const NAME_PREFIX: &str = "neoraptor-worker-";
-/// For one call, including the whole answer. The client's own limit ends earlier, at the
+/// For one call, including the whole answer, or for a stop or a removal with the inspection
+/// that confirms it. The client's own limit ends earlier, at the
 /// first byte of the answer.
 const CALL_LIMIT: Duration = Duration::from_secs(5);
 const CLIENT_LIMIT_SECONDS: u64 = 10;
@@ -40,17 +44,32 @@ pub(crate) fn is_worker_name(name: &str) -> bool {
         .is_some_and(|identity| worker_name(identity) == name)
 }
 
-/// An error or a timeout says nothing about the container.
+/// Unless Docker refused, the request may still take effect.
 #[derive(Debug)]
 pub(crate) enum EngineError {
     TimedOut,
+    /// Docker answered with an error.
+    Refused(String),
+    /// The connection or the answer is unusable.
     Failed(String),
+}
+
+impl fmt::Display for EngineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TimedOut => "Docker did not answer in time",
+            Self::Refused(detail) | Self::Failed(detail) => detail,
+        })
+    }
 }
 
 impl From<Error> for EngineError {
     fn from(error: Error) -> Self {
         match error {
             Error::RequestTimeoutError => Self::TimedOut,
+            refusal @ Error::DockerResponseServerError { .. } => {
+                Self::Refused(brief(&refusal.to_string()))
+            }
             other => Self::Failed(brief(&other.to_string())),
         }
     }
@@ -69,6 +88,19 @@ pub(crate) struct Inspected {
     pub(crate) has_ended: bool,
     /// Whether it was ever started.
     pub(crate) ran: bool,
+    pub(crate) exit_code: Option<i64>,
+    pub(crate) out_of_memory: bool,
+    /// The digest that Docker itself reports.
+    pub(crate) image: Option<String>,
+    /// Whether it can write to storage without a limit. An image can ask for that.
+    pub(crate) has_volume: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct Created {
+    pub(crate) id: String,
+    /// Docker may drop a restriction that the host does not support, and only warn.
+    pub(crate) warnings: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -78,11 +110,11 @@ impl Engine {
     pub(crate) async fn connect(socket: &str) -> Result<Self, EngineError> {
         let docker = Docker::connect_with_unix(socket, CLIENT_LIMIT_SECONDS, API_DEFAULT_VERSION)?;
         // An older Docker refuses a newer client. It must still be cleaned up and reported.
-        Ok(Self(within(docker.negotiate_version()).await?))
+        Ok(Self(within(CALL_LIMIT, docker.negotiate_version()).await?))
     }
 
     pub(crate) async fn info(&self) -> Result<SystemInfo, EngineError> {
-        within(self.0.info()).await
+        within(CALL_LIMIT, self.0.info()).await
     }
 
     /// The deployment's containers, also stopped ones: at most one more than
@@ -97,7 +129,7 @@ impl Engine {
             )])),
             ..ListContainersOptions::default()
         };
-        within(self.0.list_containers(Some(options)))
+        within(CALL_LIMIT, self.0.list_containers(Some(options)))
             .await?
             .into_iter()
             .map(|summary| {
@@ -133,27 +165,77 @@ impl Engine {
             },
             has_ended: matches!(status, Status::CREATED | Status::EXITED | Status::DEAD),
             ran: started_at != NEVER,
+            exit_code: state.exit_code,
+            // If Docker does not say, this is not a clean end.
+            out_of_memory: state.oom_killed.unwrap_or(true),
+            image: found.image,
+            has_volume: has_volume(&found.mounts.unwrap_or_default()),
         }))
     }
 
-    /// Ends the container, and returns only once an inspection shows that it ended.
-    pub(crate) async fn stop(&self, id: &str) -> Result<(), EngineError> {
+    /// `None` only if Docker says that there is no such network.
+    pub(crate) async fn network(&self, name: &str) -> Result<Option<NetworkInspect>, EngineError> {
+        about_one(self.0.inspect_network(name, None)).await
+    }
+
+    /// Nothing is pulled: a missing image is refused.
+    pub(crate) async fn create(
+        &self,
+        name: &str,
+        body: ContainerCreateBody,
+        limit: Duration,
+    ) -> Result<Created, EngineError> {
+        let options = CreateContainerOptions {
+            name: Some(name.to_owned()),
+            ..CreateContainerOptions::default()
+        };
+        let created = within(limit, self.0.create_container(Some(options), body)).await?;
+        Ok(Created {
+            id: created.id,
+            warnings: created.warnings,
+        })
+    }
+
+    pub(crate) async fn start(&self, id: &str, limit: Duration) -> Result<(), EngineError> {
+        let start = self.0.start_container(id, None);
+        within(limit, start).await.map(|_| ())
+    }
+
+    /// Ends the container, and returns the inspection that shows its end. `None` if Docker
+    /// has no such container.
+    pub(crate) async fn stop(&self, id: &str) -> Result<Option<Inspected>, EngineError> {
+        in_total(self.stop_and_inspect(id)).await
+    }
+
+    async fn stop_and_inspect(&self, id: &str) -> Result<Option<Inspected>, EngineError> {
         let options = StopContainerOptions {
             t: Some(GRACE_SECONDS),
             ..StopContainerOptions::default()
         };
-        about_one(self.0.stop_container(id, Some(options))).await?;
-        match self.inspect(id).await? {
-            Some(found) if !found.has_ended => {
-                Err(EngineError::Failed("the container still runs".to_owned()))
+        let stop = async {
+            match self.0.stop_container(id, Some(options)).await {
+                // It does not run, for example because it ended just before.
+                Err(Error::DockerResponseServerError {
+                    status_code: 304, ..
+                }) => Ok(()),
+                answer => answer.map(|_| ()),
             }
-            _ => Ok(()),
+        };
+        about_one(stop).await?;
+        let found = self.inspect(id).await?;
+        if found.as_ref().is_some_and(|found| !found.has_ended) {
+            return Err(EngineError::Failed("the container still runs".to_owned()));
         }
+        Ok(found)
     }
 
     /// Removes the container with its unnamed volumes, and returns only once an inspection
     /// finds none.
     pub(crate) async fn remove(&self, id: &str) -> Result<(), EngineError> {
+        in_total(self.remove_and_inspect(id)).await
+    }
+
+    async fn remove_and_inspect(&self, id: &str) -> Result<(), EngineError> {
         let options = RemoveContainerOptions {
             v: true,
             ..RemoveContainerOptions::default()
@@ -169,18 +251,30 @@ impl Engine {
 }
 
 /// One call to Docker, with our deadline.
-async fn within<T>(call: impl Future<Output = Result<T, Error>>) -> Result<T, EngineError> {
-    match timeout(CALL_LIMIT, call).await {
+async fn within<T>(
+    limit: Duration,
+    call: impl Future<Output = Result<T, Error>>,
+) -> Result<T, EngineError> {
+    match timeout(limit, call).await {
         Ok(answer) => Ok(answer?),
         Err(_) => Err(EngineError::TimedOut),
     }
+}
+
+/// Several calls that together may take as long as one.
+async fn in_total<T>(
+    calls: impl Future<Output = Result<T, EngineError>>,
+) -> Result<T, EngineError> {
+    timeout(CALL_LIMIT, calls)
+        .await
+        .unwrap_or(Err(EngineError::TimedOut))
 }
 
 /// The same for a call about one container: `None` if Docker says that it does not exist.
 async fn about_one<T>(
     call: impl Future<Output = Result<T, Error>>,
 ) -> Result<Option<T>, EngineError> {
-    within(async {
+    within(CALL_LIMIT, async {
         match call.await {
             Ok(answer) => Ok(Some(answer)),
             Err(Error::DockerResponseServerError {
@@ -201,5 +295,32 @@ fn own_name(name: String) -> String {
     match name.strip_prefix('/') {
         Some(own) => own.to_owned(),
         None => name,
+    }
+}
+
+/// Everything but temporary storage in memory, which has a size limit.
+fn has_volume(mounts: &[MountPoint]) -> bool {
+    let is_temporary = |mount: &MountPoint| mount.typ.as_deref() == Some("tmpfs");
+    !mounts.iter().all(is_temporary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_temporary_storage_is_no_volume() {
+        let mount = |typ: Option<&str>| MountPoint {
+            typ: typ.map(str::to_owned),
+            ..MountPoint::default()
+        };
+        assert!(!has_volume(&[]));
+        assert!(!has_volume(&[mount(Some("tmpfs"))]));
+        for other in [Some("volume"), Some("bind"), None] {
+            assert!(
+                has_volume(&[mount(Some("tmpfs")), mount(other)]),
+                "{other:?}"
+            );
+        }
     }
 }

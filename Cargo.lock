@@ -1572,6 +1572,17 @@ dependencies = [
 [[package]]
 name = "neoraptor-host-tests"
 version = "0.1.0"
+dependencies = [
+ "bollard",
+ "neoraptor",
+ "neoraptor-broker",
+ "neoraptor-db",
+ "sqlx",
+ "testcontainers",
+ "testcontainers-modules",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "num"

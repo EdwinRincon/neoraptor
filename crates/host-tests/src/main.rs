@@ -3,6 +3,7 @@
 //! - `echo PORT...` answers on every port, after printing `ready`.
 //! - `connect ADDRESS:PORT` exits with 0 if an echo returns, and 3 if nothing answers.
 //! - `hold ADDRESS:PORT` prints `open`, then echoes until an answer is missing.
+//! - `until-cut ADDRESS:PORT` is the same, but then exits with 0.
 //! - `send ADDRESS:PORT SIZE [SOURCE_PORT]` sends one UDP datagram.
 //! - `resolve NAME` exits with 0 if the name has an address, and 3 if not.
 //! - `flood ADDRESS:PORT MILLISECONDS` sends small UDP datagrams without a pause.
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
         ["echo", ports @ ..] => echo(ports),
         ["connect", address] => connect(parse(address)).map(|_| ()),
         ["hold", address] => hold(parse(address)),
+        ["until-cut", address] => until_cut(parse(address)),
         ["send", address, size] => send(parse(address), parse(size), 0),
         ["send", address, size, source] => send(parse(address), parse(size), parse(source)),
         ["resolve", name] => resolve(name),
@@ -99,6 +101,14 @@ fn hold(address: SocketAddr) -> io::Result<()> {
         thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+/// Like a program that takes the loss of its connection for a normal end.
+fn until_cut(address: SocketAddr) -> io::Result<()> {
+    match hold(address) {
+        Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => Ok(()),
+        ended => ended,
+    }
 }
 
 fn resolve(name: &str) -> io::Result<()> {
